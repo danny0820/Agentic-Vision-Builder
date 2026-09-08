@@ -1,0 +1,158 @@
+# InspectFlow AI · 本機 MVP
+
+這是一個可操作的瑕疵檢測流程工作站，不是概念展示頁。目前為 V0.2，加入逐節點執行／輸出、分類與物件偵測專用流程；不包含權限分級。
+
+程式與歷次規劃文件已集中在此資料夾。先讀 [專案說明](專案說明.md)；歷次文件位於 `docs/planning/`，現行功能以本 README 與程式為準。
+
+## 先開始操作
+
+在已完成安裝的這台 Mac，雙擊 **啟動InspectFlow.command**。瀏覽器網址為 http://127.0.0.1:5173/ 。請保留啟動的終端機視窗。
+
+1. 建立專案，切到「資料與標記」。
+2. 沒有圖片時，可按「載入合成練習資料」。它會明確使用 **像素差異（非 AI）**，讓你先練習節點執行、裁切與差異圖查看，不提供 OK／NG 門檻校準；它不是 DINOv3 展示或工業準確率證據。
+3. 使用自己的資料時，上傳正常品與瑕疵品，將正常圖設為 Golden。
+4. 在 Golden 上拖曳檢查 ROI，按「儲存區域」。需要平移對齊時，再框「定位模板」。本版會在整張待測圖搜尋模板，不支援旋轉、尺度或透視。
+5. 為每張校準圖標示真實 OK／NG，保存標記；測試圖片另放「獨立測試」。
+6. 回流程畫布，使用助手產生建議並「套用到畫布」，或自己增刪方塊、連線。按「檢查流程」與「儲存專案」。
+7. 在画布下方選擇「節點試跑圖片」，按任一方塊的「執行到此」；從 Input 跑到該點即停止。按「顯示輸出」展開實際影像與數值，可縮放／收合。上游不需要後面模型已就緒。
+8. 只有 DINOv3 流程需要在「試跑校準集」後人工調整差異門檻及最小面積；保存校準後才能評估獨立測試集。分類與偵測使用自己的類別、信心篩選及品質規則，可直接批次評估。
+
+區域、標記、流程都有明確儲存按鈕。方框標記目前可新增及刪除重畫，不支援拖曳改框或自動標記；未儲存的標記切換圖片會捨棄，切換前請先儲存。
+
+## 已完成與尚未完成
+
+| 功能 | MVP 狀態 |
+|---|---|
+| 多個本機專案、圖片上傳、SQLite 保存、縮圖、軟移除 | 已實作 |
+| 流程拖曳、增刪節點、連線、復原、JSON 匯入／匯出 | 已實作；單一連通路徑，不支援分支 |
+| Golden、固定 ROI、平移 Template Matching | 已實作；尺寸不符、定位失敗與越界明確報錯 |
+| DINOv3 原始局部特徵比對 | 已實作本機 ViT adapter；需自行提供合法取得的預訓練權重 |
+| 像素差異檢測 | 已實作真正的 OpenCV 計算，名稱與 DINOv3 明確分開 |
+| 批次工作、逐圖進度、取消、節點耗時、結果快取 | 已實作；單背景執行緒，一次一工作，取消在目前圖片完成後生效 |
+| 固定色階熱圖、Threshold／連通區校準、誤判／漏檢瀏覽 | 已實作；門檻校準只限 DINOv3，不重跑特徵模型 |
+| 校準失效、測試集鎖定門檻、群組切分、重複圖片檢查 | 已實作 |
+| OK／NG 分類標示、瑕疵方框、COCO／資料清單匯出 | 已實作 |
+| 文字需求到流程 | 預設離線規則式模板助手；可選本機 Ollama 需求規劃 |
+| Detector／Classifier 推論 | 已實作本機 Ultralytics adapter、前處理、專用篩選／判定；需提供已訓練模型 |
+| Detector／Classifier 訓練 | 尚未實作訓練 UI；本版提供標記、資料匯出與外部訓練模型推論 |
+| 逐節點執行與輸出 | 已實作上游子流程執行、逐步影像／數值、收合、50%–400% 縮放、舊輸出提示 |
+| Agent 影像語意理解、自動多輪試跑修正 | 尚未實作；目前分析文字、資料數量與 Golden 基本統計，套用／試跑由使用者操作 |
+| 多正常參考品、SIFT、相機、SAM、分割與設備串接 | 依路線圖留待後續版本 |
+
+**本 MVP 沒有 PatchCore，也不將 DINOv3 沒有就緒的情況偷偷替換成其他方法。**
+
+## 安裝到另一台電腦
+
+建議 Python 3.12 與 Node.js 22.13 以上。先進入此專案目錄：
+
+```sh
+python3.12 -m venv .venv312
+.venv312/bin/python -m pip install -r requirements.txt
+npm ci
+.venv312/bin/python scripts/launch.py
+```
+
+Windows 請使用虛擬環境的 `Scripts/python.exe`，前端及後端也可分開啟動；本次未驗證 Windows 啟動器。
+
+```sh
+# 終端機一
+.venv312/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+# 終端機二
+npm run dev
+```
+
+前端是 Sites 產生的 React／TypeScript／Vinext（Vite）基底，使用 React Flow 與 Base UI／Shadcn。後端是 FastAPI、Pydantic、SQLite、NumPy、OpenCV；模型為 PyTorch／Transformers。這是依本機推論需求調整的 Sites 介面，不部署到 Cloudflare 執行 DINOv3。
+
+`npm run build` 可驗證前端建置。**目前交付入口是本機開發伺服器；不是網路對外服務。** 不要直接將 5173／8000 開放到網際網路。
+
+## 啟用真正的 DINOv3
+
+```sh
+.venv312/bin/python -m pip install -r requirements-model.txt
+```
+
+模型需由你依官方條款取得。支援 Hugging Face 格式的 DINOv3 ViT，例如 `facebook/dinov3-vits16-pretrain-lvd1689m`，目錄中需有 config、preprocessor config 與完整 safetensors。不要使用 ConvNeXt 權重、單獨 `.pth` 或其他模型冒充。
+
+在專案新增 `.env`（可參考 `.env.example`）：
+
+```dotenv
+DINO_MODEL_PATH=/你的完整路徑/dinov3-vits16
+CLASSIFIER_MODEL_PATH=/你的完整路徑/classifier-best.pt
+DETECTOR_MODEL_PATH=/你的完整路徑/detector-best.pt
+OLLAMA_MODEL=
+OLLAMA_URL=http://127.0.0.1:11434
+```
+
+停止原服務後用啟動器重新啟動。啟動器讀取 `.env`；手動執行 uvicorn 時，請自行 export 變數。頁面「環境與說明」可查看設定與載入狀態。模型目錄存在只代表已設定，第一次試跑才真正驗證權重。
+
+實作會排除 CLS 與 register tokens，保留空間 patch 特徵，計算 `d = (1 - cosine_similarity) / 2`。Golden 與待測圖共用明確的方形 Resize、正規化與輸入尺寸；不進行隱藏中心裁切。原始長寬比會被縮放，因此小瑕疵及長條 ROI 需實測解析度是否足夠。
+
+Golden 特徵快取到 `data/features/`，分數圖、Crop、熱圖及工作快照保存到專案工作目錄。更換 Golden、ROI、定位、輸入尺寸或模型檔案狀態會改變指紋，舊校準不可再使用。模型更新檢查採檔名、大小、mtime，並非全檔密碼學完整性驗證。
+
+目前沒有下載／使用工業預訓練權重，**不能宣稱 DINOv3 的實際瑕疵召回率**。模型整合測試使用隨機初始化的小型 DINOv3 架構，只验证 token、形狀、正規化、相同比對與快取，不代表檢測效果。
+
+## 分類與物件偵測
+
+```sh
+.venv312/bin/python -m pip install -r requirements-supervised.txt
+```
+
+在 `.env` 設定 `CLASSIFIER_MODEL_PATH`／`DETECTOR_MODEL_PATH`，使用自己已訓練的對應 Ultralytics classify／detect 模型。啟動器重新啟動才會讀取設定；沒有設定權重時仍能執行 Input、ROI Crop、前處理，但模型節點會明確回報未就緒。不自動下載通用預訓練模型，也不以模擬結果取代推論。
+
+- 分類：Input → [平移定位] → ROI Crop → 前處理 → 分類模型 → 分類品質判定 → Result。
+- 偵測：Input → [平移定位] → ROI Crop → 前處理 → 物件偵測 → 信心／類別篩選 → 瑕疵／數量判定 → Result。
+- 前處理完整縮放 ROI 成正方形，輸入尺寸在前處理節點設定；正規化由模型介面負責。模型的訓練前處理必須相容，否則可能降低準確率。
+- 分類品質判定預設合格名稱為 `OK,normal`，請依模型實際類別改寫；最高機率低於「最低信心」則為 UNKNOWN，否則依合格名稱決定 OK／NG。
+- 偵測篩選只保留指定類別與信心足夠的框；留空代表保留全部類別。預期數量為 -1 表示「有選定瑕疵即 NG」；非負整數表示「框數剛好等於預期才 OK」。
+- 偵測輸出含模型輸入座標 `bbox` 與原圖座標 `original_bbox`，不應混用。模型推論本身會做 NMS，adapter 的低信心起點為 0.001。
+- 上述信心值是模型輸出的篩選設定，不是 DINOv3 的異常差異門檻。它們同樣應以獨立驗證資料確認，不代表不需要人工驗證。
+- 只載入可信任的模型檔案；某些 PyTorch 權重格式可包含可執行內容。此本機開發版不是不可信模型的沙盒。
+
+目前未提供已訓練分類／偵測權重，也未以真實工件驗證模型效果。自動測試對這兩個模型使用可控輸出，驗證接線、篩選、座標與判定規則，不能宣稱工業精度。依賴為選配，本機環境尚未安裝 Ultralytics。
+
+## 啟用本機語言模型助手
+
+先自行安裝並啟動 Ollama，準備可用模型，在 `.env` 設定 `OLLAMA_MODEL` 為該模型名稱，重新啟動 Python 服務。
+
+只有選擇「根據需求選擇」時，才呼叫本機模型。傳入使用者文字與資料統計，沒有傳送工件圖片；回覆只允許 `dinov3`、`detector`、`classifier` 與平移需求，之後仍用同一節點契約生成及驗證。模型失敗會報錯，不偽裝成 AI 已回覆。
+
+沒有設定 Ollama 時，介面清楚標示「離線規則模式 · 非 LLM」。請勿將此模式在競賽中描述成完整自主 Agent。已預留真實本機 LLM adapter，但本次沒有已配置的 Ollama 模型可做端到端驗證。
+
+## 資料及校準規則
+
+- `data/inspectflow.sqlite`：專案、工作、資料標記；`data/<project_id>/`：原圖、分數與衍生影像。
+- UI 移除圖片採軟刪除，原檔及紀錄仍保留；本版沒有 UI 復原入口，需開發者恢復 removed 旗標。
+- 同一圖片內容不可重複上傳至同一專案。同一非空群組不得跨 reference／train／calibration／test，請用群組 ID 表示同一實體零件或相近連拍。
+- 定位失敗、影像尺寸不符等是 `UNKNOWN`，不混入 OK／NG 指標分母。
+- 差異門檻使用 `>`；最小連通區使用 `>=`。面積為原 ROI 像素，不是毫米，也不是整張影像比例。
+- DINOv3 測試集只讀取已保存門檻。不得拿測試集反覆選門檻，再宣稱是獨立測試結果。
+- 修改圖片標示會撤銷已保存校準；原始分數仍可在資料切分未改變時重用，再次人工確認。
+- 流程單一路徑有型態與順序限制：DINOv3 是 Input → [Align] → [Crop] → DINOv3 → Threshold → Result；像素差異為 Input → [Align] → [Crop] → Pixel Compare → Result（UNSCORED，只供差異查看）；分類／偵測見上節。Golden／ROI 是專案設定，不是每張圖重新建模的節點。
+- 單節點試跑只驗證所選節點及其上游，因此允許下游尚未接完；全流程仍拒絕斷線、循環、重複與錯誤型態。每次會重跑上游，不是任意中途續算。
+- 節點輸出是執行快照。修改圖片或設定後會提示舊輸出，需重新執行；只移動方塊不影響結果。試跑輸出不計入正式校準／測試指標。
+- 每個工作保留流程快照與耗時；移除歷史原圖可能令舊工作原圖預覽不可用，衍生結果仍在磁碟。
+
+## 驗證
+
+```sh
+.venv312/bin/python -m pytest -q
+npx tsc --noEmit
+npm run build
+npm audit
+```
+
+測試會用獨立暫存目錄，不更動你在 UI 裡的資料。包含 API 端到端校準、獨立測試、座標、門檻、資料匯出、未知模型與失效檢查；模型依賴未裝時，DINOv3 架構測試會跳過。未執行瀏覽器互動自動化或真實工件效能測試。
+
+WebMCP 在支援瀏覽器中以漸進增強方式提供讀取專案及暫存模板工具；無支援環境時不影響手動使用。本次未在 WebMCP runtime 驗證，不視為已完成驗收的對外功能。
+
+## 參考與原創範圍
+
+參考其他專案的公開製作方式，但此 MVP 的後端執行器、資料契約、校準 API 與操作介面為本次撰寫，沒有複製第三方應用原始碼。
+
+- [Ultralytics Predict 文件](https://docs.ultralytics.com/modes/predict/)：分類機率、物件框與本機推論介面。
+- [Roboflow Workflows](https://docs.roboflow.com/workflows)：可組合視覺處理方塊與本機執行概念。
+- [ComputerVisionFlowUI](https://github.com/FlorianVal/ComputerVisionFlowUI)：React Flow＋視覺節點預覽的參考方向。
+- [DINOv3 官方實作](https://github.com/facebookresearch/dinov3)與 [Transformers DINOv3 文件](https://huggingface.co/docs/transformers/model_doc/dinov3)：局部 token 與模型載入。
+- [DINOv3-Sentry](https://github.com/massimilianoviola/dinov3-sentry)：正常特徵比對與面積觸發思路；未移植其 memory bank 演算法。
+
+套件與模型各自保有其授權。商用或競賽公開原始碼前，另行確認模型與依賴條款；目前不附帶第三方預訓練權重。

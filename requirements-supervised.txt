@@ -1,0 +1,2 @@
+# Optional local pretrained classification/detection inference. Weights are not bundled.
+ultralytics>=8.3,<9
