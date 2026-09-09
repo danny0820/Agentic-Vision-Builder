@@ -23,6 +23,7 @@ export type InspectNode = Node<
     class_names?: string[];
     normal_classes?: string[];
     expected_count?: number;
+    decision_enabled?: boolean;
   },
   'inspection'
 >;
@@ -44,6 +45,15 @@ export type Asset = {
   annotation: Annotation;
 };
 export type Result = {
+  predicted_class?: string;
+  confidence?: number;
+  classes?: { name: string; confidence: number }[];
+  detections?: {
+    name: string;
+    confidence: number;
+    bbox: number[];
+    original_bbox: number[];
+  }[];
   image_id: string;
   name: string;
   actual: string;

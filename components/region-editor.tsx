@@ -102,8 +102,8 @@ export default function RegionEditor({
                   y={r.y * asset.height}
                   width={r.w * asset.width}
                   height={r.h * asset.height}
-                  fill="#19d3b518"
-                  stroke={i === outlines.length - 1 ? '#5cffe0' : '#ffc35e'}
+                  fill="#bd9f6718"
+                  stroke={i === outlines.length - 1 ? '#e2c993' : '#bd9f67'}
                   strokeWidth={2}
                   vectorEffect="non-scaling-stroke"
                 />

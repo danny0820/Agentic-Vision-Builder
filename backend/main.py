@@ -120,8 +120,33 @@ def get_job(jid):
 
 @app.get('/api/health')
 def health():
-    return {'status':'ok','dinov3':extractor.status(),'agent':{'mode':'ollama' if os.getenv('OLLAMA_MODEL') else 'rules',
+    from .supervised import status
+    return {'status':'ok','dinov3':extractor.status(),'classifier':status('classifier'),'detector':status('detector'),'agent':{'mode':'ollama' if os.getenv('OLLAMA_MODEL') else 'rules',
             'message':'本機 Ollama 需求規劃' if os.getenv('OLLAMA_MODEL') else '離線規則式模板助手（非語言模型）'}}
+
+
+@app.post('/api/models/{kind}/verify')
+def verify_model(kind:Literal['dinov3','classifier','detector']):
+    # Use the same worker as inference: Ultralytics predictors are mutable.
+    def verify():
+        if kind == 'dinov3':
+            extractor.extract(np.zeros((64,64,3),np.uint8),64)
+            return extractor.status()
+        from .supervised import predict, status
+        predict(kind,np.zeros((224,224,3),np.uint8),224)
+        return status(kind)
+    return pool.submit(verify).result()
+
+
+@app.get('/api/templates/{method}')
+def workflow_template(method:Literal['dinov3','classifier','detector']):
+    flow = template(method)
+    for node in flow.nodes:
+        if node.data.kind in ('classification_decision', 'detection_decision'):
+            node.data.decision_enabled = False
+        if node.data.kind == 'preprocess':
+            node.data.size = 224 if method == 'classifier' else 640
+    return flow.model_dump()
 
 
 @app.get('/api/nodes')

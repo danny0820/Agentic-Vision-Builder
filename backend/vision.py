@@ -44,9 +44,16 @@ class DinoExtractor:
 
     def status(self):
         location=os.getenv('DINO_MODEL_PATH','')
-        return {'configured':bool(location and Path(location).is_dir()), 'loaded':self.model is not None,
-                'message':'已載入本機 DINOv3' if self.model is not None else
-                ('已設定目錄；首次試跑將驗證權重' if location and Path(location).is_dir() else '尚未設定 DINO_MODEL_PATH，本機權重未就緒')}
+        root=Path(location) if location else None
+        configured=bool(root and (root/'config.json').is_file()
+                        and (root/'preprocessor_config.json').is_file()
+                        and ((root/'model.safetensors').is_file()
+                             or (root/'model.safetensors.index.json').is_file()))
+        loaded=configured and self.model is not None and self.key==self.signature()
+        return {'configured':configured, 'loaded':loaded,
+                'message':'已載入本機 DINOv3' if loaded else
+                ('模型檔案已設定；請驗證權重' if configured else
+                 'DINOv3 權重未完整安裝：需官方存取授權，登入 Hugging Face 後執行 python scripts/setup_models.py --dino')}
 
     def signature(self):
         root=Path(os.getenv('DINO_MODEL_PATH','/__unconfigured__'))
@@ -177,14 +184,18 @@ def run_image(project: Project, golden, image, target_id=None, on_node=None):
             count=len(value['detections']);expected=node.data.expected_count
             value={**value,'count':count,'decision':('NG' if count else 'OK') if expected<0 else ('OK' if count==expected else 'NG'),
                 'rule':'any_selected_defect' if expected<0 else f'expected_count={expected}'}
+            if not node.data.decision_enabled:
+                value.update(decision='UNSCORED',rule='recognition_only',note='僅顯示辨識結果，尚未啟用品質判定')
             output_type='decision'
         elif kind=='classification_decision':
-            if not node.data.normal_classes:raise ValueError('請設定至少一個合格類別名稱')
+            if node.data.decision_enabled and not node.data.normal_classes:raise ValueError('請設定至少一個合格類別名稱')
             names={c['name'] for c in value['classes']}
-            if not set(node.data.normal_classes).intersection(names):raise ValueError('合格類別名稱與模型類別不符，請先查看分類節點輸出')
+            if node.data.decision_enabled and not set(node.data.normal_classes).intersection(names):raise ValueError('合格類別名稱與模型類別不符，請先查看分類節點輸出')
             top=max(value['classes'],key=lambda c:c['confidence'])
             value={**value,'predicted_class':top['name'],'confidence':top['confidence'],
                 'decision':'UNKNOWN' if top['confidence']<node.data.confidence else ('OK' if top['name'] in node.data.normal_classes else 'NG')}
+            if not node.data.decision_enabled:
+                value.update(decision='UNSCORED',note='僅顯示辨識結果，尚未啟用品質判定')
             output_type='decision'
         elif kind=='result':output_type='decision'
         overlay=current.copy()

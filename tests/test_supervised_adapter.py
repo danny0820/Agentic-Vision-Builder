@@ -43,3 +43,11 @@ def test_wrong_model_task_rejected(tmp_path,monkeypatch):
     monkeypatch.setitem(sys.modules,'ultralytics',SimpleNamespace(YOLO=lambda path:SimpleNamespace(task='classify')))
     with pytest.raises(NotReady,match='類型不符'):
         supervised.predict('detector',np.zeros((256,256,3),np.uint8),256)
+
+
+@pytest.mark.parametrize('kind', ['classifier', 'detector'])
+def test_missing_output_is_reported_as_not_ready(kind, monkeypatch):
+    model = SimpleNamespace(predict=lambda **kwargs: [SimpleNamespace(probs=None, boxes=None)])
+    monkeypatch.setattr(supervised, 'load_model', lambda kind: model)
+    with pytest.raises(NotReady):
+        supervised.predict(kind, np.zeros((224,224,3),np.uint8), 224)

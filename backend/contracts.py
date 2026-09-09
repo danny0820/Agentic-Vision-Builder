@@ -31,6 +31,7 @@ class NodeData(BaseModel):
     class_names: list[str] = Field(default_factory=list,max_length=100)
     normal_classes: list[str] = Field(default_factory=lambda:['OK','normal'],max_length=100)
     expected_count: int = Field(default=-1,ge=-1,le=10000)
+    decision_enabled: bool = True
 
 
 class Node(BaseModel):

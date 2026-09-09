@@ -14,7 +14,19 @@ export const NodeExecutionContext = createContext<{
   outputs: NodeOutput[];
   stale: boolean;
   canRun: boolean;
-}>({ run: () => {}, running: false, outputs: [], stale: false, canRun: false });
+  upload: () => void;
+  uploadFolder: () => void;
+  uploadProgress: string;
+}>({
+  run: () => {},
+  running: false,
+  outputs: [],
+  stale: false,
+  canRun: false,
+  upload: () => {},
+  uploadFolder: () => {},
+  uploadProgress: '',
+});
 export default function InspectionNode({
   id,
   data,
@@ -24,6 +36,11 @@ export default function InspectionNode({
   const [open, setOpen] = useState(false);
   const [zoom, setZoom] = useState(1);
   const output = context.outputs.find((o) => o.id === id);
+  const [wasSelected, setWasSelected] = useState(selected);
+  if (selected !== wasSelected) {
+    setWasSelected(selected);
+    if (selected) setOpen(true);
+  }
   const color =
     data.kind === 'dinov3'
       ? 'violet'
@@ -43,17 +60,6 @@ export default function InspectionNode({
         </div>
         <div>
           <strong>{labels[data.kind]}</strong>
-          <small>
-            {data.kind === 'dinov3'
-              ? '局部特徵 · 需要本機權重'
-              : data.kind === 'detector' || data.kind === 'classifier'
-                ? '本機已訓練模型'
-                : data.kind === 'threshold'
-                  ? 'DINOv3 專用'
-                  : data.kind === 'pixel_compare'
-                    ? '只顯示差異，不做品質校準'
-                    : '可執行步驟'}
-          </small>
         </div>
       </div>
       <Collapsible
@@ -61,6 +67,19 @@ export default function InspectionNode({
         onOpenChange={setOpen}
         className="nodrag nopan nowheel"
       >
+        {data.kind === 'input' && (
+          <div className="node-actions">
+            <button disabled={context.running} onClick={context.upload}>
+              上傳圖片
+            </button>
+            <button disabled={context.running} onClick={context.uploadFolder}>
+              上傳資料夾
+            </button>
+          </div>
+        )}
+        {data.kind === 'input' && context.uploadProgress && (
+          <output>{context.uploadProgress}</output>
+        )}
         <div className="node-actions">
           <button
             disabled={!context.canRun || context.running}

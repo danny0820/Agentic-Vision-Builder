@@ -39,6 +39,7 @@ next-env.d.ts
 /.venv/
 /.venv312/
 /data/
+/models/
 __pycache__/
 .pytest_cache/
 *.tsbuildinfo

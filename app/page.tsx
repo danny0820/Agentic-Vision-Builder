@@ -95,13 +95,23 @@ const methodOptions = [
   { value: 'classifier', label: '分類流程' },
 ];
 const full: Rect = { x: 0, y: 0, w: 1, h: 1 };
+type ModelStatus = {
+  configured: boolean;
+  loaded: boolean;
+  message: string;
+  classes?: string[];
+  model?: string;
+  demo?: boolean;
+};
 function Studio() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [project, setProject] = useState<Project | null>(null);
   const [flow, setFlow] = useState<Flow>({ nodes: [], edges: [] });
   const [tab, setTab] = useState('flow');
   const [health, setHealth] = useState<{
-    dinov3: { configured: boolean; loaded: boolean; message: string };
+    dinov3: ModelStatus;
+    classifier: ModelStatus;
+    detector: ModelStatus;
     agent: { mode: string; message: string };
   } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -131,6 +141,9 @@ function Studio() {
   const [view, setView] = useState('overlay');
   const [history, setHistory] = useState<Flow[]>([]);
   const uploadRef = useRef<HTMLInputElement>(null);
+  const folderRef = useRef<HTMLInputElement>(null);
+  const executionLock = useRef(false);
+  const [uploadProgress, setUploadProgress] = useState('');
   const importRef = useRef<HTMLInputElement>(null);
   const { screenToFlowPosition, fitView } = useReactFlow();
   const asset = project?.images.find((i) => i.id === selectedImage);
@@ -159,6 +172,7 @@ function Studio() {
         classes: n.data.class_names ?? [],
         normal: n.data.normal_classes ?? ['OK', 'normal'],
         count: n.data.expected_count ?? -1,
+        decisionEnabled: n.data.decision_enabled ?? true,
       })),
       edges: f.edges.map((e) => ({ source: e.source, target: e.target })),
     });
@@ -168,7 +182,8 @@ function Studio() {
     !!project &&
     (previewSignature(project, flow) !==
       previewSignature(previewJob.snapshot, previewJob.snapshot.workflow) ||
-      previewJob.node_outputs?.[0]?.image_id !== selectedImage);
+      (!!previewJob.node_outputs?.length &&
+        previewJob.node_outputs[0].image_id !== selectedImage));
   const notify = (text: string) => {
     setMessage(text);
     setError('');
@@ -306,17 +321,73 @@ function Studio() {
       notify('建議流程已產生。套用後仍可拖拉修改。');
     });
   }
-  async function runUntil(target_id: string) {
-    if (!project || !selectedImage) return;
+  async function uploadImages(files: File[]) {
+    if (!project || busy || running || !files.length) return;
+    const images = files.filter((file) =>
+      /\.(png|jpe?g|webp)$/i.test(file.name),
+    );
+    if (!images.length) {
+      setError('找不到支援的圖片，請選擇 PNG、JPEG 或 WebP。');
+      return;
+    }
     await action(async () => {
-      await save();
-      const j = await api<Job>('/projects/' + project.id + '/run', 'POST', {
-        target_id,
-        image_id: selectedImage,
-      });
-      setPreviewJob(j);
-      notify('從影像輸入執行到指定節點，輸出將逐步出現。');
+      try {
+        await save();
+        const ids: string[] = [];
+        const failures: string[] = [];
+        for (const [index, file] of images.entries()) {
+          setUploadProgress(
+            `匯入 ${index + 1} / ${images.length}：${file.name}`,
+          );
+          try {
+            const form = new FormData();
+            form.append('file', file);
+            const added = await api<{ id: string }>(
+              '/projects/' + project.id + '/images',
+              'POST',
+              form,
+            );
+            ids.push(added.id);
+          } catch (err) {
+            failures.push(
+              `${file.name}：${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+        await refresh(project.id);
+        if (ids.length) setSelectedImage(ids[0]);
+        notify(
+          `已匯入 ${ids.length} 張圖片${files.length > images.length ? `，略過 ${files.length - images.length} 個非支援檔案` : ''}`,
+        );
+        if (failures.length) setError(failures.join('；'));
+      } finally {
+        setUploadProgress('');
+      }
     });
+  }
+  async function runUntil(target_id: string) {
+    setSelected(target_id);
+    if (!project || busy || running || executionLock.current) return;
+    if (!selectedImage) {
+      if (flow.nodes.find((n) => n.id === target_id)?.data.kind === 'input')
+        uploadRef.current?.click();
+      else setError('請先在影像輸入節點上傳圖片或資料夾，再點選節點執行。');
+      return;
+    }
+    executionLock.current = true;
+    try {
+      await action(async () => {
+        await save();
+        const j = await api<Job>('/projects/' + project.id + '/run', 'POST', {
+          target_id,
+          image_id: selectedImage,
+        });
+        setPreviewJob(j);
+        notify('從影像輸入執行到指定節點，輸出將逐步出現。');
+      });
+    } finally {
+      executionLock.current = false;
+    }
   }
   useEffect(() => {
     if (!previewJob || !previewRunning) return;
@@ -497,6 +568,30 @@ function Studio() {
   );
   return (
     <main className="studio">
+      <input
+        hidden
+        ref={uploadRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        multiple
+        onChange={(event) => {
+          const files = Array.from(event.target.files || []);
+          event.target.value = '';
+          void uploadImages(files);
+        }}
+      />
+      <input
+        hidden
+        ref={folderRef}
+        type="file"
+        multiple
+        {...{ webkitdirectory: '', directory: '' }}
+        onChange={(event) => {
+          const files = Array.from(event.target.files || []);
+          event.target.value = '';
+          void uploadImages(files);
+        }}
+      />
       <header className="topbar">
         <div className="brand">
           <ScanLine /> InspectFlow <span>AI</span>
@@ -509,7 +604,6 @@ function Studio() {
       </header>
       <div className="workspace-title">
         <div>
-          <p className="eyebrow">INSPECTION WORKSPACE</p>
           <div className="project-title">
             <h1>{project?.name || '建立你的第一個檢測專案'}</h1>
             {dirty && <span className="unsaved">未儲存</span>}
@@ -625,16 +719,39 @@ function Studio() {
               </TabsTrigger>
               <TabsTrigger value="settings">
                 <Settings2 />
-                環境與說明
+                模型與設定
               </TabsTrigger>
             </TabsList>
           </Tabs>
           {tab === 'flow' && (
             <div className="work-grid">
               <aside className="panel palette">
-                <p className="eyebrow">BUILDING BLOCKS</p>
                 <h2>檢測方塊</h2>
-                <p>拖到畫布或點擊新增，再連接左右端點。</p>
+
+                {(['dinov3', 'classifier', 'detector'] as const).map((kind) => (
+                  <button
+                    key={kind}
+                    className="secondary full"
+                    disabled={busy || running}
+                    onClick={() =>
+                      action(async () => {
+                        updateFlow(await api<Flow>('/templates/' + kind));
+                        setSelected(null);
+                        setTimeout(() => fitView(), 100);
+                        notify(
+                          '完整流程已套用。請上傳照片；分類／偵測預設只辨識，設定品質規則後可啟用 OK／NG。',
+                        );
+                      })
+                    }
+                  >
+                    {kind === 'dinov3'
+                      ? 'DINOv3 異常比對流程'
+                      : kind === 'classifier'
+                        ? '影像分類流程'
+                        : '物件偵測流程'}
+                  </button>
+                ))}
+
                 {(Object.keys(labels) as Kind[]).map((k) => (
                   <button
                     draggable
@@ -655,9 +772,6 @@ function Studio() {
                     </small>
                   </button>
                 ))}
-                <p className="muted">
-                  MVP 支援單一路徑。選取節點或連線後按 Delete 移除。
-                </p>
               </aside>
               <section className="flow-center">
                 <div className="canvas-toolbar">
@@ -726,6 +840,9 @@ function Studio() {
                       outputs: previewJob?.node_outputs || [],
                       stale: previewStale,
                       canRun: !!selectedImage,
+                      upload: () => uploadRef.current?.click(),
+                      uploadFolder: () => folderRef.current?.click(),
+                      uploadProgress,
                     }}
                   >
                     <ReactFlow
@@ -738,22 +855,30 @@ function Studio() {
                       onConnect={(c: Connection) =>
                         updateFlow({ ...flow, edges: addEdge(c, flow.edges) })
                       }
-                      onNodeClick={(_, n) => setSelected(n.id)}
+                      onNodeClick={(event, n) => {
+                        if (
+                          (event.target as Element).closest(
+                            'button, input, .nodrag, .react-flow__handle',
+                          )
+                        )
+                          return;
+                        void runUntil(n.id);
+                      }}
                       onPaneClick={() => setSelected(null)}
                       fitView
                       minZoom={0.3}
                       maxZoom={1.8}
                       deleteKeyCode={['Backspace', 'Delete']}
                     >
-                      <Background gap={22} color="#cfdae2" />
+                      <Background gap={22} color="var(--border)" />
                       <Controls />
-                      <MiniMap nodeColor="#91cbbf" pannable zoomable />
+                      <MiniMap nodeColor="var(--champagne)" pannable zoomable />
                     </ReactFlow>
                   </NodeExecutionContext.Provider>
                 </div>
                 <div className="panel preview-picker">
                   <label>
-                    節點試跑圖片（除錯用，不納入校準指標）
+                    試跑圖片
                     <Choice
                       label="節點試跑圖片"
                       value={selectedImage}
@@ -776,6 +901,54 @@ function Studio() {
                       {previewStale ? '· 輸出已過期，請重新執行' : ''}
                     </p>
                   )}
+                  <button
+                    className="primary"
+                    disabled={
+                      busy ||
+                      running ||
+                      !selectedImage ||
+                      !flow.nodes.some((n) => n.data.kind === 'result')
+                    }
+                    onClick={() => {
+                      const last = flow.nodes.find(
+                        (n) => n.data.kind === 'result',
+                      );
+                      if (last) void runUntil(last.id);
+                    }}
+                  >
+                    <Play size={16} />
+                    執行完整流程
+                  </button>
+                  {previewJob?.results.map((item) => (
+                    <div key={item.image_id}>
+                      <p>
+                        {item.name} ·{' '}
+                        {item.decision === 'UNSCORED'
+                          ? '僅辨識／尚未評分'
+                          : item.decision}
+                        {item.predicted_class
+                          ? ` · ${item.predicted_class} (${((item.confidence || 0) * 100).toFixed(1)}%)`
+                          : ''}
+                        {item.error ? ` · ${item.error}` : ''}
+                        {item.detections
+                          ? ` · 偵測 ${item.detections.length} 個物件`
+                          : ''}
+                      </p>
+                      {item.overlay && (
+                        // Local job images are generated dynamically and should bypass image optimization.
+                        // eslint-disable-next-line next/no-img-element
+                        <img
+                          src={item.overlay}
+                          alt="單張完整流程結果"
+                          style={{
+                            maxWidth: '100%',
+                            maxHeight: 360,
+                            objectFit: 'contain',
+                          }}
+                        />
+                      )}
+                    </div>
+                  ))}
                   {previewRunning && (
                     <button
                       className="secondary"
@@ -826,7 +999,7 @@ function Studio() {
                 {node && (
                   <div className="panel node-settings">
                     <h2>{labels[node.data.kind]}設定</h2>
-                    <p>輸入與輸出由連線決定，不會忽略未連接的方塊。</p>
+
                     {(node.data.kind === 'dinov3' ||
                       node.data.kind === 'preprocess') && (
                       <label>
@@ -899,9 +1072,6 @@ function Studio() {
                         框選檢查 ROI
                       </button>
                     )}
-                    {node.data.kind === 'threshold' && (
-                      <p>使用「試跑與校準」調整差異門檻與最小異常面積。</p>
-                    )}
                     {['detection_filter', 'classification_decision'].includes(
                       node.data.kind,
                     ) && (
@@ -958,6 +1128,33 @@ function Studio() {
                             })
                           }
                         />
+                      </label>
+                    )}
+                    {['classification_decision', 'detection_decision'].includes(
+                      node.data.kind,
+                    ) && (
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={node.data.decision_enabled ?? true}
+                          onChange={(e) =>
+                            updateFlow({
+                              ...flow,
+                              nodes: flow.nodes.map((n) =>
+                                n.id === node.id
+                                  ? {
+                                      ...n,
+                                      data: {
+                                        ...n.data,
+                                        decision_enabled: e.target.checked,
+                                      },
+                                    }
+                                  : n,
+                              ),
+                            })
+                          }
+                        />
+                        啟用 OK／NG 品質判定（關閉時只顯示辨識結果）
                       </label>
                     )}
                     {node.data.kind === 'classification_decision' && (
@@ -1017,11 +1214,6 @@ function Studio() {
                         />
                       </label>
                     )}
-                    {['detector', 'classifier'].includes(node.data.kind) && (
-                      <p>
-                        使用環境中設定的已訓練本機模型。尚未設定權重時，上游仍可獨立試跑；模型節點將回報尚未就緒。
-                      </p>
-                    )}
                   </div>
                 )}
               </section>
@@ -1035,7 +1227,7 @@ function Studio() {
                     ? '本機語言模型'
                     : '離線規則模式 · 非 LLM'}
                 </span>
-                <p>描述要檢查的項目，我會產生一條可以接手編輯的流程。</p>
+
                 <textarea
                   aria-label="檢查需求"
                   value={prompt}
@@ -1088,12 +1280,6 @@ function Studio() {
                     </ol>
                   </div>
                 )}
-                <div className="assistant-foot">
-                  <CheckCircle2 size={16} />
-                  <p>
-                    只建立已知節點。不會宣稱模型已訓練，也不會代替你決定品檢標準。
-                  </p>
-                </div>
               </aside>
             </div>
           )}
@@ -1104,41 +1290,6 @@ function Studio() {
                   <h2>圖片資料</h2>
                   <span>{project.images.length} 張</span>
                 </div>
-                <input
-                  hidden
-                  ref={uploadRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  multiple
-                  onChange={(e) => {
-                    const files = Array.from(e.target.files || []);
-                    void action(async () => {
-                      await save();
-                      let count = 0;
-                      const failures: string[] = [];
-                      for (const f of files) {
-                        try {
-                          const form = new FormData();
-                          form.append('file', f);
-                          await api(
-                            '/projects/' + project.id + '/images',
-                            'POST',
-                            form,
-                          );
-                          count++;
-                        } catch (err) {
-                          failures.push(f.name + ': ' + String(err));
-                        }
-                      }
-                      const p = await refresh(project.id);
-                      if (!selectedImage)
-                        setSelectedImage(p.images[0]?.id || '');
-                      if (failures.length) setError(failures.join('；'));
-                      else notify(`已上傳 ${count} 張圖片`);
-                    });
-                    e.target.value = '';
-                  }}
-                />
                 <button
                   className="primary full"
                   disabled={busy}
@@ -1147,11 +1298,16 @@ function Studio() {
                   <Upload size={16} />
                   上傳圖片
                 </button>
-                <p>
-                  PNG／JPEG／WebP · 單張 12 MB
-                  <br />
-                  圖片存於本機，不傳送給 Agent。
-                </p>
+                <button
+                  className="secondary full"
+                  disabled={busy || running}
+                  onClick={() => folderRef.current?.click()}
+                >
+                  上傳資料夾
+                </button>
+                <output>
+                  {uploadProgress || 'PNG／JPEG／WebP · 每張 12 MB'}
+                </output>
                 {!project.images.length && (
                   <button
                     className="secondary full"
@@ -1212,7 +1368,6 @@ function Studio() {
                   <>
                     <div className="section-row">
                       <div>
-                        <p className="eyebrow">IMAGE WORKSPACE</p>
                         <h2>{asset.name}</h2>
                       </div>
                       <button
@@ -1364,7 +1519,6 @@ function Studio() {
                             </button>
                           </div>
                         ))}
-                        <p>拖曳新增方框；此版可刪除重畫，尚無模型預標記。</p>
                       </div>
                     )}
                     <div className="annotation-form">
@@ -1466,17 +1620,16 @@ function Studio() {
                         設為正常 Golden
                       </button>
                     </div>
-                    <p className="muted">
-                      標記需按儲存。Golden
-                      不參與校準與測試；同群組不得跨切分。修改資料將要求重新確認校準。
-                    </p>
+                    <p className="muted">標記變更需儲存。</p>
                   </>
                 ) : (
                   <div className="empty-state">
                     <Images size={38} />
                     <h2>上傳你的工件圖片</h2>
                     <p>
-                      至少準備一張正常 Golden，以及正常、瑕疵校準圖片各一張。
+                      {['classifier', 'detector'].includes(flowMethod || '')
+                        ? '上傳一張照片即可試跑；分類／偵測不需 Golden。'
+                        : '至少準備一張正常 Golden，以及正常、瑕疵校準圖片各一張。'}
                     </p>
                   </div>
                 )}
@@ -1486,10 +1639,7 @@ function Studio() {
           {tab === 'results' && (
             <div className="results-layout">
               <aside className="panel calibration">
-                <p className="eyebrow">TEST & CALIBRATE</p>
-                <h2>
-                  {calibrationMode ? '把差異轉成品檢標準' : '流程試跑與結果'}
-                </h2>
+                <h2>{calibrationMode ? '門檻校準' : '流程試跑與結果'}</h2>
                 <p>
                   {calibrationMode
                     ? '門檻越低越敏感。請同時檢查誤判與漏檢，再保存設定。'
@@ -1802,6 +1952,13 @@ function Studio() {
                               </figure>
                             </div>
                             <p>
+                              {result.predicted_class && (
+                                <>
+                                  分類 {result.predicted_class} · 信心{' '}
+                                  {((result.confidence || 0) * 100).toFixed(1)}%
+                                  ·{' '}
+                                </>
+                              )}
                               {result.max_score !== undefined && (
                                 <>最高差異 {result.max_score.toFixed(4)} · </>
                               )}
@@ -1810,6 +1967,17 @@ function Studio() {
                               )}
                               判定 {result.decision} · 原始試跑 {result.ms} ms
                             </p>
+                            {result.detections && (
+                              <p>
+                                偵測 {result.detections.length} 個物件：
+                                {result.detections
+                                  .map(
+                                    (d) =>
+                                      `${d.name} ${(d.confidence * 100).toFixed(1)}%`,
+                                  )
+                                  .join('、') || '沒有符合篩選條件的物件'}
+                              </p>
+                            )}
                             <details>
                               <summary>查看每個步驟的執行紀錄</summary>
                               <Table>
@@ -1870,32 +2038,47 @@ function Studio() {
           {tab === 'settings' && (
             <div className="settings-layout">
               <section className="panel">
-                <p className="eyebrow">LOCAL RUNTIME</p>
                 <h2>模型與執行環境</h2>
-                <div className="status-item">
-                  <strong>DINOv3</strong>
-                  <span>{health?.dinov3.message || '未連線'}</span>
-                </div>
-                <p>
-                  使用完整的 Hugging Face DINOv3 ViT 本機模型目錄，設定
-                  DINO_MODEL_PATH 後重啟 Python
-                  服務。本版不自動下載權重，也不接受或繞過模型授權。
-                </p>
-                <p>
-                  分類／偵測：安裝 requirements-supervised.txt，分別設定
-                  CLASSIFIER_MODEL_PATH 與 DETECTOR_MODEL_PATH
-                  為可信任的本機已訓練模型，再重啟 Python
-                  服務。先在模型節點執行以確認可載入，並查看輸出的類別名稱。本版不包含訓練
-                  UI。
-                </p>
+                {(['dinov3', 'classifier', 'detector'] as const).map((kind) => (
+                  <div key={kind} className="panel">
+                    <strong>{labels[kind]}</strong>
+                    <p>
+                      {health?.[kind]?.message || '未連線'}{' '}
+                      {health?.[kind]?.model}
+                    </p>
+                    {health?.[kind]?.demo && (
+                      <p className="notice">通用模型 · 非工件專用</p>
+                    )}
+                    <button
+                      className="secondary"
+                      disabled={busy || running}
+                      onClick={() =>
+                        action(async () => {
+                          await api('/models/' + kind + '/verify', 'POST');
+                          setHealth(await api('/health'));
+                          notify('模型已完成實際推論驗證');
+                        })
+                      }
+                    >
+                      驗證並載入模型
+                    </button>
+                    {!!health?.[kind]?.classes?.length && (
+                      <details>
+                        <summary>
+                          可辨識類別（{health[kind].classes!.length}）
+                        </summary>
+                        <p style={{ maxHeight: 200, overflow: 'auto' }}>
+                          {health[kind].classes!.join('、')}
+                        </p>
+                      </details>
+                    )}
+                  </div>
+                ))}
                 <div className="status-item">
                   <strong>流程助手</strong>
                   <span>{health?.agent.message}</span>
                 </div>
-                <p>
-                  預設為離線規則式模板助手。設定 OLLAMA_MODEL
-                  後可用本機語言模型整理需求與選擇模板。模型只能回傳受限方案，無法執行任意程式碼。
-                </p>
+
                 <button
                   className="secondary"
                   onClick={() =>
@@ -1910,25 +2093,7 @@ function Studio() {
                 </button>
               </section>
               <section className="panel">
-                <h2>本版功能邊界</h2>
-                <ul className="feature-list">
-                  <li>已實作：流程增刪連線、合法性檢查、保存、復原。</li>
-                  <li>
-                    已實作：Golden、ROI、平移定位、DINOv3
-                    本機介面、像素差異基線。
-                  </li>
-                  <li>
-                    已實作：品質標示、方框標記、COCO
-                    匯出、分組隔離、批次試跑、門檻校準。
-                  </li>
-                  <li>
-                    已支援：分類／偵測本機模型推論與專用判定節點。待擴充：模型訓練、多正常參考圖、SIFT、相機、Agent
-                    多輪修正。
-                  </li>
-                </ul>
-                <p className="notice">
-                  合成練習資料只驗證系統操作與演算法接線，不能作為工業瑕疵準確率證據。
-                </p>
+                <h2>流程檔案</h2>
                 <button
                   className="secondary"
                   onClick={() => {

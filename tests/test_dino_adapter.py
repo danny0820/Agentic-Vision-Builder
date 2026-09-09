@@ -3,6 +3,22 @@ import numpy as np
 import pytest
 
 
+def test_incomplete_model_directory_is_not_ready(tmp_path, monkeypatch):
+    from backend.vision import DinoExtractor
+    monkeypatch.setenv('DINO_MODEL_PATH', str(tmp_path))
+    (tmp_path / 'README.md').write_text('Model documentation')
+    assert not DinoExtractor().status()['configured']
+
+
+def test_model_status_does_not_report_old_loaded_model(tmp_path, monkeypatch):
+    from backend.vision import DinoExtractor
+    monkeypatch.setenv('DINO_MODEL_PATH', str(tmp_path))
+    extractor = DinoExtractor()
+    extractor.model = object()
+    extractor.key = 'previous-model'
+    assert not extractor.status()['loaded']
+
+
 def test_real_dinov3_architecture_patch_extraction(tmp_path,monkeypatch):
     monkeypatch.setenv('INSPECTFLOW_DATA',str(tmp_path/'data'))
     torch=pytest.importorskip('torch')

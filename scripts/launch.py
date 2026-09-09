@@ -16,7 +16,7 @@ if sys.version_info<(3,12):
     raise SystemExit('請使用 Python 3.12 或以上版本啟動。')
 env=os.environ.copy()
 if (project/'.env').exists():
-    for line in (project/'.env').read_text().splitlines():
+    for line in (project/'.env').read_text(encoding='utf-8').splitlines():
         if not line.strip() or line.lstrip().startswith('#') or '=' not in line:continue
         key,value=line.split('=',1)
         if key.strip() in ('DINO_MODEL_PATH','DETECTOR_MODEL_PATH','CLASSIFIER_MODEL_PATH','OLLAMA_MODEL','OLLAMA_URL','INSPECTFLOW_DATA'):
@@ -49,13 +49,14 @@ signal.signal(signal.SIGTERM,lambda *args:sys.exit(0))
 try:
     if not alive('http://127.0.0.1:8000/api/health',True):
         children.append(subprocess.Popen([sys.executable,'-m','uvicorn','backend.main:app','--host','127.0.0.1','--port','8000'],env=env))
-    if not alive('http://127.0.0.1:5173/api/health',True):
+    if not alive('http://127.0.0.1:5173/'):
         children.append(subprocess.Popen([node,str(cli),'dev'],env=env))
     for _ in range(90):
         if any(child.poll() is not None for child in children):raise SystemExit('服務啟動失敗。請查看上方訊息；若連接埠已被占用，請手動處理。')
         if alive('http://127.0.0.1:5173/api/health',True) and alive('http://127.0.0.1:5173/'):
             print('\nInspectFlow 已就緒：http://127.0.0.1:5173/\n關閉此終端機會停止這次啟動的服務。',flush=True)
-            webbrowser.open('http://127.0.0.1:5173/')
+            if '--no-browser' not in sys.argv:
+                webbrowser.open('http://127.0.0.1:5173/')
             break
         time.sleep(1)
     else:raise SystemExit('等待服務逾時，請查看上方錯誤訊息。')

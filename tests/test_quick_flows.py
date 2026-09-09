@@ -1,0 +1,54 @@
+"""Quick workflows show predictions without inventing quality criteria."""
+import numpy as np
+import pytest
+from backend.contracts import Project, template, fingerprint
+from backend.vision import run_image
+
+
+@pytest.mark.parametrize('method', ['dinov3', 'pixel_compare', 'detector', 'classifier'])
+def test_every_node_executes_exact_upstream_prefix(method, monkeypatch):
+    from backend import supervised, vision
+    monkeypatch.setattr(supervised, 'predict', lambda *args: (
+        {'classes': [{'name': 'OK', 'confidence': .9}]} if args[0] == 'classifier'
+        else {'detections': [{'name': 'scratch', 'confidence': .9, 'bbox': [1, 2, 10, 20]}]}
+    ))
+    monkeypatch.setattr(vision.extractor, 'compare',
+                        lambda reference, image, size: np.zeros(image.shape[:2], np.float32))
+    project = Project(workflow=template(method, align=True))
+    from backend.contracts import Rect
+    project.template_roi = Rect(x=.1, y=.1, w=.3, h=.3)
+    image = np.random.default_rng(4).integers(0, 255, (80, 120, 3), dtype=np.uint8)
+    for index, node in enumerate(project.workflow.nodes):
+        captured = []
+        _, _, meta = run_image(project, image, image, target_id=node.id,
+                               on_node=lambda n, preview, trace: captured.append((n.id, preview.copy())))
+        expected = [n.id for n in project.workflow.nodes[:index + 1]]
+        assert [trace['id'] for trace in meta['traces']] == expected
+        assert [node_id for node_id, _ in captured] == expected
+        assert all(preview.size for _, preview in captured)
+
+
+@pytest.mark.parametrize('method', ['classifier', 'detector'])
+def test_recognition_only_preserves_model_output(method, monkeypatch):
+    from backend import supervised
+    monkeypatch.setattr(supervised, 'predict', lambda *args: (
+        {'classes': [{'name': 'cat', 'confidence': .9}]} if method == 'classifier'
+        else {'detections': [{'name': 'cat', 'confidence': .9, 'bbox': [1, 2, 10, 20]}]}
+    ))
+    project = Project(workflow=template(method))
+    rule = next(n for n in project.workflow.nodes if n.data.kind.endswith('_decision'))
+    before = fingerprint(project)
+    rule.data.decision_enabled = False
+    assert fingerprint(project) != before
+    _, _, meta = run_image(project, None, np.zeros((80, 120, 3), np.uint8))
+    assert meta['output']['decision'] == 'UNSCORED'
+    assert len(meta['traces']) == len(project.workflow.nodes)
+    if method == 'classifier':
+        assert meta['output']['predicted_class'] == 'cat'
+        rule.data.normal_classes = ['cat']
+    else:
+        assert meta['output']['count'] == 1
+        assert meta['output']['detections'][0]['original_bbox'] != [1, 2, 10, 20]
+        rule.data.expected_count = 1
+    rule.data.decision_enabled = True
+    assert run_image(project, None, np.zeros((80, 120, 3), np.uint8))[2]['output']['decision'] == 'OK'
