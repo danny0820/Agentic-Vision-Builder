@@ -11,12 +11,14 @@ export function Choice({
   onChange,
   options,
   label,
+  id,
   disabled = false,
 }: {
   value: string;
   onChange: (v: string) => void;
   options: { value: string; label: string }[];
   label: string;
+  id?: string;
   disabled?: boolean;
 }) {
   return (
@@ -28,7 +30,7 @@ export function Choice({
         if (v !== null) onChange(v);
       }}
     >
-      <SelectTrigger aria-label={label} className="choice">
+      <SelectTrigger id={id} aria-label={label} className="choice">
         <SelectValue />
       </SelectTrigger>
       <SelectContent>

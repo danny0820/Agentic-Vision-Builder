@@ -21,9 +21,16 @@ class Rect(BaseModel):
 class Box(Rect):
     label: str = Field(min_length=1, max_length=80)
 
+    @model_validator(mode='after')
+    def clean_label(self):
+        self.label = self.label.strip()
+        if not self.label:
+            raise ValueError('標註類別不可空白')
+        return self
+
 
 class NodeData(BaseModel):
-    kind: Literal['input', 'align', 'crop', 'preprocess', 'dinov3', 'pixel_compare', 'threshold', 'result', 'detector', 'classifier', 'detection_filter', 'detection_decision', 'classification_decision']
+    kind: Literal['input', 'reference', 'align', 'crop', 'preprocess', 'dinov3', 'pixel_compare', 'threshold', 'result', 'detector', 'classifier', 'detection_filter', 'detection_decision', 'classification_decision']
     label: str = ''
     size: int = Field(default=256, ge=64, le=768)
     match_threshold: float = Field(default=.7, ge=0, le=1)
@@ -45,6 +52,8 @@ class Edge(BaseModel):
     id: str
     source: str
     target: str
+    sourceHandle: str | None = None
+    targetHandle: str | None = None
 
 
 class Workflow(BaseModel):
@@ -71,8 +80,8 @@ class Annotation(BaseModel):
     boxes: list[Box] = Field(default_factory=list, max_length=500)
 
 
-LABELS = {'input':'影像輸入', 'align':'模板定位（平移）', 'crop':'ROI 裁切',
-          'dinov3':'DINOv3 特徵比對', 'pixel_compare':'像素差異（非 AI）',
+LABELS = {'input':'影像輸入', 'reference':'正常參考圖', 'align':'模板定位（平移）', 'crop':'ROI 裁切',
+          'dinov3':'DINOv3 異常比對', 'pixel_compare':'像素差異（非 AI）',
           'threshold':'DINOv3 異常門檻', 'result':'結果顯示', 'detector':'物件偵測模型',
           'classifier':'分類模型', 'preprocess':'模型前處理', 'detection_filter':'偵測信心／類別篩選',
           'detection_decision':'瑕疵／數量判定', 'classification_decision':'分類品質判定'}
@@ -86,16 +95,48 @@ def template(method='dinov3', align=False):
     elif method=='detector':kinds+=['detection_filter','detection_decision']
     elif method=='classifier':kinds+=['classification_decision']
     kinds += ['result']
-    return Workflow(nodes=[Node(id=f'n{i}', position={'x':60+(i%2)*360, 'y':60+(i//2)*230},
+    flow = Workflow(nodes=[Node(id=f'n{i}', position={'x':60+i*310, 'y':260},
                                data=NodeData(kind=k, label=LABELS[k])) for i,k in enumerate(kinds)],
                     edges=[Edge(id=f'e{i}', source=f'n{i}', target=f'n{i+1}') for i in range(len(kinds)-1)])
+    if method == 'dinov3':
+        model = next(n for n in flow.nodes if n.data.kind == 'dinov3')
+        flow.nodes.append(Node(id='reference', position={'x':model.position['x']-310, 'y':40},
+                               data=NodeData(kind='reference', label=LABELS['reference'])))
+        flow.edges.append(Edge(id='reference-model', source='reference', target=model.id, targetHandle='reference'))
+    return flow
 
 
 def validate_flow(flow: Workflow, executable=False, target_id=None):
-    """MVP accepts a connected, single-image DAG chain, never ignores stray nodes."""
+    """One query chain plus an optional, typed Golden source for DINOv3."""
     nodes = {n.id:n for n in flow.nodes}
     if not nodes or len(nodes) != len(flow.nodes):
         raise ValueError('流程必須有節點，且節點 ID 不可重複')
+    if any(e.targetHandle == 'reference' and
+           (e.source not in nodes or nodes[e.source].data.kind != 'reference')
+           for e in flow.edges):
+        raise ValueError('正常參考輸入只能連接正常參考圖來源')
+    references = [n for n in flow.nodes if n.data.kind == 'reference']
+    if references:
+        if len(references) != 1:
+            raise ValueError('目前 DINOv3 比對使用一張正常參考圖')
+        ref = references[0]
+        if any(e.target == ref.id for e in flow.edges):
+            raise ValueError('正常參考圖是來源節點，不接受上游輸入')
+        links = [e for e in flow.edges if e.source == ref.id]
+        if target_id == ref.id:
+            return [ref]
+        # An unfinished reference branch must not block an earlier query preview.
+        query = Workflow(nodes=[n for n in flow.nodes if n.id != ref.id],
+                         edges=[e for e in flow.edges if e.source != ref.id])
+        order = validate_flow(query, executable, target_id)
+        uses_dino = any(n.data.kind == 'dinov3' for n in order)
+        if target_id is None or uses_dino:
+            if len(links) != 1 or links[0].target not in nodes or nodes[links[0].target].data.kind != 'dinov3' or links[0].targetHandle not in (None, 'reference'):
+                raise ValueError('正常參考圖必須連接至 DINOv3 異常比對節點')
+        if uses_dino:
+            index = next(i for i,n in enumerate(order) if n.data.kind == 'dinov3')
+            order.insert(index, ref)
+        return order
     if target_id is not None:
         if target_id not in nodes:raise ValueError('找不到指定執行節點')
         ancestors=set();current=target_id

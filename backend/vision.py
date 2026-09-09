@@ -130,6 +130,22 @@ def run_image(project: Project, golden, image, target_id=None, on_node=None):
     offset=(0,0); shift=(0,0); scale=(1.,1.); traces=[]
     for node in order:
         start=time.perf_counter(); kind=node.data.kind; extra={}; output_type='image'
+        if kind == 'reference':
+            if golden is None:
+                raise ValueError('請先在正常參考圖節點選取 Golden')
+            preview = golden.copy()
+            if any(n.data.kind == 'crop' for n in project.workflow.nodes):
+                preview, _ = crop(preview, project.roi)
+            trace = {'id':node.id, 'kind':kind, 'ms':round((time.perf_counter()-start)*1000,2),
+                     'shape':list(preview.shape[:2]), 'output_type':'reference_image',
+                     'payload':{'golden_id':project.golden_id, 'role':'normal_reference',
+                                'preparation':'與待測影像使用相同 ROI、DINOv3 尺寸與正規化'}}
+            traces.append(trace)
+            if on_node:on_node(node, preview, trace)
+            if target_id == node.id:
+                return None, preview, {'offset':[0,0], 'scale':[1,1], 'traces':traces,
+                                      'output':trace['payload'], 'overlay_image':preview}
+            continue
         if kind in ('align','dinov3','pixel_compare'):
             if reference is None:raise ValueError('此步驟需要先設定正常 Golden')
             if image.shape!=golden.shape:raise ValueError('待測圖與 Golden 尺寸不同，請使用相同取像解析度')

@@ -144,7 +144,7 @@ def workflow_template(method:Literal['dinov3','classifier','detector']):
     for node in flow.nodes:
         if node.data.kind in ('classification_decision', 'detection_decision'):
             node.data.decision_enabled = False
-        if node.data.kind == 'preprocess':
+        if node.data.kind == 'preprocess' and method in ('classifier', 'detector'):
             node.data.size = 224 if method == 'classifier' else 640
     return flow.model_dump()
 
@@ -356,12 +356,14 @@ def calibration_valid(p):
 def start_run(pid,body:RunRequest):
     project=load_project(pid); order=validate_flow(project.workflow,executable=True,target_id=body.target_id)
     method=next((n.data.kind for n in order if n.data.kind in ('dinov3','pixel_compare','classifier','detector')),'preparation')
-    needs_golden=any(n.data.kind in ('dinov3','pixel_compare','align') for n in order)
+    needs_golden=any(n.data.kind in ('reference','dinov3','pixel_compare','align') for n in order)
     if needs_golden and not project.golden_id: raise ValueError('此步驟需要 Golden，請先選取正常參考圖')
     golden=image_row(pid,project.golden_id) if project.golden_id else None
     if not body.target_id and method=='dinov3' and body.split=='test' and not calibration_valid(project): raise ValueError('請先以校準集試跑並保存門檻，再評估獨立測試集')
-    images=[i for i in list_images(pid) if i['id']==body.image_id] if body.target_id else [i for i in list_images(pid) if i['annotation']['split']==body.split]
-    if body.target_id and not body.image_id:raise ValueError('請先選擇節點試跑圖片')
+    reference_only = len(order) == 1 and order[0].data.kind == 'reference'
+    preview_id = project.golden_id if reference_only else body.image_id
+    images=[i for i in list_images(pid) if i['id']==preview_id] if body.target_id else [i for i in list_images(pid) if i['annotation']['split']==body.split]
+    if body.target_id and not preview_id:raise ValueError('請先選擇節點試跑圖片')
     if not images: raise ValueError('這個資料切分尚無圖片')
     if not body.target_id and golden and any(i['sha']==golden['sha'] for i in images): raise ValueError('Golden 不可混入校準或測試集')
     with db() as c:
@@ -518,5 +520,14 @@ def export(pid):
             for box in img['annotation']['boxes']:
                 x,y,w,h=box['x']*img['width'],box['y']*img['height'],box['w']*img['width'],box['h']*img['height']
                 coco['annotations'].append({'id':len(coco['annotations'])+1,'image_id':index,'category_id':labels.index(box['label'])+1,'bbox':[x,y,w,h],'area':w*h,'iscrowd':0})
+            ann = img['annotation']
+            split = {'train':'train', 'calibration':'val', 'test':'test'}.get(ann['split'])
+            # Unlabeled images must not silently become background-only training examples.
+            if split and (ann['boxes'] or ann['label'] == 'OK'):
+                archive.write(project_dir(pid)/f'{img["id"]}.png', f'yolo/images/{split}/{img["id"]}.png')
+                lines = [f'{labels.index(b["label"])} {b["x"]+b["w"]/2:.8f} {b["y"]+b["h"]/2:.8f} {b["w"]:.8f} {b["h"]:.8f}' for b in ann['boxes']]
+                archive.writestr(f'yolo/labels/{split}/{img["id"]}.txt', '\n'.join(lines))
         archive.writestr('coco.json',json.dumps(coco,ensure_ascii=False,indent=2))
+        archive.writestr('yolo/data.yaml', 'train: images/train\nval: images/val\ntest: images/test\nnames: '+json.dumps(labels,ensure_ascii=False)+'\n')
+        archive.writestr('yolo/README.txt', 'Object detection labels: class_id x_center y_center width height (normalized).\nCalibration maps to val; reference images are excluded. Empty labels are exported only for explicitly OK images. NG/unknown images without boxes are excluded from YOLO; all originals remain in dataset.json and COCO. No model is trained by this export.\n')
     return Response(buffer.getvalue(),media_type='application/zip',headers={'Content-Disposition':'attachment; filename="inspectflow-dataset.zip"'})

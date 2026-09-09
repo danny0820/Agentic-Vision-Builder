@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import { drawRect, moveBox, resizeBox } from '../lib/annotation.ts';
+const box = { x: .2, y: .3, w: .2, h: .2, label: 'scratch' };
+assert.deepEqual(drawRect({ x: .5, y: .6 }, { x: .2, y: .3 }), { x: .2, y: .3, w: .3, h: .3 });
+assert.deepEqual(moveBox(box, 4, -4), { ...box, x: .8, y: 0 });
+const enlarged = resizeBox(box, 'se', { x: 2, y: 2 }, .01, .01);
+assert.equal(enlarged.x + enlarged.w, 1);
+assert.equal(enlarged.y + enlarged.h, 1);
+const crossing = resizeBox(box, 'nw', { x: .9, y: .9 }, .01, .01);
+assert.ok(crossing.w >= .01 - 1e-12 && crossing.h >= .01 - 1e-12);
+assert.ok(Math.abs(crossing.x + crossing.w - .4) < 1e-12);
+assert.ok(Math.abs(crossing.y + crossing.h - .5) < 1e-12);
+console.log('Annotation geometry checks passed.');

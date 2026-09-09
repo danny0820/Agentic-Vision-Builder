@@ -6,13 +6,10 @@ import {
   Background,
   Controls,
   MiniMap,
-  Handle,
-  Position,
   addEdge,
   applyNodeChanges,
   applyEdgeChanges,
   useReactFlow,
-  type NodeProps,
   type NodeChange,
   type EdgeChange,
   type Connection,
@@ -32,8 +29,6 @@ import {
   Sparkles,
   CheckCircle2,
   AlertTriangle,
-  Trash2,
-  Square,
   ArrowRight,
   RefreshCw,
 } from 'lucide-react';
@@ -60,19 +55,21 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Choice } from '@/components/inspection-controls';
 import RegionEditor from '@/components/region-editor';
+import AnnotationWorkspace from '@/components/annotation-workspace';
+import NodeOutputPreview from '@/components/node-output-preview';
 import InspectionNode, {
   NodeExecutionContext,
 } from '@/components/inspection-node';
 import {
   api,
   labels,
+  nodeContracts,
   type Kind,
   type InspectNode,
   type Flow,
   type Project,
   type Asset,
   type Annotation,
-  type Rect,
   type Job,
   type Plan,
   type Report,
@@ -81,12 +78,6 @@ import '@xyflow/react/dist/style.css';
 
 // Node execution and preview controls share the editor state through context.
 const nodeTypes = { inspection: InspectionNode };
-const splitOptions = [
-  { value: 'reference', label: '正常參考' },
-  { value: 'train', label: '訓練資料' },
-  { value: 'calibration', label: '校準資料' },
-  { value: 'test', label: '獨立測試' },
-];
 const methodOptions = [
   { value: 'auto', label: '根據需求選擇' },
   { value: 'dinov3', label: 'DINOv3 異常比對' },
@@ -94,7 +85,6 @@ const methodOptions = [
   { value: 'detector', label: '物件偵測流程' },
   { value: 'classifier', label: '分類流程' },
 ];
-const full: Rect = { x: 0, y: 0, w: 1, h: 1 };
 type ModelStatus = {
   configured: boolean;
   loaded: boolean;
@@ -121,10 +111,12 @@ function Studio() {
   const [name, setName] = useState('');
   const [showCreate, setShowCreate] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
+  const [showNodeOutput, setShowNodeOutput] = useState(false);
   const [selectedImage, setSelectedImage] = useState('');
-  const [annotation, setAnnotation] = useState<Annotation | null>(null);
-  const [regionMode, setRegionMode] = useState('roi');
-  const [boxLabel, setBoxLabel] = useState('刮痕');
+  const [annotationDrafts, setAnnotationDrafts] = useState<
+    Record<string, Annotation>
+  >({});
+  const hasAnnotationDrafts = Object.keys(annotationDrafts).length > 0;
   const [remove, setRemove] = useState<Asset | null>(null);
   const [prompt, setPrompt] = useState(
     '檢查金屬表面刮痕，我有一張正常品照片，希望看見異常位置。',
@@ -147,6 +139,7 @@ function Studio() {
   const importRef = useRef<HTMLInputElement>(null);
   const { screenToFlowPosition, fitView } = useReactFlow();
   const asset = project?.images.find((i) => i.id === selectedImage);
+  const goldenAsset = project?.images.find((i) => i.id === project.golden_id);
   const node = flow.nodes.find((n) => n.id === selected);
   const previewRunning =
     !!previewJob && ['queued', 'running'].includes(previewJob.status);
@@ -183,6 +176,7 @@ function Studio() {
     (previewSignature(project, flow) !==
       previewSignature(previewJob.snapshot, previewJob.snapshot.workflow) ||
       (!!previewJob.node_outputs?.length &&
+        previewJob.node_outputs[0].kind !== 'reference' &&
         previewJob.node_outputs[0].image_id !== selectedImage));
   const notify = (text: string) => {
     setMessage(text);
@@ -243,16 +237,13 @@ function Studio() {
     });
   }, [accept]);
   useEffect(() => {
-    setAnnotation(asset ? structuredClone(asset.annotation) : null);
-  }, [asset]);
-  useEffect(() => {
-    if (!dirty) return;
+    if (!dirty && !hasAnnotationDrafts) return;
     const warn = (e: BeforeUnloadEvent) => {
       e.preventDefault();
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
+  }, [dirty, hasAnnotationDrafts]);
   const save = async () => {
     if (!project) throw Error('請先新增專案');
     const p = await api<Project>('/projects/' + project.id, 'PUT', {
@@ -278,7 +269,16 @@ function Studio() {
       setDirty(true);
     }
   }
+  function selectNode(id: string) {
+    setSelected(id);
+    setFlow((f) => ({
+      ...f,
+      nodes: f.nodes.map((n) => ({ ...n, selected: n.id === id })),
+    }));
+  }
   function nodeChanges(changes: NodeChange<InspectNode>[]) {
+    const selection = changes.find((c) => c.type === 'select' && c.selected);
+    if (selection?.type === 'select') setSelected(selection.id);
     if (changes.some((c) => c.type === 'remove')) snapshot();
     setFlow((f) => ({ ...f, nodes: applyNodeChanges(changes, f.nodes) }));
     if (changes.some((c) => c.type !== 'select' && c.type !== 'dimensions'))
@@ -366,12 +366,15 @@ function Studio() {
     });
   }
   async function runUntil(target_id: string) {
-    setSelected(target_id);
+    selectNode(target_id);
     if (!project || busy || running || executionLock.current) return;
-    if (!selectedImage) {
+    if (
+      !selectedImage &&
+      flow.nodes.find((n) => n.id === target_id)?.data.kind !== 'reference'
+    ) {
       if (flow.nodes.find((n) => n.id === target_id)?.data.kind === 'input')
         uploadRef.current?.click();
-      else setError('請先在影像輸入節點上傳圖片或資料夾，再點選節點執行。');
+      else setError('請先在影像輸入節點上傳圖片或資料夾，再按「執行」。');
       return;
     }
     executionLock.current = true;
@@ -383,7 +386,11 @@ function Studio() {
           image_id: selectedImage,
         });
         setPreviewJob(j);
-        notify('從影像輸入執行到指定節點，輸出將逐步出現。');
+        notify(
+          flow.nodes.find((n) => n.id === target_id)?.data.kind === 'reference'
+            ? '正在準備正常參考 ROI，不執行待測路徑或模型。'
+            : '執行指定節點所需的上游，輸出將逐步出現。',
+        );
       });
     } finally {
       executionLock.current = false;
@@ -411,6 +418,11 @@ function Studio() {
     };
   }, [previewJob?.id, previewRunning]);
   async function run(split = 'calibration') {
+    if (hasAnnotationDrafts) {
+      setError('請先保存標註草稿，再進行批次評估。');
+      setTab('data');
+      return;
+    }
     if (!project) return;
     await action(async () => {
       await save();
@@ -599,14 +611,19 @@ function Studio() {
         <div className="top-status">
           <i className={health ? 'online' : ''} />
           {health ? '本機服務已連線' : '等待本機服務'}
-          <span className="local-badge">MVP 0.2 · 圖片保存在本機</span>
+          <span className="local-badge">MVP 0.3 · 圖片保存在本機</span>
         </div>
       </header>
       <div className="workspace-title">
         <div>
           <div className="project-title">
             <h1>{project?.name || '建立你的第一個檢測專案'}</h1>
-            {dirty && <span className="unsaved">未儲存</span>}
+            {dirty && <span className="unsaved">流程未儲存</span>}
+            {hasAnnotationDrafts && (
+              <button className="unsaved" onClick={() => setTab('data')}>
+                標註草稿 {Object.keys(annotationDrafts).length} 張
+              </button>
+            )}
           </div>
         </div>
         <div className="toolbar">
@@ -614,7 +631,7 @@ function Studio() {
             <Choice
               label="切換專案"
               value={project?.id || ''}
-              disabled={busy || dirty}
+              disabled={busy || dirty || hasAnnotationDrafts}
               onChange={openProject}
               options={projects.map((p) => ({ value: p.id, label: p.name }))}
             />
@@ -622,7 +639,7 @@ function Studio() {
           <button
             className="secondary"
             onClick={() => setShowCreate(!showCreate)}
-            disabled={dirty || busy}
+            disabled={dirty || busy || hasAnnotationDrafts}
           >
             <Plus size={16} />
             新增專案
@@ -774,6 +791,79 @@ function Studio() {
                 ))}
               </aside>
               <section className="flow-center">
+                {flowMethod === 'dinov3' && (
+                  <div className="panel flow-guide">
+                    <h2>DINOv3 正常參考比對</h2>
+                    <p className="muted">
+                      待測圖 → 定位／ROI → DINOv3 差異圖 → threshold／面積 →
+                      結果。正常參考圖從另一個來源輸入 DINOv3。
+                    </p>
+                    <div className="toolbar">
+                      <button
+                        className="secondary"
+                        onClick={() => setTab('data')}
+                      >
+                        準備與標註資料
+                      </button>
+                      {!flow.nodes.some((n) => n.data.kind === 'reference') && (
+                        <button
+                          className="primary"
+                          disabled={busy || running}
+                          onClick={() => {
+                            const model = flow.nodes.find(
+                              (n) => n.data.kind === 'dinov3',
+                            );
+                            if (!model) return;
+                            const id = crypto.randomUUID();
+                            updateFlow({
+                              nodes: [
+                                ...flow.nodes,
+                                {
+                                  id,
+                                  type: 'inspection',
+                                  position: {
+                                    x: model.position.x - 310,
+                                    y: model.position.y - 200,
+                                  },
+                                  data: {
+                                    kind: 'reference',
+                                    label: labels.reference,
+                                  },
+                                },
+                              ],
+                              edges: [
+                                ...flow.edges,
+                                {
+                                  id: crypto.randomUUID(),
+                                  source: id,
+                                  target: model.id,
+                                  targetHandle: 'reference',
+                                },
+                              ],
+                            });
+                            selectNode(id);
+                            setTimeout(() => fitView(), 100);
+                          }}
+                        >
+                          補上正常參考節點
+                        </button>
+                      )}
+                    </div>
+                    <p className="muted">
+                      {project.golden_id
+                        ? '✓ 已選正常參考'
+                        : '待完成：選擇正常 Golden'}{' '}
+                      ·{' '}
+                      {health?.dinov3.configured
+                        ? '已設定模型檔案'
+                        : '待完成：安裝 DINOv3 權重'}{' '}
+                      ·{' '}
+                      {project.calibration
+                        ? '已有校準紀錄'
+                        : '正式測試前需完成門檻校準'}
+                    </p>
+                  </div>
+                )}
                 <div className="canvas-toolbar">
                   <div>
                     <span className="step-dot">1</span>連接檢查步驟
@@ -837,12 +927,12 @@ function Studio() {
                     value={{
                       run: runUntil,
                       running: busy || running,
-                      outputs: previewJob?.node_outputs || [],
-                      stale: previewStale,
+                      show: (id) => {
+                        selectNode(id);
+                        setShowNodeOutput(true);
+                      },
                       canRun: !!selectedImage,
-                      upload: () => uploadRef.current?.click(),
-                      uploadFolder: () => folderRef.current?.click(),
-                      uploadProgress,
+                      canRunReference: !!project.golden_id,
                     }}
                   >
                     <ReactFlow
@@ -852,18 +942,64 @@ function Studio() {
                       onNodesChange={nodeChanges}
                       onEdgesChange={edgeChanges}
                       onNodeDragStart={snapshot}
+                      isValidConnection={(c) => {
+                        const source = flow.nodes.find(
+                          (n) => n.id === c.source,
+                        );
+                        const target = flow.nodes.find(
+                          (n) => n.id === c.target,
+                        );
+                        if (
+                          !source ||
+                          !target ||
+                          source.id === target.id ||
+                          flow.edges.some((e) => e.source === source.id)
+                        )
+                          return false;
+                        if (source.data.kind === 'reference')
+                          return (
+                            target.data.kind === 'dinov3' &&
+                            c.targetHandle === 'reference' &&
+                            !flow.edges.some(
+                              (e) =>
+                                e.target === target.id &&
+                                flow.nodes.find((n) => n.id === e.source)?.data
+                                  .kind === 'reference',
+                            )
+                          );
+                        if (
+                          c.targetHandle === 'reference' ||
+                          ['input', 'reference'].includes(target.data.kind)
+                        )
+                          return false;
+                        if (
+                          flow.edges.some(
+                            (e) =>
+                              e.target === target.id &&
+                              flow.nodes.find((n) => n.id === e.source)?.data
+                                .kind !== 'reference',
+                          )
+                        )
+                          return false;
+                        const pending = [target.id];
+                        const seen = new Set<string>();
+                        while (pending.length) {
+                          const id = pending.pop()!;
+                          if (id === source.id) return false;
+                          if (seen.has(id)) continue;
+                          seen.add(id);
+                          pending.push(
+                            ...flow.edges
+                              .filter((e) => e.source === id)
+                              .map((e) => e.target),
+                          );
+                        }
+                        return true;
+                      }}
                       onConnect={(c: Connection) =>
                         updateFlow({ ...flow, edges: addEdge(c, flow.edges) })
                       }
-                      onNodeClick={(event, n) => {
-                        if (
-                          (event.target as Element).closest(
-                            'button, input, .nodrag, .react-flow__handle',
-                          )
-                        )
-                          return;
-                        void runUntil(n.id);
-                      }}
+                      onNodeClick={(_, n) => selectNode(n.id)}
                       onPaneClick={() => setSelected(null)}
                       fitView
                       minZoom={0.3}
@@ -979,7 +1115,7 @@ function Studio() {
                     </strong>
                     <p>
                       {project.golden_id
-                        ? '到資料工作區設定 ROI 與獨立校準圖片。'
+                        ? '到 ROI 節點設定檢查區域，並在資料工作區標註校準圖片。'
                         : '先上傳圖片並設定 ROI；只有參考比對或模板定位需要 Golden。'}
                     </p>
                   </div>
@@ -996,9 +1132,231 @@ function Studio() {
                     試跑校準集
                   </button>
                 </div>
+              </section>
+              <aside
+                className="panel node-inspector"
+                aria-label="節點設定與輸出"
+              >
+                <div className="inspector-heading">
+                  <Settings2 size={18} />
+                  <span>節點設定</span>
+                </div>
                 {node && (
-                  <div className="panel node-settings">
-                    <h2>{labels[node.data.kind]}設定</h2>
+                  <div className="node-settings" key={node.id}>
+                    <h2>{labels[node.data.kind]}</h2>
+                    <p className="muted">
+                      {nodeContracts[node.data.kind].description}
+                    </p>
+                    <dl className="node-contract">
+                      <dt>輸入</dt>
+                      <dd>{nodeContracts[node.data.kind].input}</dd>
+                      <dt>輸出</dt>
+                      <dd>{nodeContracts[node.data.kind].output}</dd>
+                      <dt>連接來源</dt>
+                      <dd>
+                        {flow.edges
+                          .filter((e) => e.target === node.id)
+                          .map((e) => {
+                            const source = flow.nodes.find(
+                              (n) => n.id === e.source,
+                            );
+                            return source ? (
+                              <button
+                                className="text-button"
+                                key={e.id}
+                                onClick={() => selectNode(source.id)}
+                              >
+                                {labels[source.data.kind]}
+                              </button>
+                            ) : null;
+                          })}
+                        {!flow.edges.some((e) => e.target === node.id) &&
+                          '資料來源節點'}
+                      </dd>
+                    </dl>
+                    {node.data.kind === 'reference' && (
+                      <>
+                        <button
+                          className="secondary full"
+                          onClick={() => setTab('data')}
+                        >
+                          上傳／標註正常參考圖
+                        </button>
+                        {goldenAsset && (
+                          <p className="muted">
+                            目前參考：{goldenAsset.name} · {goldenAsset.width} ×{' '}
+                            {goldenAsset.height}
+                          </p>
+                        )}
+                      </>
+                    )}
+                    {node.data.kind === 'dinov3' && (
+                      <p className="muted">
+                        {health?.dinov3.message || '正在讀取 DINOv3 模型狀態'}
+                      </p>
+                    )}
+                    <p className="muted">
+                      調整此節點的內容，再按節點上的「執行」試跑。
+                    </p>
+                    {node.data.kind === 'input' && (
+                      <>
+                        <div className="inspector-actions">
+                          <button
+                            className="primary"
+                            disabled={busy || running}
+                            onClick={() => uploadRef.current?.click()}
+                          >
+                            <Upload size={16} />
+                            上傳圖片
+                          </button>
+                          <button
+                            className="secondary"
+                            disabled={busy || running}
+                            onClick={() => folderRef.current?.click()}
+                          >
+                            上傳資料夾
+                          </button>
+                        </div>
+                        {uploadProgress && (
+                          <output aria-live="polite">{uploadProgress}</output>
+                        )}
+                        <p className="muted">
+                          PNG、JPEG、WebP · 已上傳 {project.images.length} 張
+                        </p>
+                        <label htmlFor="input-node-image">
+                          試跑圖片
+                          <Choice
+                            id="input-node-image"
+                            label="影像輸入試跑圖片"
+                            value={selectedImage}
+                            onChange={setSelectedImage}
+                            options={project.images.map((i) => ({
+                              value: i.id,
+                              label: i.name,
+                            }))}
+                          />
+                        </label>
+                        {asset && (
+                          // Uploaded local assets should bypass image optimization.
+                          // eslint-disable-next-line next/no-img-element
+                          <img
+                            className="inspector-image"
+                            src={asset.url}
+                            alt={asset.name}
+                          />
+                        )}
+                      </>
+                    )}
+                    {node.data.kind === 'threshold' && (
+                      <>
+                        <label>
+                          異常門檻（threshold）
+                          <b>{project.threshold.toFixed(3)}</b>
+                          <Slider
+                            aria-label="節點異常門檻"
+                            value={[project.threshold]}
+                            min={0}
+                            max={1}
+                            step={0.001}
+                            disabled={busy || running}
+                            onValueChange={(v) =>
+                              updateProject({
+                                threshold: Array.isArray(v) ? v[0] : v,
+                              })
+                            }
+                          />
+                          <input
+                            aria-label="節點異常門檻數值"
+                            type="number"
+                            min="0"
+                            max="1"
+                            step="0.001"
+                            value={project.threshold}
+                            disabled={busy || running}
+                            onChange={(e) =>
+                              updateProject({
+                                threshold: Math.min(
+                                  1,
+                                  Math.max(0, Number(e.target.value)),
+                                ),
+                              })
+                            }
+                          />
+                        </label>
+                        <label>
+                          最小異常連通區（ROI 像素）
+                          <input
+                            type="number"
+                            min="1"
+                            max="10000000"
+                            step="1"
+                            value={project.min_area}
+                            disabled={busy || running}
+                            onChange={(e) =>
+                              updateProject({
+                                min_area: Math.max(
+                                  1,
+                                  Math.min(
+                                    10000000,
+                                    Math.round(Number(e.target.value)),
+                                  ),
+                                ),
+                              })
+                            }
+                          />
+                        </label>
+                        <p className="muted">
+                          差異分數不是瑕疵機率。變更門檻後，重新執行以更新節點輸出。
+                        </p>
+                      </>
+                    )}
+                    {['reference', 'align', 'dinov3', 'pixel_compare'].includes(
+                      node.data.kind,
+                    ) && (
+                      <label htmlFor="node-golden-image">
+                        正常參考圖（Golden）
+                        <Choice
+                          id="node-golden-image"
+                          label="節點正常參考圖"
+                          value={project.golden_id || ''}
+                          onChange={(v) =>
+                            updateProject({ golden_id: v || null })
+                          }
+                          options={[
+                            { value: '', label: '尚未選擇' },
+                            ...project.images
+                              .filter(
+                                (i) =>
+                                  i.annotation.label === 'OK' &&
+                                  i.annotation.split === 'reference',
+                              )
+                              .map((i) => ({
+                                value: i.id,
+                                label: i.name,
+                              })),
+                          ]}
+                        />
+                      </label>
+                    )}
+                    {['detector', 'classifier'].includes(node.data.kind) && (
+                      <>
+                        <p className="muted">
+                          {health?.[node.data.kind as 'detector' | 'classifier']
+                            .message || '尚未取得模型狀態'}
+                        </p>
+                        <button
+                          className="secondary full"
+                          onClick={() => setTab('settings')}
+                        >
+                          開啟模型設定
+                        </button>
+                      </>
+                    )}
+                    {node.data.kind === 'result' && (
+                      <p className="muted">
+                        彙整上游判定與檢測影像。按「顯示」檢視此節點輸出。
+                      </p>
+                    )}
 
                     {(node.data.kind === 'dinov3' ||
                       node.data.kind === 'preprocess') && (
@@ -1055,22 +1413,51 @@ function Studio() {
                         />
                       </label>
                     )}
-                    {node.data.kind === 'crop' && (
-                      <button
-                        className="secondary"
-                        onClick={() => {
-                          setSelectedImage(
-                            project.golden_id ||
-                              selectedImage ||
-                              project.images[0]?.id ||
-                              '',
-                          );
-                          setRegionMode('roi');
-                          setTab('data');
-                        }}
-                      >
-                        框選檢查 ROI
-                      </button>
+                    {['crop', 'align'].includes(node.data.kind) && (
+                      <>
+                        <p className="muted">
+                          {node.data.kind === 'crop'
+                            ? '拖曳框選要檢查的 ROI 範圍。'
+                            : '在正常參考圖上框選定位模板。'}
+                        </p>
+                        {(
+                          node.data.kind === 'align'
+                            ? goldenAsset
+                            : goldenAsset || asset
+                        ) ? (
+                          <RegionEditor
+                            key={node.id + (project.golden_id || selectedImage)}
+                            asset={
+                              (node.data.kind === 'align'
+                                ? goldenAsset
+                                : goldenAsset || asset)!
+                            }
+                            mode={
+                              node.data.kind === 'align' ? 'template' : 'roi'
+                            }
+                            rect={
+                              node.data.kind === 'align'
+                                ? project.template_roi
+                                : project.roi
+                            }
+                            onDraw={(r) =>
+                              updateProject(
+                                node.data.kind === 'align'
+                                  ? { template_roi: r }
+                                  : { roi: r },
+                              )
+                            }
+                          />
+                        ) : (
+                          <p className="muted">
+                            請先上傳圖片
+                            {node.data.kind === 'align'
+                              ? '並選擇正常參考圖'
+                              : ''}
+                            。
+                          </p>
+                        )}
+                      </>
                     )}
                     {['detection_filter', 'classification_decision'].includes(
                       node.data.kind,
@@ -1214,427 +1601,186 @@ function Studio() {
                         />
                       </label>
                     )}
-                  </div>
-                )}
-              </section>
-              <aside className="panel assistant">
-                <div className="assistant-heading">
-                  <Sparkles size={21} />
-                  <h2>流程助手</h2>
-                </div>
-                <span className="mode-badge">
-                  {health?.agent.mode === 'ollama'
-                    ? '本機語言模型'
-                    : '離線規則模式 · 非 LLM'}
-                </span>
-
-                <textarea
-                  aria-label="檢查需求"
-                  value={prompt}
-                  onChange={(e) => setPrompt(e.target.value)}
-                />
-                <label>
-                  檢測方案
-                  <Choice
-                    label="檢測方案"
-                    value={method}
-                    onChange={setMethod}
-                    options={methodOptions}
-                  />
-                </label>
-                <button
-                  className="primary full"
-                  disabled={busy || !prompt.trim()}
-                  onClick={generate}
-                >
-                  <Sparkles size={16} />
-                  {busy ? '處理中…' : '分析並建立建議'}
-                </button>
-                {plan && (
-                  <div className="plan-result">
-                    <h3>建議流程</h3>
-                    <div className="plan-chain">
-                      {plan.workflow.nodes.map((n) => (
-                        <span key={n.id}>{labels[n.data.kind]}</span>
-                      ))}
-                    </div>
-                    <p>{plan.explanation}</p>
-                    {plan.observations.map((o) => (
-                      <p key={o}>{o}</p>
-                    ))}
-                    <button
-                      className="secondary full"
-                      onClick={() => {
-                        updateFlow(plan.workflow);
-                        setTimeout(() => fitView(), 50);
-                        notify('建議已套用為草稿。檢查後儲存並試跑。');
-                      }}
+                    <details
+                      className="inspector-output"
+                      open={showNodeOutput}
+                      onToggle={(event) =>
+                        setShowNodeOutput(event.currentTarget.open)
+                      }
                     >
-                      套用到畫布
-                    </button>
-                    <h3>下一步</h3>
-                    <ol>
-                      {plan.todos.map((t) => (
-                        <li key={t}>{t}</li>
-                      ))}
-                    </ol>
+                      <summary>節點輸出</summary>
+                      <NodeOutputPreview
+                        key={node.id}
+                        output={previewJob?.node_outputs?.find(
+                          (o) => o.id === node.id,
+                        )}
+                        stale={previewStale}
+                        running={previewRunning}
+                      />
+                    </details>
                   </div>
                 )}
+
+                {!node && (
+                  <p className="muted inspector-empty">
+                    點選畫布上的節點，在這裡設定圖片、參數與判定規則。
+                  </p>
+                )}
+                <details className="assistant">
+                  <summary>流程助手</summary>
+                  <div className="assistant-heading">
+                    <Sparkles size={21} />
+                    <h2>流程助手</h2>
+                  </div>
+                  <span className="mode-badge">
+                    {health?.agent.mode === 'ollama'
+                      ? '本機語言模型'
+                      : '離線規則模式 · 非 LLM'}
+                  </span>
+
+                  <textarea
+                    aria-label="檢查需求"
+                    value={prompt}
+                    onChange={(e) => setPrompt(e.target.value)}
+                  />
+                  <label>
+                    檢測方案
+                    <Choice
+                      label="檢測方案"
+                      value={method}
+                      onChange={setMethod}
+                      options={methodOptions}
+                    />
+                  </label>
+                  <button
+                    className="primary full"
+                    disabled={busy || !prompt.trim()}
+                    onClick={generate}
+                  >
+                    <Sparkles size={16} />
+                    {busy ? '處理中…' : '分析並建立建議'}
+                  </button>
+                  {plan && (
+                    <div className="plan-result">
+                      <h3>建議流程</h3>
+                      <div className="plan-chain">
+                        {plan.workflow.nodes.map((n) => (
+                          <span key={n.id}>{labels[n.data.kind]}</span>
+                        ))}
+                      </div>
+                      <p>{plan.explanation}</p>
+                      {plan.observations.map((o) => (
+                        <p key={o}>{o}</p>
+                      ))}
+                      <button
+                        className="secondary full"
+                        onClick={() => {
+                          updateFlow(plan.workflow);
+                          setTimeout(() => fitView(), 50);
+                          notify('建議已套用為草稿。檢查後儲存並試跑。');
+                        }}
+                      >
+                        套用到畫布
+                      </button>
+                      <h3>下一步</h3>
+                      <ol>
+                        {plan.todos.map((t) => (
+                          <li key={t}>{t}</li>
+                        ))}
+                      </ol>
+                    </div>
+                  )}
+                </details>
               </aside>
             </div>
           )}
           {tab === 'data' && (
-            <div className="data-layout">
-              <aside className="panel gallery">
-                <div className="section-row">
-                  <h2>圖片資料</h2>
-                  <span>{project.images.length} 張</span>
-                </div>
-                <button
-                  className="primary full"
-                  disabled={busy}
-                  onClick={() => uploadRef.current?.click()}
-                >
-                  <Upload size={16} />
-                  上傳圖片
-                </button>
-                <button
-                  className="secondary full"
-                  disabled={busy || running}
-                  onClick={() => folderRef.current?.click()}
-                >
-                  上傳資料夾
-                </button>
-                <output>
-                  {uploadProgress || 'PNG／JPEG／WebP · 每張 12 MB'}
-                </output>
-                {!project.images.length && (
-                  <button
-                    className="secondary full"
-                    disabled={busy}
-                    onClick={() =>
-                      action(async () => {
-                        await save();
-                        const p = await api<Project>(
-                          '/projects/' + project.id + '/demo',
-                          'POST',
-                        );
-                        accept(p);
-                        setSelectedImage(p.golden_id || '');
-                        notify(
-                          '已載入合成練習圖片，使用像素差異。這不是 DINOv3 效能展示。',
-                        );
-                      })
-                    }
-                  >
-                    載入合成練習資料
-                  </button>
-                )}
-                <div className="thumbnails">
-                  {project.images.map((i) => (
-                    <button
-                      className={`thumbnail ${i.id === selectedImage ? 'active' : ''}`}
-                      key={i.id}
-                      onClick={() => setSelectedImage(i.id)}
-                    >
-                      <img src={i.url} alt={i.name} />
-                      <div>
-                        <strong>{i.name}</strong>
-                        <span>
-                          {i.id === project.golden_id
-                            ? '★ Golden'
-                            : i.annotation.label}{' '}
-                          ·{' '}
-                          {
-                            splitOptions.find(
-                              (s) => s.value === i.annotation.split,
-                            )?.label
-                          }
-                        </span>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-                <a
-                  className="secondary full"
-                  href={`/api/projects/${project.id}/export`}
-                >
-                  <Download size={15} />
-                  匯出資料與 COCO 標記
-                </a>
-              </aside>
-              <section className="panel annotation-panel">
-                {asset && annotation ? (
-                  <>
-                    <div className="section-row">
-                      <div>
-                        <h2>{asset.name}</h2>
-                      </div>
-                      <button
-                        className="danger-quiet"
-                        disabled={asset.id === project.golden_id || busy}
-                        onClick={() => setRemove(asset)}
-                        aria-label="移除圖片"
-                      >
-                        <Trash2 size={17} />
-                      </button>
-                    </div>
-                    <div className="toolbar image-mode">
-                      <Choice
-                        label="框選模式"
-                        value={regionMode}
-                        onChange={setRegionMode}
-                        options={[
-                          { value: 'roi', label: '設定檢查 ROI' },
-                          { value: 'template', label: '設定定位模板' },
-                          { value: 'boxes', label: '標記瑕疵方框' },
-                        ]}
-                      />
-                      {regionMode === 'boxes' ? (
-                        <input
-                          aria-label="瑕疵類別名稱"
-                          value={boxLabel}
-                          onChange={(e) => setBoxLabel(e.target.value)}
-                          placeholder="瑕疵類別"
-                          maxLength={80}
-                        />
-                      ) : (
-                        <span>
-                          {asset.id === project.golden_id
-                            ? '正在編輯 Golden 參考座標'
-                            : regionMode === 'roi'
-                              ? '在此圖設定共用 ROI 比例座標'
-                              : '定位模板需在 Golden 上設定'}
-                        </span>
-                      )}
-                    </div>
-                    <RegionEditor
-                      key={asset.id + '-' + regionMode}
-                      asset={asset}
-                      mode={regionMode}
-                      rect={
-                        regionMode === 'boxes'
-                          ? null
-                          : regionMode === 'roi' ||
-                              asset.id === project.golden_id
-                            ? regionMode === 'roi'
-                              ? project.roi
-                              : project.template_roi
-                            : null
-                      }
-                      boxes={regionMode === 'boxes' ? annotation.boxes : []}
-                      onDraw={(r) => {
-                        if (regionMode === 'boxes') {
-                          if (!boxLabel.trim()) {
-                            setError('請先輸入瑕疵類別');
-                            return;
-                          }
-                          setAnnotation({
-                            ...annotation,
-                            boxes: [
-                              ...annotation.boxes,
-                              { ...r, label: boxLabel.trim() },
-                            ],
-                          });
-                        } else if (
-                          regionMode === 'template' &&
-                          asset.id !== project.golden_id
-                        )
-                          setError('先將目前影像設為 Golden');
-                        else
-                          updateProject(
-                            regionMode === 'roi'
-                              ? { roi: r }
-                              : { template_roi: r },
-                          );
-                      }}
-                    />
-                    {regionMode !== 'boxes' &&
-                      (regionMode === 'roi' ||
-                        asset.id === project.golden_id) && (
-                        <div className="roi-numbers">
-                          {(['x', 'y', 'w', 'h'] as const).map((k) => (
-                            <label key={k}>
-                              {k.toUpperCase()}（比例）
-                              <input
-                                type="number"
-                                min="0"
-                                max="1"
-                                step="0.01"
-                                value={
-                                  (regionMode === 'roi'
-                                    ? project.roi
-                                    : project.template_roi || full)[k]
-                                }
-                                onChange={(e) => {
-                                  const r = {
-                                    ...(regionMode === 'roi'
-                                      ? project.roi
-                                      : project.template_roi || full),
-                                    [k]: Number(e.target.value),
-                                  };
-                                  updateProject(
-                                    regionMode === 'roi'
-                                      ? { roi: r }
-                                      : { template_roi: r },
-                                  );
-                                }}
-                              />
-                            </label>
-                          ))}
-                          <button
-                            className="secondary"
-                            onClick={() =>
-                              action(async () => {
-                                await save();
-                                notify('區域已儲存，舊校準已失效；請重新試跑');
-                              })
-                            }
-                          >
-                            儲存區域
-                          </button>
-                        </div>
-                      )}
-                    {regionMode === 'boxes' && (
-                      <div className="box-list">
-                        {annotation.boxes.map((b, i) => (
-                          <div key={i}>
-                            <span>
-                              {i + 1}. {b.label} ·{' '}
-                              {Math.round(b.w * asset.width)} ×{' '}
-                              {Math.round(b.h * asset.height)} px
-                            </span>
-                            <button
-                              aria-label={`刪除第 ${i + 1} 個框`}
-                              onClick={() =>
-                                setAnnotation({
-                                  ...annotation,
-                                  boxes: annotation.boxes.filter(
-                                    (_, j) => j !== i,
-                                  ),
-                                })
-                              }
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    <div className="annotation-form">
-                      <label>
-                        實際品質
-                        <Choice
-                          label="實際品質"
-                          value={annotation.label}
-                          onChange={(v) =>
-                            setAnnotation({
-                              ...annotation,
-                              label: v as Annotation['label'],
-                            })
-                          }
-                          options={[
-                            { value: 'OK', label: 'OK · 正常' },
-                            { value: 'NG', label: 'NG · 瑕疵' },
-                            { value: 'unknown', label: '尚未判定' },
-                          ]}
-                        />
-                      </label>
-                      <label>
-                        資料切分
-                        <Choice
-                          label="資料切分"
-                          value={annotation.split}
-                          onChange={(v) =>
-                            setAnnotation({
-                              ...annotation,
-                              split: v as Annotation['split'],
-                            })
-                          }
-                          options={splitOptions}
-                        />
-                      </label>
-                      <label>
-                        零件／批次群組
-                        <input
-                          value={annotation.group}
-                          onChange={(e) =>
-                            setAnnotation({
-                              ...annotation,
-                              group: e.target.value,
-                            })
-                          }
-                          placeholder="同一實體零件使用同一群組"
-                          maxLength={100}
-                        />
-                      </label>
-                    </div>
-                    <div className="toolbar">
-                      <button
-                        className="primary"
-                        disabled={busy}
-                        onClick={() =>
-                          action(async () => {
-                            await save();
-                            await api(
-                              '/projects/' + project.id + '/images/' + asset.id,
-                              'PUT',
-                              annotation,
-                            );
-                            await refresh(project.id);
-                            notify('品質標示、資料切分與方框已儲存');
-                          })
-                        }
-                      >
-                        <Save size={16} />
-                        儲存標記
-                      </button>
-                      <button
-                        className="secondary"
-                        disabled={busy || project.golden_id === asset.id}
-                        onClick={() =>
-                          action(async () => {
-                            await save();
-                            await api(
-                              '/projects/' + project.id + '/images/' + asset.id,
-                              'PUT',
-                              {
-                                ...annotation,
-                                label: 'OK',
-                                split: 'reference',
-                              },
-                            );
-                            const p = await api<Project>(
-                              '/projects/' + project.id,
-                            );
-                            const saved = await api<Project>(
-                              '/projects/' + project.id,
-                              'PUT',
-                              { ...p, golden_id: asset.id },
-                            );
-                            accept({ ...p, ...saved });
-                            notify('已設為 Golden。請框選檢查 ROI。');
-                          })
-                        }
-                      >
-                        設為正常 Golden
-                      </button>
-                    </div>
-                    <p className="muted">標記變更需儲存。</p>
-                  </>
-                ) : (
-                  <div className="empty-state">
-                    <Images size={38} />
-                    <h2>上傳你的工件圖片</h2>
-                    <p>
-                      {['classifier', 'detector'].includes(flowMethod || '')
-                        ? '上傳一張照片即可試跑；分類／偵測不需 Golden。'
-                        : '至少準備一張正常 Golden，以及正常、瑕疵校準圖片各一張。'}
-                    </p>
-                  </div>
-                )}
-              </section>
-            </div>
+            <AnnotationWorkspace
+              project={project}
+              selectedId={selectedImage}
+              onSelect={setSelectedImage}
+              drafts={annotationDrafts}
+              onChange={(id, ann) =>
+                setAnnotationDrafts((previous) => {
+                  const next = { ...previous };
+                  if (
+                    JSON.stringify(ann) ===
+                    JSON.stringify(
+                      project.images.find((i) => i.id === id)?.annotation,
+                    )
+                  )
+                    delete next[id];
+                  else next[id] = ann;
+                  return next;
+                })
+              }
+              onSave={async (id, ann) => {
+                let saved = false;
+                await action(async () => {
+                  await save();
+                  await api(
+                    '/projects/' + project.id + '/images/' + id,
+                    'PUT',
+                    ann,
+                  );
+                  await refresh(project.id);
+                  setAnnotationDrafts((previous) => {
+                    const next = { ...previous };
+                    if (JSON.stringify(next[id]) === JSON.stringify(ann))
+                      delete next[id];
+                    return next;
+                  });
+                  notify('標註已儲存；如有既有校準，請重新確認門檻。');
+                  saved = true;
+                });
+                return saved;
+              }}
+              onGolden={async (id, ann) => {
+                await action(async () => {
+                  await save();
+                  await api(
+                    '/projects/' + project.id + '/images/' + id,
+                    'PUT',
+                    { ...ann, label: 'OK', split: 'reference' },
+                  );
+                  const p = await api<Project>('/projects/' + project.id);
+                  const saved = await api<Project>(
+                    '/projects/' + project.id,
+                    'PUT',
+                    { ...p, golden_id: id },
+                  );
+                  accept({ ...p, ...saved });
+                  setAnnotationDrafts((previous) => {
+                    const next = { ...previous };
+                    delete next[id];
+                    return next;
+                  });
+                  notify('已設定正常 Golden；待測圖需使用相同取像尺寸。');
+                });
+              }}
+              onRemove={setRemove}
+              onUpload={() => uploadRef.current?.click()}
+              onFolder={() => folderRef.current?.click()}
+              onDemo={() =>
+                void action(async () => {
+                  await save();
+                  const p = await api<Project>(
+                    '/projects/' + project.id + '/demo',
+                    'POST',
+                  );
+                  accept(p);
+                  setSelectedImage(p.golden_id || '');
+                  notify('已載入合成練習資料，使用像素差異（非 AI）。');
+                })
+              }
+              onConfigure={() => {
+                const crop = flow.nodes.find((n) => n.data.kind === 'crop');
+                if (crop) selectNode(crop.id);
+                setTab('flow');
+              }}
+              busy={busy || running}
+              uploadProgress={uploadProgress}
+            />
           )}
           {tab === 'results' && (
             <div className="results-layout">
@@ -1762,7 +1908,11 @@ function Studio() {
                     <button
                       className="primary full"
                       disabled={
-                        busy || dirty || !report || job?.split !== 'calibration'
+                        busy ||
+                        dirty ||
+                        hasAnnotationDrafts ||
+                        !report ||
+                        job?.split !== 'calibration'
                       }
                       onClick={() =>
                         action(async () => {
@@ -2012,7 +2162,6 @@ function Studio() {
                           className="secondary"
                           onClick={() => {
                             setSelectedImage(result.image_id);
-                            setRegionMode('boxes');
                             setTab('data');
                           }}
                         >
@@ -2168,6 +2317,11 @@ function Studio() {
                     );
                     const p = await refresh(project.id);
                     setSelectedImage(p.images[0]?.id || '');
+                    setAnnotationDrafts((previous) => {
+                      const next = { ...previous };
+                      delete next[remove.id];
+                      return next;
+                    });
                     setRemove(null);
                     notify('圖片已從資料集移除，本機原檔仍保留');
                   });

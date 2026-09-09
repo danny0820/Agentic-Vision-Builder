@@ -6,7 +6,7 @@ from backend.vision import run_image
 
 
 @pytest.mark.parametrize('method', ['dinov3', 'pixel_compare', 'detector', 'classifier'])
-def test_every_node_executes_exact_upstream_prefix(method, monkeypatch):
+def test_every_node_executes_required_upstream(method, monkeypatch):
     from backend import supervised, vision
     monkeypatch.setattr(supervised, 'predict', lambda *args: (
         {'classes': [{'name': 'OK', 'confidence': .9}]} if args[0] == 'classifier'
@@ -23,6 +23,12 @@ def test_every_node_executes_exact_upstream_prefix(method, monkeypatch):
         _, _, meta = run_image(project, image, image, target_id=node.id,
                                on_node=lambda n, preview, trace: captured.append((n.id, preview.copy())))
         expected = [n.id for n in project.workflow.nodes[:index + 1]]
+        if method == 'dinov3':
+            if node.data.kind == 'reference':
+                expected = [node.id]
+            elif node.data.kind in ('dinov3', 'threshold', 'result'):
+                model = next(n for n in project.workflow.nodes if n.data.kind == 'dinov3')
+                expected.insert(expected.index(model.id), 'reference')
         assert [trace['id'] for trace in meta['traces']] == expected
         assert [node_id for node_id, _ in captured] == expected
         assert all(preview.size for _, preview in captured)
