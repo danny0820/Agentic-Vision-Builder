@@ -251,3 +251,50 @@ def test_non_dino_has_no_calibration_gate(monkeypatch):
     assert client.post(f'/api/jobs/{job["id"]}/evaluate',json=body).status_code==200
     assert client.post(f'/api/jobs/{job["id"]}/calibrate',json=body).status_code==422
     assert client.get(f'/api/jobs/{job["id"]}/preview/{job["results"][0]["image_id"]}?threshold=.1&min_area=1').status_code==422
+
+
+def test_selected_threshold_tuning_area_score_and_test_leakage(monkeypatch):
+    from backend.vision import extractor
+    def scores(reference,image,size):
+        value=np.zeros(image.shape[:2],np.float32)
+        value[0,0]=.9  # A hot pixel must not dominate an area-filtered image score.
+        value[10:14,10:14]=.4
+        return value
+    monkeypatch.setattr(extractor,'compare',scores)
+    p=new_demo();pid=p['id']
+    p['workflow']=template('dinov3').model_dump()
+    assert client.put('/api/projects/'+pid,json=p).status_code==200
+    image=next(i for i in p['images'] if i['annotation']['split']=='test')
+    request=client.post(f'/api/projects/{pid}/run',json={'image_ids':[image['id']]})
+    assert request.status_code==200,request.text
+    job=wait_job(request.json()['id']);assert job['status']=='completed' and job['split']=='tuning'
+    jid=job['id']
+    response=client.get(f'/api/jobs/{jid}/tuning-scores?min_area=4')
+    assert response.status_code==200,response.text
+    point=response.json()['results'][0]
+    assert point['max_score']==pytest.approx(.9)
+    assert point['anomaly_score']==pytest.approx(.4,abs=1e-6)
+    for t,expected in [(.39,'NG'),(.41,'OK')]:
+        r=client.post(f'/api/jobs/{jid}/evaluate',json={'threshold':t,'min_area':4})
+        assert r.status_code==200 and r.json()['results'][0]['decision']==expected
+    assert client.get(f'/api/jobs/{jid}/tuning-scores?min_area=17').json()['results'][0]['anomaly_score']==0
+    assert client.post(f'/api/jobs/{jid}/calibrate',json={'threshold':.41,'min_area':4}).status_code==200
+    r=client.post(f'/api/projects/{pid}/run',json={'split':'test'})
+    assert r.status_code==422 and '調整' in r.text
+    other=next(i for i in p['images'] if i['annotation']['split']=='calibration')
+    second=client.post(f'/api/projects/{pid}/run',json={'image_ids':[other['id']]})
+    second_job=wait_job(second.json()['id'])
+    assert client.post(f'/api/jobs/{second_job["id"]}/calibrate',json={'threshold':.41,'min_area':4}).status_code==200
+    assert client.post(f'/api/projects/{pid}/run',json={'split':'test'}).status_code==422
+    current=client.get('/api/projects/'+pid).json();current['roi']={'x':0,'y':0,'w':.5,'h':.5}
+    client.put('/api/projects/'+pid,json=current)
+    assert client.get(f'/api/jobs/{jid}/tuning-scores?min_area=4').status_code==409
+
+
+def test_selected_tuning_rejects_invalid_selection():
+    p=new_demo();pid=p['id'];p['workflow']=template('dinov3').model_dump()
+    client.put('/api/projects/'+pid,json=p)
+    iid=next(i['id'] for i in p['images'] if i['id']!=p['golden_id'])
+    for body in ({'image_ids':[]},{'image_ids':[iid,iid]},{'image_ids':['missing']},
+                 {'image_ids':[p['golden_id']]},{'image_ids':[iid],'target_id':'n2'}):
+        assert client.post(f'/api/projects/{pid}/run',json=body).status_code==422

@@ -1,7 +1,8 @@
 'use client';
 import { createContext, useContext } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { Play, Eye, ScanLine } from 'lucide-react';
+import { Play, Eye } from 'lucide-react';
+import NodeIcon from '@/components/node-icon';
 import { labels, type InspectNode } from '@/lib/inspection';
 export const NodeExecutionContext = createContext<{
   run: (id: string) => void;
@@ -45,7 +46,7 @@ export default function InspectionNode({
       )}
       <div className="node-heading">
         <div className="node-symbol">
-          <ScanLine size={17} />
+          <NodeIcon kind={data.kind} />
         </div>
         <strong>{labels[data.kind]}</strong>
       </div>

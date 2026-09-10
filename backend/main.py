@@ -345,6 +345,7 @@ class RunRequest(BaseModel):
     split:Literal['calibration','test']='calibration'
     target_id:str | None = None
     image_id:str | None = None
+    image_ids:list[str] | None = Field(default=None,min_length=1,max_length=64)
 
 
 def calibration_valid(p):
@@ -354,22 +355,38 @@ def calibration_valid(p):
 
 @app.post('/api/projects/{pid}/run')
 def start_run(pid,body:RunRequest):
+    if body.image_ids is not None and body.target_id:
+        raise ValueError('多圖門檻調整不可同時指定單一節點')
     project=load_project(pid); order=validate_flow(project.workflow,executable=True,target_id=body.target_id)
     method=next((n.data.kind for n in order if n.data.kind in ('dinov3','pixel_compare','classifier','detector')),'preparation')
     needs_golden=any(n.data.kind in ('reference','dinov3','pixel_compare','align') for n in order)
     if needs_golden and not project.golden_id: raise ValueError('此步驟需要 Golden，請先選取正常參考圖')
+    if body.image_ids is not None and method!='dinov3':raise ValueError('多圖門檻調整僅支援 DINOv3')
     golden=image_row(pid,project.golden_id) if project.golden_id else None
-    if not body.target_id and method=='dinov3' and body.split=='test' and not calibration_valid(project): raise ValueError('請先以校準集試跑並保存門檻，再評估獨立測試集')
+    if not body.target_id and body.image_ids is None and method=='dinov3' and body.split=='test' and not calibration_valid(project): raise ValueError('請先以校準集試跑並保存門檻，再評估獨立測試集')
     reference_only = len(order) == 1 and order[0].data.kind == 'reference'
     preview_id = project.golden_id if reference_only else body.image_id
     images=[i for i in list_images(pid) if i['id']==preview_id] if body.target_id else [i for i in list_images(pid) if i['annotation']['split']==body.split]
+    if body.image_ids is not None:
+        if len(set(body.image_ids))!=len(body.image_ids):raise ValueError('選取圖片不可重複')
+        available={i['id']:i for i in list_images(pid)}
+        if any(i not in available for i in body.image_ids):raise ValueError('選取圖片不存在或已移除')
+        images=[available[i] for i in body.image_ids]
+    if not body.target_id and body.image_ids is None and body.split=='test' and project.calibration:
+        used={a['id'] for a in project.calibration.get('answers',[])}
+        with db() as c:
+            for row in c.execute('SELECT body FROM jobs WHERE project_id=?',(pid,)).fetchall():
+                previous=json.loads(row['body'])
+                if previous['split']=='tuning' and previous['status']=='completed':
+                    used.update(r['image_id'] for r in previous['results'])
+        if any(i['id'] in used for i in images):raise ValueError('測試集包含調整門檻時使用的圖片；請將調整樣本移至校準分組並重新校準')
     if body.target_id and not preview_id:raise ValueError('請先選擇節點試跑圖片')
     if not images: raise ValueError('這個資料切分尚無圖片')
     if not body.target_id and golden and any(i['sha']==golden['sha'] for i in images): raise ValueError('Golden 不可混入校準或測試集')
     with db() as c:
         active=[json.loads(r['body']) for r in c.execute('SELECT body FROM jobs').fetchall()]
     if any(j['status'] in ('running','queued') for j in active): raise HTTPException(409,'已有工作執行中，請完成或取消後再試')
-    jid=uid(); job={'id':jid,'project_id':pid,'status':'queued','progress':0,'total':len(images),'split':'preview' if body.target_id else body.split,
+    jid=uid(); job={'id':jid,'project_id':pid,'status':'queued','progress':0,'total':len(images),'split':'preview' if body.target_id else ('tuning' if body.image_ids is not None else body.split),
                     'fingerprint':current_fingerprint(project,body.target_id),'snapshot':project.model_dump(),'results':[], 'created':time.time(),
                     'method':method,'target_id':body.target_id,'node_outputs':[]}
     put_job(job); pool.submit(execute_job,jid,images)
@@ -451,7 +468,7 @@ def evaluate(job,body):
     images={i['id']:i for i in list_images(job['project_id'])}
     output=[]; counts={'normal':0,'defect':0,'false_positive':0,'missed':0,'unknown':0,'unlabeled':0}
     for item in job['results']:
-        if item['image_id'] not in images or images[item['image_id']]['annotation']['split']!=job['split']:
+        if item['image_id'] not in images or (job['split']!='tuning' and images[item['image_id']]['annotation']['split']!=job['split']):
             raise HTTPException(409,'資料切分已改變，請重新試跑')
         result=dict(item); result['actual']=images[item['image_id']]['annotation']['label']
         if job['method']=='dinov3' and result['decision']!='UNKNOWN':
@@ -489,18 +506,46 @@ def calibrated_preview(jid,iid,threshold:float,min_area:int):
     return Response(cv2.imencode('.png',overlay)[1].tobytes(),media_type='image/png',headers={'Cache-Control':'no-store'})
 
 
+@app.get('/api/jobs/{jid}/tuning-scores')
+def tuning_scores(jid,min_area:int=30):
+    body=CalibrateRequest(threshold=0,min_area=min_area)
+    job=get_job(jid)
+    if job['method']!='dinov3' or job['split']!='tuning':raise ValueError('請先選圖執行門檻調整')
+    evaluated=evaluate(job,body)  # Also verifies completion, fingerprint and image availability.
+    cache=project_dir(job['project_id'])/jid
+    summary=cache/f'tuning_area_{min_area}.json'
+    values=json.loads(summary.read_text()) if summary.exists() else {}
+    from .vision import decision
+    for item in evaluated['results']:
+        iid=item['image_id']
+        if item.get('error') or item['decision']=='UNKNOWN':continue
+        if iid not in values:
+            score=np.load(cache/f'{iid}.npy',allow_pickle=False)
+            low,high=0.,float(score.max())
+            for _ in range(20):
+                mid=(low+high)/2
+                if decision(score,mid,min_area)[0]['decision']=='NG':low=mid
+                else:high=mid
+            values[iid]=(low+high)/2 if decision(score,0,min_area)[0]['decision']=='NG' else 0.
+        item['anomaly_score']=values[iid]
+    summary.write_text(json.dumps(values))
+    return {'results':evaluated['results'],'min_area':min_area,'precision':0.000001}
+
+
 @app.post('/api/jobs/{jid}/calibrate')
 def save_calibration(jid,body:CalibrateRequest):
     job=get_job(jid)
     if job['method']!='dinov3':raise ValueError('只有 DINOv3 流程需要異常門檻校準')
-    if job['split']!='calibration': raise ValueError('只可從校準集保存門檻')
+    if job['split'] not in ('calibration','tuning'): raise ValueError('只可從校準集或調整樣本保存門檻')
     report=evaluate(job,body)
-    if report['counts']['normal']==0 or report['counts']['defect']==0:
+    if job['split']!='tuning' and (report['counts']['normal']==0 or report['counts']['defect']==0):
         raise ValueError('至少需要可判定的正常品與瑕疵品各一張才能保存校準')
+    if job['split']=='tuning' and any(r.get('error') or r['decision']=='UNKNOWN' for r in report['results']):
+        raise ValueError('調整樣本有執行失敗，請重新試跑')
     with lock:
         project=load_project(job['project_id']); project.threshold=body.threshold; project.min_area=body.min_area
         project.calibration={'job_id':jid,'fingerprint':job['fingerprint'],'threshold':body.threshold,'min_area':body.min_area,
-                             'counts':report['counts'],'answers':[{'id':r['image_id'],'actual':r['actual']} for r in report['results']]}
+                             'counts':report['counts'],'source':job['split'],'answers':[{'id':r['image_id'],'actual':r['actual']} for r in report['results']]}
         project.revision+=1
         with db() as c: c.execute('UPDATE projects SET body=? WHERE id=?',(project.model_dump_json(),job['project_id']))
     return detail(job['project_id'])

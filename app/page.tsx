@@ -53,10 +53,14 @@ import {
   AlertDialogCancel,
   AlertDialogAction,
 } from '@/components/ui/alert-dialog';
+import StudioButton from '@/components/studio-button';
+import WorkflowPresets from '@/components/workflow-presets';
+import NodeIcon from '@/components/node-icon';
 import { Choice } from '@/components/inspection-controls';
 import RegionEditor from '@/components/region-editor';
 import AnnotationWorkspace from '@/components/annotation-workspace';
 import NodeOutputPreview from '@/components/node-output-preview';
+import ThresholdTuner from '@/components/threshold-tuner';
 import InspectionNode, {
   NodeExecutionContext,
 } from '@/components/inspection-node';
@@ -137,7 +141,7 @@ function Studio() {
   const executionLock = useRef(false);
   const [uploadProgress, setUploadProgress] = useState('');
   const importRef = useRef<HTMLInputElement>(null);
-  const { screenToFlowPosition, fitView } = useReactFlow();
+  const { screenToFlowPosition, fitView, zoomTo } = useReactFlow();
   const asset = project?.images.find((i) => i.id === selectedImage);
   const goldenAsset = project?.images.find((i) => i.id === project.golden_id);
   const node = flow.nodes.find((n) => n.id === selected);
@@ -217,7 +221,10 @@ function Studio() {
       setPlan(null);
       setPreviewJob(null);
       setHistory([]);
-      setTimeout(() => fitView(), 100);
+      setTimeout(
+        () => fitView({ minZoom: 0.65, maxZoom: 1, padding: 0.16 }),
+        100,
+      );
     });
   }
   useEffect(() => {
@@ -611,7 +618,7 @@ function Studio() {
         <div className="top-status">
           <i className={health ? 'online' : ''} />
           {health ? '本機服務已連線' : '等待本機服務'}
-          <span className="local-badge">MVP 0.3 · 圖片保存在本機</span>
+          <span className="local-badge">本機工作站</span>
         </div>
       </header>
       <div className="workspace-title">
@@ -620,9 +627,9 @@ function Studio() {
             <h1>{project?.name || '建立你的第一個檢測專案'}</h1>
             {dirty && <span className="unsaved">流程未儲存</span>}
             {hasAnnotationDrafts && (
-              <button className="unsaved" onClick={() => setTab('data')}>
+              <StudioButton className="unsaved" onClick={() => setTab('data')}>
                 標註草稿 {Object.keys(annotationDrafts).length} 張
-              </button>
+              </StudioButton>
             )}
           </div>
         </div>
@@ -636,17 +643,18 @@ function Studio() {
               options={projects.map((p) => ({ value: p.id, label: p.name }))}
             />
           )}
-          <button
+          <StudioButton
             className="secondary"
             onClick={() => setShowCreate(!showCreate)}
             disabled={dirty || busy || hasAnnotationDrafts}
           >
             <Plus size={16} />
             新增專案
-          </button>
+          </StudioButton>
           {project && (
-            <button
+            <StudioButton
               className="primary"
+              busy={busy}
               disabled={busy}
               onClick={() =>
                 action(async () => {
@@ -657,7 +665,7 @@ function Studio() {
             >
               <Save size={16} />
               儲存專案
-            </button>
+            </StudioButton>
           )}
         </div>
       </div>
@@ -691,9 +699,9 @@ function Studio() {
               maxLength={100}
             />
           </label>
-          <button className="primary" disabled={busy}>
+          <StudioButton className="primary" disabled={busy}>
             建立空白專案
-          </button>
+          </StudioButton>
         </form>
       )}
       {(error || message) && (
@@ -703,7 +711,7 @@ function Studio() {
         >
           {error ? <AlertTriangle size={17} /> : <CheckCircle2 size={17} />}
           <span>{error || message}</span>
-          <button
+          <StudioButton
             aria-label="關閉訊息"
             onClick={() => {
               setError('');
@@ -711,7 +719,7 @@ function Studio() {
             }}
           >
             ×
-          </button>
+          </StudioButton>
         </div>
       )}
       {project && (
@@ -742,71 +750,65 @@ function Studio() {
           </Tabs>
           {tab === 'flow' && (
             <div className="work-grid">
+              <WorkflowPresets
+                selected={flowMethod}
+                disabled={busy || running}
+                onSelect={(kind) =>
+                  action(async () => {
+                    updateFlow(await api<Flow>('/templates/' + kind));
+                    setSelected(null);
+                    setTimeout(
+                      () =>
+                        fitView({ minZoom: 0.65, maxZoom: 1, padding: 0.16 }),
+                      100,
+                    );
+                    notify('已套用流程範本');
+                  })
+                }
+              />
               <aside className="panel palette">
-                <h2>檢測方塊</h2>
+                <h2>節點工具</h2>
 
-                {(['dinov3', 'classifier', 'detector'] as const).map((kind) => (
-                  <button
-                    key={kind}
-                    className="secondary full"
-                    disabled={busy || running}
-                    onClick={() =>
-                      action(async () => {
-                        updateFlow(await api<Flow>('/templates/' + kind));
-                        setSelected(null);
-                        setTimeout(() => fitView(), 100);
-                        notify(
-                          '完整流程已套用。請上傳照片；分類／偵測預設只辨識，設定品質規則後可啟用 OK／NG。',
-                        );
-                      })
-                    }
-                  >
-                    {kind === 'dinov3'
-                      ? 'DINOv3 異常比對流程'
-                      : kind === 'classifier'
-                        ? '影像分類流程'
-                        : '物件偵測流程'}
-                  </button>
-                ))}
-
-                {(Object.keys(labels) as Kind[]).map((k) => (
-                  <button
-                    draggable
-                    onDragStart={(e) =>
-                      e.dataTransfer.setData('inspectflow/kind', k)
-                    }
-                    className={`palette-item ${k === 'dinov3' ? 'dino' : ''}`}
-                    key={k}
-                    onClick={() => addNode(k)}
-                  >
-                    <span>{labels[k]}</span>
-                    <small>
-                      {k === 'detector' || k === 'classifier'
-                        ? '需模型'
-                        : k === 'pixel_compare'
-                          ? '不需模型'
-                          : '＋'}
-                    </small>
-                  </button>
-                ))}
+                <div className="palette-items">
+                  {(Object.keys(labels) as Kind[]).map((k) => (
+                    <StudioButton
+                      draggable
+                      onDragStart={(e) =>
+                        e.dataTransfer.setData('inspectflow/kind', k)
+                      }
+                      className={`palette-item ${k === 'dinov3' ? 'dino' : ''}`}
+                      key={k}
+                      onClick={() => addNode(k)}
+                    >
+                      <NodeIcon kind={k} size={16} />
+                      <span>{labels[k]}</span>
+                      <Plus size={14} aria-hidden />
+                    </StudioButton>
+                  ))}
+                </div>
               </aside>
               <section className="flow-center">
                 {flowMethod === 'dinov3' && (
-                  <div className="panel flow-guide">
-                    <h2>DINOv3 正常參考比對</h2>
+                  <details className="panel flow-guide">
+                    <summary>
+                      正常參考設定
+                      <span>
+                        {project.golden_id ? '已選取參考圖' : '待選取參考圖'}
+                      </span>
+                    </summary>
                     <p className="muted">
                       待測圖 → 定位／ROI → DINOv3 差異圖 → threshold／面積 →
                       結果。正常參考圖從另一個來源輸入 DINOv3。
                     </p>
                     <div className="toolbar">
-                      <button
+                      <StudioButton
                         className="secondary"
                         onClick={() => setTab('data')}
                       >
                         準備與標註資料
-                      </button>
+                      </StudioButton>
                       {!flow.nodes.some((n) => n.data.kind === 'reference') && (
-                        <button
+                        <StudioButton
                           className="primary"
                           disabled={busy || running}
                           onClick={() => {
@@ -842,11 +844,19 @@ function Studio() {
                               ],
                             });
                             selectNode(id);
-                            setTimeout(() => fitView(), 100);
+                            setTimeout(
+                              () =>
+                                fitView({
+                                  minZoom: 0.65,
+                                  maxZoom: 1,
+                                  padding: 0.16,
+                                }),
+                              100,
+                            );
                           }}
                         >
                           補上正常參考節點
-                        </button>
+                        </StudioButton>
                       )}
                     </div>
                     <p className="muted">
@@ -862,14 +872,32 @@ function Studio() {
                         ? '已有校準紀錄'
                         : '正式測試前需完成門檻校準'}
                     </p>
-                  </div>
+                  </details>
                 )}
                 <div className="canvas-toolbar">
                   <div>
-                    <span className="step-dot">1</span>連接檢查步驟
+                    <Workflow size={17} />
+                    流程畫布
+                    <span className="canvas-count">
+                      {flow.nodes.length} 個節點
+                    </span>
                   </div>
                   <div className="toolbar">
-                    <button
+                    <StudioButton
+                      className="text-button"
+                      aria-label="縮放至實際大小"
+                      onClick={() => zoomTo(1)}
+                    >
+                      100%
+                    </StudioButton>
+                    <StudioButton
+                      className="text-button"
+                      onClick={() => fitView({ padding: 0.16 })}
+                    >
+                      全覽
+                    </StudioButton>
+
+                    <StudioButton
                       className="text-button"
                       disabled={!history.length}
                       onClick={() => {
@@ -883,8 +911,8 @@ function Studio() {
                     >
                       <Undo2 size={15} />
                       復原
-                    </button>
-                    <button
+                    </StudioButton>
+                    <StudioButton
                       className="secondary"
                       onClick={() =>
                         action(async () => {
@@ -902,7 +930,7 @@ function Studio() {
                       }
                     >
                       檢查流程
-                    </button>
+                    </StudioButton>
                   </div>
                 </div>
                 <div
@@ -936,6 +964,12 @@ function Studio() {
                     }}
                   >
                     <ReactFlow
+                      colorMode="dark"
+                      fitViewOptions={{
+                        padding: 0.16,
+                        minZoom: 0.65,
+                        maxZoom: 1,
+                      }}
                       nodes={flow.nodes}
                       edges={flow.edges}
                       nodeTypes={nodeTypes}
@@ -1037,8 +1071,9 @@ function Studio() {
                       {previewStale ? '· 輸出已過期，請重新執行' : ''}
                     </p>
                   )}
-                  <button
+                  <StudioButton
                     className="primary"
+                    busy={previewRunning}
                     disabled={
                       busy ||
                       running ||
@@ -1054,7 +1089,7 @@ function Studio() {
                   >
                     <Play size={16} />
                     執行完整流程
-                  </button>
+                  </StudioButton>
                   {previewJob?.results.map((item) => (
                     <div key={item.image_id}>
                       <p>
@@ -1086,7 +1121,7 @@ function Studio() {
                     </div>
                   ))}
                   {previewRunning && (
-                    <button
+                    <StudioButton
                       className="secondary"
                       onClick={() =>
                         action(async () => {
@@ -1100,7 +1135,7 @@ function Studio() {
                       }
                     >
                       取消節點試跑
-                    </button>
+                    </StudioButton>
                   )}
                 </div>
                 <div className="readiness">
@@ -1119,18 +1154,21 @@ function Studio() {
                         : '先上傳圖片並設定 ROI；只有參考比對或模板定位需要 Golden。'}
                     </p>
                   </div>
-                  <button className="secondary" onClick={() => setTab('data')}>
+                  <StudioButton
+                    className="secondary"
+                    onClick={() => setTab('data')}
+                  >
                     準備資料
                     <ArrowRight size={15} />
-                  </button>
-                  <button
+                  </StudioButton>
+                  <StudioButton
                     className="primary"
                     disabled={busy || running || !project.images.length}
                     onClick={() => run()}
                   >
                     <Play size={16} />
                     試跑校準集
-                  </button>
+                  </StudioButton>
                 </div>
               </section>
               <aside
@@ -1144,44 +1182,47 @@ function Studio() {
                 {node && (
                   <div className="node-settings" key={node.id}>
                     <h2>{labels[node.data.kind]}</h2>
-                    <p className="muted">
-                      {nodeContracts[node.data.kind].description}
-                    </p>
-                    <dl className="node-contract">
-                      <dt>輸入</dt>
-                      <dd>{nodeContracts[node.data.kind].input}</dd>
-                      <dt>輸出</dt>
-                      <dd>{nodeContracts[node.data.kind].output}</dd>
-                      <dt>連接來源</dt>
-                      <dd>
-                        {flow.edges
-                          .filter((e) => e.target === node.id)
-                          .map((e) => {
-                            const source = flow.nodes.find(
-                              (n) => n.id === e.source,
-                            );
-                            return source ? (
-                              <button
-                                className="text-button"
-                                key={e.id}
-                                onClick={() => selectNode(source.id)}
-                              >
-                                {labels[source.data.kind]}
-                              </button>
-                            ) : null;
-                          })}
-                        {!flow.edges.some((e) => e.target === node.id) &&
-                          '資料來源節點'}
-                      </dd>
-                    </dl>
+                    <details className="node-specification">
+                      <summary>節點規格</summary>
+                      <p className="muted">
+                        {nodeContracts[node.data.kind].description}
+                      </p>
+                      <dl className="node-contract">
+                        <dt>輸入</dt>
+                        <dd>{nodeContracts[node.data.kind].input}</dd>
+                        <dt>輸出</dt>
+                        <dd>{nodeContracts[node.data.kind].output}</dd>
+                        <dt>連接來源</dt>
+                        <dd>
+                          {flow.edges
+                            .filter((e) => e.target === node.id)
+                            .map((e) => {
+                              const source = flow.nodes.find(
+                                (n) => n.id === e.source,
+                              );
+                              return source ? (
+                                <StudioButton
+                                  className="text-button"
+                                  key={e.id}
+                                  onClick={() => selectNode(source.id)}
+                                >
+                                  {labels[source.data.kind]}
+                                </StudioButton>
+                              ) : null;
+                            })}
+                          {!flow.edges.some((e) => e.target === node.id) &&
+                            '資料來源節點'}
+                        </dd>
+                      </dl>
+                    </details>
                     {node.data.kind === 'reference' && (
                       <>
-                        <button
+                        <StudioButton
                           className="secondary full"
                           onClick={() => setTab('data')}
                         >
                           上傳／標註正常參考圖
-                        </button>
+                        </StudioButton>
                         {goldenAsset && (
                           <p className="muted">
                             目前參考：{goldenAsset.name} · {goldenAsset.width} ×{' '}
@@ -1195,27 +1236,24 @@ function Studio() {
                         {health?.dinov3.message || '正在讀取 DINOv3 模型狀態'}
                       </p>
                     )}
-                    <p className="muted">
-                      調整此節點的內容，再按節點上的「執行」試跑。
-                    </p>
                     {node.data.kind === 'input' && (
                       <>
                         <div className="inspector-actions">
-                          <button
+                          <StudioButton
                             className="primary"
                             disabled={busy || running}
                             onClick={() => uploadRef.current?.click()}
                           >
                             <Upload size={16} />
                             上傳圖片
-                          </button>
-                          <button
+                          </StudioButton>
+                          <StudioButton
                             className="secondary"
                             disabled={busy || running}
                             onClick={() => folderRef.current?.click()}
                           >
                             上傳資料夾
-                          </button>
+                          </StudioButton>
                         </div>
                         {uploadProgress && (
                           <output aria-live="polite">{uploadProgress}</output>
@@ -1249,6 +1287,13 @@ function Studio() {
                     )}
                     {node.data.kind === 'threshold' && (
                       <>
+                        <ThresholdTuner
+                          key={project.id}
+                          project={project}
+                          disabled={busy || running || hasAnnotationDrafts}
+                          prepare={save}
+                          onSaved={accept}
+                        />
                         <label>
                           異常門檻（threshold）
                           <b>{project.threshold.toFixed(3)}</b>
@@ -1306,7 +1351,8 @@ function Studio() {
                           />
                         </label>
                         <p className="muted">
-                          差異分數不是瑕疵機率。變更門檻後，重新執行以更新節點輸出。
+                          差異分數不是瑕疵機率。開啟選圖視窗可比較 anomaly
+                          map，拖動門檻即時查看判定。
                         </p>
                       </>
                     )}
@@ -1344,12 +1390,12 @@ function Studio() {
                           {health?.[node.data.kind as 'detector' | 'classifier']
                             .message || '尚未取得模型狀態'}
                         </p>
-                        <button
+                        <StudioButton
                           className="secondary full"
                           onClick={() => setTab('settings')}
                         >
                           開啟模型設定
-                        </button>
+                        </StudioButton>
                       </>
                     )}
                     {node.data.kind === 'result' && (
@@ -1622,9 +1668,7 @@ function Studio() {
                 )}
 
                 {!node && (
-                  <p className="muted inspector-empty">
-                    點選畫布上的節點，在這裡設定圖片、參數與判定規則。
-                  </p>
+                  <p className="muted inspector-empty">選取節點以調整參數</p>
                 )}
                 <details className="assistant">
                   <summary>流程助手</summary>
@@ -1652,14 +1696,14 @@ function Studio() {
                       options={methodOptions}
                     />
                   </label>
-                  <button
+                  <StudioButton
                     className="primary full"
                     disabled={busy || !prompt.trim()}
                     onClick={generate}
                   >
                     <Sparkles size={16} />
                     {busy ? '處理中…' : '分析並建立建議'}
-                  </button>
+                  </StudioButton>
                   {plan && (
                     <div className="plan-result">
                       <h3>建議流程</h3>
@@ -1672,7 +1716,7 @@ function Studio() {
                       {plan.observations.map((o) => (
                         <p key={o}>{o}</p>
                       ))}
-                      <button
+                      <StudioButton
                         className="secondary full"
                         onClick={() => {
                           updateFlow(plan.workflow);
@@ -1681,7 +1725,7 @@ function Studio() {
                         }}
                       >
                         套用到畫布
-                      </button>
+                      </StudioButton>
                       <h3>下一步</h3>
                       <ol>
                         {plan.todos.map((t) => (
@@ -1793,15 +1837,15 @@ function Studio() {
                   {dirty ? ' 專案有未儲存變更，請先儲存並重新試跑。' : ''}
                 </p>
                 <div className="toolbar vertical">
-                  <button
+                  <StudioButton
                     className="primary"
                     disabled={busy || running}
                     onClick={() => run('calibration')}
                   >
                     <Play size={16} />
                     試跑校準集
-                  </button>
-                  <button
+                  </StudioButton>
+                  <StudioButton
                     className="secondary"
                     disabled={
                       busy ||
@@ -1811,7 +1855,7 @@ function Studio() {
                     onClick={() => run('test')}
                   >
                     評估獨立測試集
-                  </button>
+                  </StudioButton>
                 </div>
                 {project.jobs.length > 0 && (
                   <label>
@@ -1821,7 +1865,7 @@ function Studio() {
                       value={job?.id || ''}
                       options={project.jobs.map((j) => ({
                         value: j.id,
-                        label: `${j.split === 'test' ? '測試' : '校準'} · ${new Date(j.created * 1000).toLocaleTimeString()} · ${j.status}`,
+                        label: `${j.split === 'test' ? '測試' : j.split === 'tuning' ? '調整樣本' : '校準'} · ${new Date(j.created * 1000).toLocaleTimeString()} · ${j.status}`,
                       }))}
                       onChange={(id) => {
                         const j = project.jobs.find((j) => j.id === id);
@@ -1852,9 +1896,11 @@ function Studio() {
                     <br />
                     {job.split === 'test'
                       ? '獨立測試，門檻鎖定'
-                      : calibrationMode
-                        ? '校準資料，可調異常門檻'
-                        : '驗證資料，使用節點判定規則'}
+                      : job.split === 'tuning'
+                        ? '手動挑選的門檻調整樣本，非獨立測試'
+                        : calibrationMode
+                          ? '校準資料，可調異常門檻'
+                          : '驗證資料，使用節點判定規則'}
                   </p>
                 )}
                 {calibrationMode && (
@@ -1905,7 +1951,7 @@ function Studio() {
                         }
                       />
                     </label>
-                    <button
+                    <StudioButton
                       className="primary full"
                       disabled={
                         busy ||
@@ -1931,7 +1977,7 @@ function Studio() {
                     >
                       <Save size={16} />
                       確認並保存校準
-                    </button>
+                    </StudioButton>
                     <p className="muted">
                       差異分數不是瑕疵機率。熱圖固定 0–1
                       色階；滑動門檻只重新計算區域，不重新跑 DINOv3。
@@ -1951,7 +1997,7 @@ function Studio() {
                       <h2>
                         正在檢查 {job!.progress} / {job!.total}
                       </h2>
-                      <button
+                      <StudioButton
                         className="secondary"
                         onClick={() =>
                           action(async () => {
@@ -1966,7 +2012,7 @@ function Studio() {
                         }
                       >
                         取消工作
-                      </button>
+                      </StudioButton>
                     </div>
                     <Progress value={(job!.progress / job!.total) * 100} />
                   </div>
@@ -2018,7 +2064,7 @@ function Studio() {
                     </div>
                     <div className="result-thumbs">
                       {filtered.map((r) => (
-                        <button
+                        <StudioButton
                           key={r.image_id}
                           className={`result-thumb ${resultImage === r.image_id ? 'active' : ''}`}
                           onClick={() => setResultImage(r.image_id)}
@@ -2031,7 +2077,7 @@ function Studio() {
                             {r.decision}
                           </span>
                           <small>答案 {r.actual}</small>
-                        </button>
+                        </StudioButton>
                       ))}
                     </div>
                     {!filtered.length && <p>目前沒有符合篩選的圖片。</p>}
@@ -2158,7 +2204,7 @@ function Studio() {
                             </details>
                           </>
                         )}
-                        <button
+                        <StudioButton
                           className="secondary"
                           onClick={() => {
                             setSelectedImage(result.image_id);
@@ -2166,7 +2212,7 @@ function Studio() {
                           }}
                         >
                           回資料工作區修正標記
-                        </button>
+                        </StudioButton>
                       </>
                     )}
                   </div>
@@ -2198,7 +2244,7 @@ function Studio() {
                     {health?.[kind]?.demo && (
                       <p className="notice">通用模型 · 非工件專用</p>
                     )}
-                    <button
+                    <StudioButton
                       className="secondary"
                       disabled={busy || running}
                       onClick={() =>
@@ -2210,7 +2256,7 @@ function Studio() {
                       }
                     >
                       驗證並載入模型
-                    </button>
+                    </StudioButton>
                     {!!health?.[kind]?.classes?.length && (
                       <details>
                         <summary>
@@ -2228,7 +2274,7 @@ function Studio() {
                   <span>{health?.agent.message}</span>
                 </div>
 
-                <button
+                <StudioButton
                   className="secondary"
                   onClick={() =>
                     action(async () => {
@@ -2239,11 +2285,11 @@ function Studio() {
                 >
                   <RefreshCw size={15} />
                   更新狀態
-                </button>
+                </StudioButton>
               </section>
               <section className="panel">
                 <h2>流程檔案</h2>
-                <button
+                <StudioButton
                   className="secondary"
                   onClick={() => {
                     const blob = new Blob([JSON.stringify(flow, null, 2)], {
@@ -2259,7 +2305,7 @@ function Studio() {
                 >
                   <Download size={16} />
                   匯出流程 JSON
-                </button>
+                </StudioButton>
                 <input
                   ref={importRef}
                   hidden
@@ -2279,12 +2325,12 @@ function Studio() {
                     e.target.value = '';
                   }}
                 />
-                <button
+                <StudioButton
                   className="secondary"
                   onClick={() => importRef.current?.click()}
                 >
                   匯入流程 JSON
-                </button>
+                </StudioButton>
               </section>
             </div>
           )}

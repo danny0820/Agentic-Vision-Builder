@@ -52,6 +52,19 @@ export default function NodeOutputPreview({
               style={{ width: `${zoom * 100}%`, maxWidth: 'none' }}
             />
           </div>
+          {output.kind === 'dinov3' && (
+            <>
+              <strong>Anomaly map · 異常程度熱圖</strong>
+              <div className="anomaly-scale">
+                <span>0 低異常</span>
+                <span>1 高異常</span>
+              </div>
+              <p>
+                固定 0–1 色階，不逐張拉伸對比。這是異常分數圖，threshold
+                節點才產生 OK／NG 判定。
+              </p>
+            </>
+          )}
           <Collapsible>
             <CollapsibleTrigger className="payload-toggle">
               顯示／收合數值資料
