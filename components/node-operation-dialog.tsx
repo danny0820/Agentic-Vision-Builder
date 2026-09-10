@@ -461,7 +461,7 @@ function OperationForm({
               </>
             ) : (
               <div className="operation-empty">
-                上傳或選擇一張圖片作為節點試跑輸入。
+                上傳圖片後可在此預覽；執行節點會處理資料集中的全部圖片。
               </div>
             )}
           </section>
@@ -594,7 +594,7 @@ function OperationForm({
       <footer className="operation-footer">
         <p>
           {kind === 'input'
-            ? '上傳會立即加入資料集；試跑圖片選擇按套用後生效。'
+            ? '上傳會立即加入資料集；選圖只改變預覽起始圖片，執行會處理全部圖片。'
             : '按套用後保存設定；關閉或取消不會變更原設定。'}
         </p>
         <div className="operation-buttons">

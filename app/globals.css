@@ -262,7 +262,7 @@ p {
   border-left: 1px solid var(--border);
 }
 .workspace-title {
-  padding: 26px 32px 22px;
+  padding: 16px 32px 8px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -271,8 +271,25 @@ p {
 .workspace-title > div {
   min-width: 0;
 }
-.project-title {
-  flex-wrap: wrap;
+.project-selector {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+}
+.project-selector > label {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+.project-selector .choice {
+  width: min(320px, 100%);
+  min-width: 0;
+  min-height: 44px;
+}
+.workspace-title > .toolbar {
+  flex-shrink: 0;
+  justify-content: flex-end;
 }
 .toolbar {
   flex-wrap: wrap;
@@ -1353,10 +1370,17 @@ details summary:hover {
     font-size: 11px;
   }
   .workspace-title {
-    padding: 22px 16px 16px;
+    padding: 12px 16px 8px;
     align-items: start;
     flex-direction: column;
-    gap: 16px;
+    gap: 10px;
+  }
+  .project-selector {
+    width: 100%;
+  }
+  .project-selector .choice {
+    flex: 1;
+    width: auto;
   }
   h1 {
     font-size: 23px;
@@ -2124,6 +2148,10 @@ details summary:hover {
      back into the surrounding inspector's layout. */
   contain: size;
   scrollbar-gutter: stable;
+}
+/* Let the toolbar sit above panels while the canvas stays below the minimap. */
+.react-flow__renderer:has(.node-output-preview) {
+  z-index: auto;
 }
 .node-output-preview {
   width: 248px;

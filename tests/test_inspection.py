@@ -240,6 +240,51 @@ def test_partial_missing_model_preserves_upstream(monkeypatch):
     assert client.get(job['node_outputs'][-1]['url']).status_code==200
 
 
+@pytest.mark.parametrize('target,kinds', [('n1',['input','crop']), ('n2',['input','crop','preprocess'])])
+def test_dataset_node_run_replays_connected_ancestors_with_shared_roi(target,kinds):
+    p=new_demo();pid=p['id']
+    p['workflow']=template('classifier').model_dump()
+    # Execution follows edges, not array order or downstream model readiness.
+    p['workflow']['nodes'].reverse()
+    p['workflow']['edges'].reverse()
+    p['roi']={'x':.25,'y':.25,'w':.5,'h':.5}
+    assert client.put('/api/projects/'+pid,json=p).status_code==200
+    removed=next(i['id'] for i in p['images'] if i['id']!=p['golden_id'])
+    assert client.delete(f'/api/projects/{pid}/images/{removed}').status_code==200
+    active=[i for i in p['images'] if i['id']!=removed]
+    r=client.post(f'/api/projects/{pid}/run',json={'target_id':target,'all_images':True})
+    assert r.status_code==200,r.text
+    job=wait_job(r.json()['id'])
+    assert job['status']=='completed' and job['total']==len(active)
+    assert {r['image_id'] for r in job['results']}=={i['id'] for i in active}
+    assert all('error' not in r for r in job['results'])
+    for img in active:
+        outputs=[o for o in job['node_outputs'] if o['image_id']==img['id']]
+        assert [o['kind'] for o in outputs]==kinds
+        original=cv2.imdecode(np.frombuffer(client.get(img['url']).content,np.uint8),cv2.IMREAD_COLOR)
+        h,w=original.shape[:2]
+        expected=original[int(h*.25):round(h*.75),int(w*.25):round(w*.75)]
+        actual=cv2.imdecode(np.frombuffer(client.get(outputs[1]['url']).content,np.uint8),cv2.IMREAD_COLOR)
+        np.testing.assert_array_equal(actual,expected)
+        if target=='n2':
+            size=next(n['data']['size'] for n in p['workflow']['nodes'] if n['id']=='n2')
+            actual=cv2.imdecode(np.frombuffer(client.get(outputs[2]['url']).content,np.uint8),cv2.IMREAD_COLOR)
+            np.testing.assert_array_equal(actual,cv2.resize(expected,(size,size)))
+
+
+def test_dataset_node_run_reference_and_request_validation():
+    p=new_demo();pid=p['id'];p['workflow']=template('dinov3').model_dump()
+    assert client.put('/api/projects/'+pid,json=p).status_code==200
+    for body in ({'all_images':True}, {'all_images':True,'target_id':'n1','image_id':p['golden_id']}):
+        assert client.post(f'/api/projects/{pid}/run',json=body).status_code==422
+    r=client.post(f'/api/projects/{pid}/run',json={'target_id':'reference','all_images':True})
+    assert r.status_code==200,r.text
+    job=wait_job(r.json()['id'])
+    assert job['status']=='completed' and job['total']==1
+    assert [o['kind'] for o in job['node_outputs']]==['reference']
+    assert job['results'][0]['image_id']==p['golden_id']
+
+
 def test_partial_validates_only_ancestors():
     flow=template('dinov3');flow.edges[-1].target='missing'
     assert len(validate_flow(flow,target_id='n1'))==2

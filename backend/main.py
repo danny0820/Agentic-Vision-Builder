@@ -350,6 +350,7 @@ class RunRequest(BaseModel):
     split:Literal['calibration','test']='calibration'
     target_id:str | None = None
     image_id:str | None = None
+    all_images:bool = False
     image_ids:list[str] | None = Field(default=None,min_length=1,max_length=64)
 
 
@@ -360,6 +361,8 @@ def calibration_valid(p):
 
 @app.post('/api/projects/{pid}/run')
 def start_run(pid,body:RunRequest):
+    if body.all_images and (not body.target_id or body.image_id is not None or body.image_ids is not None):
+        raise ValueError('全資料集節點執行需指定節點，且不可同時指定圖片')
     if body.image_ids is not None and body.target_id:
         raise ValueError('多圖門檻調整不可同時指定單一節點')
     project=load_project(pid); order=validate_flow(project.workflow,executable=True,target_id=body.target_id)
@@ -371,7 +374,9 @@ def start_run(pid,body:RunRequest):
     if not body.target_id and body.image_ids is None and method=='dinov3' and body.split=='test' and not calibration_valid(project): raise ValueError('請先以校準集試跑並保存門檻，再評估獨立測試集')
     reference_only = len(order) == 1 and order[0].data.kind == 'reference'
     preview_id = project.golden_id if reference_only else body.image_id
+    dataset_preview = body.all_images and not reference_only
     images=[i for i in list_images(pid) if i['id']==preview_id] if body.target_id else [i for i in list_images(pid) if i['annotation']['split']==body.split]
+    if dataset_preview:images=list_images(pid)
     if body.image_ids is not None:
         if len(set(body.image_ids))!=len(body.image_ids):raise ValueError('選取圖片不可重複')
         available={i['id']:i for i in list_images(pid)}
@@ -385,7 +390,7 @@ def start_run(pid,body:RunRequest):
                 if previous['split']=='tuning' and previous['status']=='completed':
                     used.update(r['image_id'] for r in previous['results'])
         if any(i['id'] in used for i in images):raise ValueError('測試集包含調整門檻時使用的圖片；請將調整樣本移至校準分組並重新校準')
-    if body.target_id and not preview_id:raise ValueError('請先選擇節點試跑圖片')
+    if body.target_id and not dataset_preview and not preview_id:raise ValueError('請先選擇節點試跑圖片')
     if not images: raise ValueError('這個資料切分尚無圖片')
     if not body.target_id and golden and any(i['sha']==golden['sha'] for i in images): raise ValueError('Golden 不可混入校準或測試集')
     with db() as c:

@@ -33,7 +33,6 @@ import {
   Download,
   ScanLine,
   Sparkles,
-  CheckCircle2,
   AlertTriangle,
   RefreshCw,
 } from 'lucide-react';
@@ -236,23 +235,33 @@ function Studio() {
     ? previewSignature(project, flow)
     : '';
   const previewEntries =
-    project && outputNode && previewHistory?.projectId === project.id
-      ? latestNodeOutputs(
-          previewHistory.jobs,
-          outputNode.id,
-          outputNode.data.kind,
-          new Set(project.images.map((image) => image.id)),
-        ).map(({ output, job: j }) => ({
-          output,
-          name:
-            project.images.find((i) => i.id === output.image_id)?.name ||
-            j.results.find((r) => r.image_id === output.image_id)?.name ||
-            output.image_id,
-          stale:
-            currentPreviewSignature !==
-            previewSignature(j.snapshot, j.snapshot.workflow),
+    project && outputNode?.data.kind === 'input'
+      ? project.images.map((image) => ({
+          output: {
+            image_id: image.id,
+            url: image.url,
+            kind: 'input' as const,
+          },
+          name: image.name,
+          stale: false,
         }))
-      : [];
+      : project && outputNode && previewHistory?.projectId === project.id
+        ? latestNodeOutputs(
+            previewHistory.jobs,
+            outputNode.id,
+            outputNode.data.kind,
+            new Set(project.images.map((image) => image.id)),
+          ).map(({ output, job: j }) => ({
+            output,
+            name:
+              project.images.find((i) => i.id === output.image_id)?.name ||
+              j.results.find((r) => r.image_id === output.image_id)?.name ||
+              output.image_id,
+            stale:
+              currentPreviewSignature !==
+              previewSignature(j.snapshot, j.snapshot.workflow),
+          }))
+        : [];
   const updatePreviewJob = useCallback((projectId: string, next: Job) => {
     setPreviewJob(next);
     setPreviewHistory((previous) =>
@@ -501,7 +510,7 @@ function Studio() {
     selectNode(target_id);
     if (!project || busy || running || executionLock.current) return;
     if (
-      !selectedImage &&
+      !project.images.length &&
       flow.nodes.find((n) => n.id === target_id)?.data.kind !== 'reference'
     ) {
       if (flow.nodes.find((n) => n.id === target_id)?.data.kind === 'input')
@@ -515,13 +524,14 @@ function Studio() {
         await save();
         const j = await api<Job>('/projects/' + project.id + '/run', 'POST', {
           target_id,
-          image_id: selectedImage,
+          all_images: true,
         });
         updatePreviewJob(project.id, j);
+        setOutputNodeId(target_id);
         notify(
           flow.nodes.find((n) => n.id === target_id)?.data.kind === 'reference'
             ? '正在準備正常參考 ROI，不執行待測路徑或模型。'
-            : '執行指定節點所需的上游，輸出將逐步出現。',
+            : `正在對 ${j.total} 張圖片逐張執行上游至指定節點，輸出將逐步出現。`,
         );
       });
     } finally {
@@ -755,26 +765,29 @@ function Studio() {
         </div>
       </header>
       <div className="workspace-title">
-        <div>
-          <div className="project-title">
-            <h1>{project?.name || '建立你的第一個檢測專案'}</h1>
-            {dirty && <span className="unsaved">流程未儲存</span>}
-            {hasAnnotationDrafts && (
-              <StudioButton className="unsaved" onClick={() => setTab('data')}>
-                標註草稿 {Object.keys(annotationDrafts).length} 張
-              </StudioButton>
-            )}
-          </div>
+        <div className="project-selector">
+          {projects.length > 0 ? (
+            <>
+              <label htmlFor="active-project">專案</label>
+              <Choice
+                id="active-project"
+                label="切換專案"
+                value={project?.id || ''}
+                disabled={busy || dirty || hasAnnotationDrafts}
+                onChange={openProject}
+                options={projects.map((p) => ({ value: p.id, label: p.name }))}
+              />
+            </>
+          ) : (
+            <h1>建立你的第一個檢測專案</h1>
+          )}
         </div>
         <div className="toolbar">
-          {projects.length > 0 && (
-            <Choice
-              label="切換專案"
-              value={project?.id || ''}
-              disabled={busy || dirty || hasAnnotationDrafts}
-              onChange={openProject}
-              options={projects.map((p) => ({ value: p.id, label: p.name }))}
-            />
+          {dirty && <span className="unsaved">流程未儲存</span>}
+          {hasAnnotationDrafts && (
+            <StudioButton className="unsaved" onClick={() => setTab('data')}>
+              標註草稿 {Object.keys(annotationDrafts).length} 張
+            </StudioButton>
           )}
           <StudioButton
             className="secondary"
@@ -838,13 +851,10 @@ function Studio() {
           </StudioButton>
         </form>
       )}
-      {(error || message) && (
-        <div
-          className={`feedback ${error ? 'error' : 'success'}`}
-          role={error ? 'alert' : 'status'}
-        >
-          {error ? <AlertTriangle size={17} /> : <CheckCircle2 size={17} />}
-          <span>{error || message}</span>
+      {error && (
+        <div className="feedback error" role="alert">
+          <AlertTriangle size={17} />
+          <span>{error}</span>
           <StudioButton
             aria-label="關閉訊息"
             onClick={() => {
@@ -1122,7 +1132,7 @@ function Studio() {
                           );
                         }
                       },
-                      canRun: !!selectedImage,
+                      canRun: project.images.length > 0,
                       canRunReference: !!project.golden_id,
                     }}
                   >
@@ -1218,6 +1228,11 @@ function Studio() {
                             key={`${project.id}:${outputNode.id}`}
                             kind={outputNode.data.kind}
                             entries={previewEntries}
+                            initialImageId={
+                              outputNode.data.kind === 'input'
+                                ? selectedImage
+                                : undefined
+                            }
                             running={
                               previewRunning &&
                               previewJob?.target_id === outputNode.id
