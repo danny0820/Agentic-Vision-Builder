@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>ResizeObserver browser regression</title>
+<body>
+<h1>ResizeObserver browser regression</h1>
+<p>Native delivery is expected to produce the original loop error. Deferred delivery must not.</p>
+<pre id="result">Running…</pre>
+<div id="fixture" style="width:100px;height:50px;background:#ddd"></div>
+<script type="module" src="./frame-resize-observer-browser.mjs"></script>
+</body>
+</html>

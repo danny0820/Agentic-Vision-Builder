@@ -1,4 +1,9 @@
 'use client';
+import '../instrumentation-client';
+import ResizableWorkspace, {
+  PanelResizeHandle,
+} from '@/components/resizable-workspace';
+import CollapsibleSection from '@/components/collapsible-section';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import {
   ReactFlow,
@@ -6,6 +11,8 @@ import {
   Background,
   Controls,
   MiniMap,
+  NodeToolbar,
+  Position,
   addEdge,
   applyNodeChanges,
   applyEdgeChanges,
@@ -23,18 +30,22 @@ import {
   Save,
   Plus,
   Undo2,
-  Upload,
   Download,
   ScanLine,
   Sparkles,
   CheckCircle2,
   AlertTriangle,
-  ArrowRight,
   RefreshCw,
 } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Slider } from '@/components/ui/slider';
 import { Progress } from '@/components/ui/progress';
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogDescription,
+} from '@/components/ui/dialog';
 import {
   Table,
   TableHeader,
@@ -57,9 +68,10 @@ import StudioButton from '@/components/studio-button';
 import WorkflowPresets from '@/components/workflow-presets';
 import NodeIcon from '@/components/node-icon';
 import { Choice } from '@/components/inspection-controls';
-import RegionEditor from '@/components/region-editor';
+import NodeOperationDialog from '@/components/node-operation-dialog';
 import AnnotationWorkspace from '@/components/annotation-workspace';
 import NodeOutputPreview from '@/components/node-output-preview';
+import { latestNodeOutputs } from '@/lib/node-preview-history';
 import ThresholdTuner from '@/components/threshold-tuner';
 import InspectionNode, {
   NodeExecutionContext,
@@ -97,26 +109,54 @@ type ModelStatus = {
   model?: string;
   demo?: boolean;
 };
+type PreviewHistory = { projectId: string; jobs: Job[] };
+function mergePreviewHistory(
+  previous: PreviewHistory | null,
+  projectId: string,
+  jobs: Job[],
+): PreviewHistory {
+  const merged = new Map(
+    (previous?.projectId === projectId ? previous.jobs : []).map((j) => [
+      j.id,
+      j,
+    ]),
+  );
+  for (const job of jobs) {
+    if (job.split === 'preview') merged.set(job.id, job);
+  }
+  return {
+    projectId,
+    jobs: [...merged.values()].sort((a, b) => a.created - b.created),
+  };
+}
 function Studio() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [project, setProject] = useState<Project | null>(null);
   const [flow, setFlow] = useState<Flow>({ nodes: [], edges: [] });
   const [tab, setTab] = useState('flow');
+  const [batchPanel, setBatchPanel] = useState<'threshold' | 'result' | null>(
+    null,
+  );
   const [health, setHealth] = useState<{
     dinov3: ModelStatus;
     classifier: ModelStatus;
     detector: ModelStatus;
     agent: { mode: string; message: string };
   } | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [dirty, setDirty] = useState(false);
   const [name, setName] = useState('');
   const [showCreate, setShowCreate] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
-  const [showNodeOutput, setShowNodeOutput] = useState(false);
+  const [outputNodeId, setOutputNodeId] = useState<string | null>(null);
+  const [previewHistory, setPreviewHistory] = useState<PreviewHistory | null>(
+    null,
+  );
   const [selectedImage, setSelectedImage] = useState('');
+  const [annotationImage, setAnnotationImage] = useState('');
+  const [savedGoldenId, setSavedGoldenId] = useState<string | null>(null);
   const [annotationDrafts, setAnnotationDrafts] = useState<
     Record<string, Annotation>
   >({});
@@ -129,9 +169,21 @@ function Studio() {
   const [plan, setPlan] = useState<Plan | null>(null);
   const [job, setJob] = useState<Job | null>(null);
   const [previewJob, setPreviewJob] = useState<Job | null>(null);
-  const [report, setReport] = useState<Report | null>(null);
+  const [evaluation, setEvaluation] = useState<{
+    key: string;
+    report: Report | null;
+    error?: string;
+  } | null>(null);
   const [threshold, setThreshold] = useState(0.1);
   const [area, setArea] = useState(30);
+  const evaluationKey = JSON.stringify([
+    job?.id,
+    job?.status,
+    threshold,
+    area,
+    project?.revision,
+  ]);
+  const report = evaluation?.key === evaluationKey ? evaluation.report : null;
   const [filter, setFilter] = useState('all');
   const [resultImage, setResultImage] = useState('');
   const [view, setView] = useState('overlay');
@@ -141,10 +193,16 @@ function Studio() {
   const executionLock = useRef(false);
   const [uploadProgress, setUploadProgress] = useState('');
   const importRef = useRef<HTMLInputElement>(null);
-  const { screenToFlowPosition, fitView, zoomTo } = useReactFlow();
-  const asset = project?.images.find((i) => i.id === selectedImage);
-  const goldenAsset = project?.images.find((i) => i.id === project.golden_id);
+  const {
+    screenToFlowPosition,
+    fitView,
+    zoomTo,
+    getInternalNode,
+    getZoom,
+    setCenter,
+  } = useReactFlow();
   const node = flow.nodes.find((n) => n.id === selected);
+  const outputNode = flow.nodes.find((n) => n.id === outputNodeId);
   const previewRunning =
     !!previewJob && ['queued', 'running'].includes(previewJob.status);
   const running =
@@ -174,14 +232,33 @@ function Studio() {
       edges: f.edges.map((e) => ({ source: e.source, target: e.target })),
     });
   }
-  const previewStale =
-    !!previewJob &&
-    !!project &&
-    (previewSignature(project, flow) !==
-      previewSignature(previewJob.snapshot, previewJob.snapshot.workflow) ||
-      (!!previewJob.node_outputs?.length &&
-        previewJob.node_outputs[0].kind !== 'reference' &&
-        previewJob.node_outputs[0].image_id !== selectedImage));
+  const currentPreviewSignature = project
+    ? previewSignature(project, flow)
+    : '';
+  const previewEntries =
+    project && outputNode && previewHistory?.projectId === project.id
+      ? latestNodeOutputs(
+          previewHistory.jobs,
+          outputNode.id,
+          outputNode.data.kind,
+          new Set(project.images.map((image) => image.id)),
+        ).map(({ output, job: j }) => ({
+          output,
+          name:
+            project.images.find((i) => i.id === output.image_id)?.name ||
+            j.results.find((r) => r.image_id === output.image_id)?.name ||
+            output.image_id,
+          stale:
+            currentPreviewSignature !==
+            previewSignature(j.snapshot, j.snapshot.workflow),
+        }))
+      : [];
+  const updatePreviewJob = useCallback((projectId: string, next: Job) => {
+    setPreviewJob(next);
+    setPreviewHistory((previous) =>
+      mergePreviewHistory(previous, projectId, [next]),
+    );
+  }, []);
   const notify = (text: string) => {
     setMessage(text);
     setError('');
@@ -198,8 +275,12 @@ function Studio() {
     }
   }
   const accept = useCallback((p: Project) => {
+    setPreviewHistory((previous) =>
+      mergePreviewHistory(previous, p.id, p.jobs || []),
+    );
     p = { ...p, jobs: (p.jobs || []).filter((j) => j.split !== 'preview') };
     setProject(p);
+    setSavedGoldenId(p.golden_id);
     setFlow(p.workflow);
     setDirty(false);
     setThreshold(p.threshold);
@@ -211,13 +292,34 @@ function Studio() {
     setProjects(await api<Project[]>('/projects'));
     return p;
   }
+  async function refreshDataset(pid: string) {
+    const p = await api<Project>('/projects/' + pid);
+    setSavedGoldenId(p.golden_id);
+    // Dataset writes must not save or replace the workflow/configuration draft.
+    setProject((current) =>
+      current?.id === pid
+        ? {
+            ...current,
+            images: p.images,
+            golden_id: p.images.some((image) => image.id === current.golden_id)
+              ? current.golden_id
+              : null,
+            revision: p.revision,
+            calibration: p.calibration,
+          }
+        : current,
+    );
+    return p;
+  }
   async function openProject(pid: string) {
     await action(async () => {
       const p = await refresh(pid);
       setSelectedImage(p.images[0]?.id || '');
+      setAnnotationImage(p.images[0]?.id || '');
       setSelected(null);
+      setOutputNodeId(null);
       setJob(p.jobs.find((j) => j.split !== 'preview') || null);
-      setReport(null);
+      setEvaluation(null);
       setPlan(null);
       setPreviewJob(null);
       setHistory([]);
@@ -228,20 +330,38 @@ function Studio() {
     });
   }
   useEffect(() => {
-    void action(async () => {
-      const [h, ps] = await Promise.all([
-        api<typeof health>('/health'),
-        api<Project[]>('/projects'),
-      ]);
-      setHealth(h);
-      setProjects(ps);
-      if (ps.length) {
-        const p = await api<Project>('/projects/' + ps[0].id);
-        accept(p);
-        setSelectedImage(p.images[0]?.id || '');
-        setJob(p.jobs.find((j) => j.split !== 'preview') || null);
+    const controller = new AbortController();
+    async function load() {
+      try {
+        const [h, ps] = await Promise.all([
+          api<typeof health>('/health', 'GET', undefined, controller.signal),
+          api<Project[]>('/projects', 'GET', undefined, controller.signal),
+        ]);
+        if (controller.signal.aborted) return;
+        setHealth(h);
+        setProjects(ps);
+        if (ps.length) {
+          const p = await api<Project>(
+            '/projects/' + ps[0].id,
+            'GET',
+            undefined,
+            controller.signal,
+          );
+          if (controller.signal.aborted) return;
+          accept(p);
+          setSelectedImage(p.images[0]?.id || '');
+          setAnnotationImage(p.images[0]?.id || '');
+          setJob(p.jobs.find((j) => j.split !== 'preview') || null);
+        }
+      } catch (e) {
+        if (!controller.signal.aborted)
+          setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        if (!controller.signal.aborted) setBusy(false);
       }
-    });
+    }
+    void load();
+    return () => controller.abort();
   }, [accept]);
   useEffect(() => {
     if (!dirty && !hasAnnotationDrafts) return;
@@ -259,29 +379,32 @@ function Studio() {
     });
     const merged = { ...project, ...p };
     setProject(merged);
+    setSavedGoldenId(merged.golden_id);
     setDirty(false);
     return merged;
   };
-  function snapshot() {
+  const snapshot = useCallback(() => {
     setHistory((previous) => [...previous.slice(-19), structuredClone(flow)]);
-  }
-  function updateFlow(f: Flow) {
-    snapshot();
-    setFlow(f);
-    setDirty(true);
-  }
-  function updateProject(p: Partial<Project>) {
-    if (project) {
-      setProject({ ...project, ...p });
+  }, [flow]);
+  const updateFlow = useCallback(
+    (f: Flow) => {
+      snapshot();
+      setFlow(f);
       setDirty(true);
-    }
-  }
+    },
+    [snapshot],
+  );
   function selectNode(id: string) {
     setSelected(id);
     setFlow((f) => ({
       ...f,
       nodes: f.nodes.map((n) => ({ ...n, selected: n.id === id })),
     }));
+  }
+  function openBatchPanel(kind: 'threshold' | 'result') {
+    setError('');
+    setMessage('');
+    setBatchPanel(kind);
   }
   function nodeChanges(changes: NodeChange<InspectNode>[]) {
     const selection = changes.find((c) => c.type === 'select' && c.selected);
@@ -339,7 +462,6 @@ function Studio() {
     }
     await action(async () => {
       try {
-        await save();
         const ids: string[] = [];
         const failures: string[] = [];
         for (const [index, file] of images.entries()) {
@@ -361,8 +483,11 @@ function Studio() {
             );
           }
         }
-        await refresh(project.id);
-        if (ids.length) setSelectedImage(ids[0]);
+        await refreshDataset(project.id);
+        if (ids.length) {
+          if (tab === 'data') setAnnotationImage(ids[0]);
+          else setSelectedImage(ids[0]);
+        }
         notify(
           `已匯入 ${ids.length} 張圖片${files.length > images.length ? `，略過 ${files.length - images.length} 個非支援檔案` : ''}`,
         );
@@ -392,7 +517,7 @@ function Studio() {
           target_id,
           image_id: selectedImage,
         });
-        setPreviewJob(j);
+        updatePreviewJob(project.id, j);
         notify(
           flow.nodes.find((n) => n.id === target_id)?.data.kind === 'reference'
             ? '正在準備正常參考 ROI，不執行待測路徑或模型。'
@@ -403,14 +528,16 @@ function Studio() {
       executionLock.current = false;
     }
   }
+  const previewJobId = previewJob?.id;
+  const previewProjectId = project?.id;
   useEffect(() => {
-    if (!previewJob || !previewRunning) return;
+    if (!previewJobId || !previewRunning || !previewProjectId) return;
     let disposed = false;
     const timer = setInterval(() => {
-      void api<Job>('/jobs/' + previewJob.id)
+      void api<Job>('/jobs/' + previewJobId)
         .then((j) => {
           if (disposed) return;
-          setPreviewJob(j);
+          updatePreviewJob(previewProjectId, j);
           if (j.status === 'failed') setError(j.error || '節點執行失敗');
           const failed = j.results.find((r) => r.error);
           if (failed) setError(failed.error || '節點執行失敗');
@@ -423,11 +550,10 @@ function Studio() {
       disposed = true;
       clearInterval(timer);
     };
-  }, [previewJob?.id, previewRunning]);
+  }, [previewJobId, previewRunning, previewProjectId, updatePreviewJob]);
   async function run(split = 'calibration') {
     if (hasAnnotationDrafts) {
       setError('請先保存標註草稿，再進行批次評估。');
-      setTab('data');
       return;
     }
     if (!project) return;
@@ -442,16 +568,17 @@ function Studio() {
       );
       setThreshold(j.snapshot.threshold);
       setArea(j.snapshot.min_area);
-      setReport(null);
-      setTab('results');
+      setEvaluation(null);
       notify('正在執行。每張圖片會保留判定或具體失敗原因。');
     });
   }
+  const jobId = job?.id;
+  const batchRunning = job?.status === 'queued' || job?.status === 'running';
   useEffect(() => {
-    if (!job || !['queued', 'running'].includes(job.status)) return;
+    if (!jobId || !batchRunning) return;
     let disposed = false;
     const timer = setInterval(() => {
-      void api<Job>('/jobs/' + job.id)
+      void api<Job>('/jobs/' + jobId)
         .then((j) => {
           if (disposed) return;
           setJob(j);
@@ -474,12 +601,9 @@ function Studio() {
       disposed = true;
       clearInterval(timer);
     };
-  }, [job?.id, running]);
+  }, [jobId, batchRunning]);
   useEffect(() => {
-    if (!job || job.status !== 'completed') {
-      setReport(null);
-      return;
-    }
+    if (!job || job.status !== 'completed') return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
       void api<Report>(
@@ -489,7 +613,8 @@ function Studio() {
         controller.signal,
       )
         .then((r) => {
-          setReport(r);
+          if (controller.signal.aborted) return;
+          setEvaluation({ key: evaluationKey, report: r });
           setResultImage((current) =>
             r.results.some((i) => i.image_id === current)
               ? current
@@ -497,9 +622,10 @@ function Studio() {
           );
         })
         .catch((e) => {
-          if (e.name !== 'AbortError') {
-            setReport(null);
-            setError(e.message);
+          if (!controller.signal.aborted) {
+            const message = e instanceof Error ? e.message : String(e);
+            setEvaluation({ key: evaluationKey, report: null, error: message });
+            setError(message);
           }
         });
     }, 200);
@@ -507,7 +633,7 @@ function Studio() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [job, threshold, area, project?.revision]);
+  }, [job, threshold, area, evaluationKey]);
   // Progressive WebMCP: same project/flow state as the visible editor, no hidden persistence.
   useEffect(() => {
     type Context = {
@@ -572,11 +698,18 @@ function Studio() {
       } catch {}
     }
     return () => lifecycle.abort();
-  }, [project?.id, flow, dirty]);
-  const result = (report?.results || job?.results || []).find(
-    (r) => r.image_id === resultImage,
-  );
-  const filtered = (report?.results || job?.results || []).filter(
+  }, [project, flow, dirty, updateFlow]);
+  // A completed job's original verdicts do not reflect newly edited thresholds.
+  const results =
+    report?.results ??
+    (job?.status === 'completed' ? [] : (job?.results ?? []));
+  const evaluationMessage =
+    job?.status === 'completed' && !report
+      ? (evaluation?.key === evaluationKey && evaluation.error) ||
+        '正在依目前設定重新計算結果…'
+      : '';
+  const result = results.find((r) => r.image_id === resultImage);
+  const filtered = results.filter(
     (r) =>
       filter === 'all' ||
       (filter === 'missed' && r.actual === 'NG' && r.decision === 'OK') ||
@@ -684,8 +817,9 @@ function Studio() {
               setName('');
               setJob(null);
               setSelectedImage('');
+              setAnnotationImage('');
               setPlan(null);
-              setReport(null);
+              setEvaluation(null);
               setHistory([]);
             });
           }}
@@ -736,11 +870,7 @@ function Studio() {
               </TabsTrigger>
               <TabsTrigger value="data">
                 <Images />
-                資料與標記 <span>{project.images.length}</span>
-              </TabsTrigger>
-              <TabsTrigger value="results">
-                <SlidersHorizontal />
-                試跑與校準
+                資料與標註 <span>{project.images.length}</span>
               </TabsTrigger>
               <TabsTrigger value="settings">
                 <Settings2 />
@@ -749,7 +879,7 @@ function Studio() {
             </TabsList>
           </Tabs>
           {tab === 'flow' && (
-            <div className="work-grid">
+            <ResizableWorkspace className="work-grid">
               <WorkflowPresets
                 selected={flowMethod}
                 disabled={busy || running}
@@ -767,25 +897,47 @@ function Studio() {
                 }
               />
               <aside className="panel palette">
-                <h2>節點工具</h2>
-
-                <div className="palette-items">
-                  {(Object.keys(labels) as Kind[]).map((k) => (
+                <PanelResizeHandle side="left" label="節點工具" />
+                <CollapsibleSection title={'節點工具'}>
+                  <div className="palette-items">
+                    {(Object.keys(labels) as Kind[]).map((k) => (
+                      <StudioButton
+                        draggable
+                        onDragStart={(e) =>
+                          e.dataTransfer.setData('inspectflow/kind', k)
+                        }
+                        className={`palette-item ${k === 'dinov3' ? 'dino' : ''}`}
+                        key={k}
+                        onClick={() => addNode(k)}
+                      >
+                        <NodeIcon kind={k} size={16} />
+                        <span>{labels[k]}</span>
+                        <Plus size={14} aria-hidden />
+                      </StudioButton>
+                    ))}
+                  </div>
+                  {!project.images.length && (
                     <StudioButton
-                      draggable
-                      onDragStart={(e) =>
-                        e.dataTransfer.setData('inspectflow/kind', k)
+                      className="secondary full"
+                      disabled={busy || running}
+                      onClick={() =>
+                        void action(async () => {
+                          await save();
+                          const p = await api<Project>(
+                            '/projects/' + project.id + '/demo',
+                            'POST',
+                          );
+                          accept(p);
+                          setSelectedImage(p.golden_id || '');
+                          setAnnotationImage(p.images[0]?.id || '');
+                          notify('已載入合成練習資料，使用像素差異（非 AI）。');
+                        })
                       }
-                      className={`palette-item ${k === 'dinov3' ? 'dino' : ''}`}
-                      key={k}
-                      onClick={() => addNode(k)}
                     >
-                      <NodeIcon kind={k} size={16} />
-                      <span>{labels[k]}</span>
-                      <Plus size={14} aria-hidden />
+                      載入合成練習流程
                     </StudioButton>
-                  ))}
-                </div>
+                  )}
+                </CollapsibleSection>
               </aside>
               <section className="flow-center">
                 {flowMethod === 'dinov3' && (
@@ -801,12 +953,6 @@ function Studio() {
                       結果。正常參考圖從另一個來源輸入 DINOv3。
                     </p>
                     <div className="toolbar">
-                      <StudioButton
-                        className="secondary"
-                        onClick={() => setTab('data')}
-                      >
-                        準備與標註資料
-                      </StudioButton>
                       {!flow.nodes.some((n) => n.data.kind === 'reference') && (
                         <StudioButton
                           className="primary"
@@ -955,9 +1101,26 @@ function Studio() {
                     value={{
                       run: runUntil,
                       running: busy || running,
+                      shownNodeId: outputNodeId,
                       show: (id) => {
                         selectNode(id);
-                        setShowNodeOutput(true);
+                        setOutputNodeId((current) =>
+                          current === id ? null : id,
+                        );
+                        if (outputNodeId === id) return;
+                        const target = getInternalNode(id);
+                        if (target) {
+                          const zoom = getZoom();
+                          // Keep the node and its 248px preview (12px gap) in view.
+                          void setCenter(
+                            target.internals.positionAbsolute.x +
+                              (target.measured.width || 240) / 2 +
+                              130 / zoom,
+                            target.internals.positionAbsolute.y +
+                              (target.measured.height || 140) / 2,
+                            { zoom, duration: 180 },
+                          );
+                        }
                       },
                       canRun: !!selectedImage,
                       canRunReference: !!project.golden_id,
@@ -1043,706 +1206,256 @@ function Studio() {
                       <Background gap={22} color="var(--border)" />
                       <Controls />
                       <MiniMap nodeColor="var(--champagne)" pannable zoomable />
+                      {outputNode && (
+                        <NodeToolbar
+                          nodeId={outputNode.id}
+                          isVisible
+                          position={Position.Right}
+                          offset={12}
+                          style={{ zIndex: 20 }}
+                        >
+                          <NodeOutputPreview
+                            key={`${project.id}:${outputNode.id}`}
+                            kind={outputNode.data.kind}
+                            entries={previewEntries}
+                            running={
+                              previewRunning &&
+                              previewJob?.target_id === outputNode.id
+                            }
+                            onClose={() => setOutputNodeId(null)}
+                          />
+                        </NodeToolbar>
+                      )}
                     </ReactFlow>
                   </NodeExecutionContext.Provider>
                 </div>
-                <div className="panel preview-picker">
-                  <label>
-                    試跑圖片
-                    <Choice
-                      label="節點試跑圖片"
-                      value={selectedImage}
-                      onChange={setSelectedImage}
-                      options={project.images.map((i) => ({
-                        value: i.id,
-                        label: i.name,
-                      }))}
-                    />
-                  </label>
-                  {previewJob && (
-                    <p>
-                      {previewJob.status === 'running' ||
-                      previewJob.status === 'queued'
-                        ? '節點執行中'
-                        : previewJob.status === 'failed'
-                          ? '節點執行失敗'
-                          : '節點執行已結束'}{' '}
-                      · 已完成 {previewJob.node_outputs?.length || 0} 個節點{' '}
-                      {previewStale ? '· 輸出已過期，請重新執行' : ''}
-                    </p>
+              </section>
+              <aside className="panel node-inspector" aria-label="節點設定">
+                <PanelResizeHandle side="right" label="節點設定" />
+                <CollapsibleSection title={'節點設定'}>
+                  {previewRunning && (
+                    <div className="node-run-status">
+                      <output aria-live="polite">
+                        節點執行中 · 已完成{' '}
+                        {previewJob?.node_outputs?.length || 0} 個節點
+                      </output>
+                      <StudioButton
+                        className="secondary full"
+                        disabled={busy}
+                        onClick={() =>
+                          action(async () => {
+                            if (!previewJob) return;
+                            updatePreviewJob(
+                              project.id,
+                              await api<Job>(
+                                '/jobs/' + previewJob.id + '/cancel',
+                                'POST',
+                              ),
+                            );
+                          })
+                        }
+                      >
+                        取消節點試跑
+                      </StudioButton>
+                    </div>
                   )}
-                  <StudioButton
-                    className="primary"
-                    busy={previewRunning}
-                    disabled={
-                      busy ||
-                      running ||
-                      !selectedImage ||
-                      !flow.nodes.some((n) => n.data.kind === 'result')
-                    }
-                    onClick={() => {
-                      const last = flow.nodes.find(
-                        (n) => n.data.kind === 'result',
-                      );
-                      if (last) void runUntil(last.id);
-                    }}
-                  >
-                    <Play size={16} />
-                    執行完整流程
-                  </StudioButton>
-                  {previewJob?.results.map((item) => (
-                    <div key={item.image_id}>
-                      <p>
-                        {item.name} ·{' '}
-                        {item.decision === 'UNSCORED'
-                          ? '僅辨識／尚未評分'
-                          : item.decision}
-                        {item.predicted_class
-                          ? ` · ${item.predicted_class} (${((item.confidence || 0) * 100).toFixed(1)}%)`
-                          : ''}
-                        {item.error ? ` · ${item.error}` : ''}
-                        {item.detections
-                          ? ` · 偵測 ${item.detections.length} 個物件`
-                          : ''}
-                      </p>
-                      {item.overlay && (
-                        // Local job images are generated dynamically and should bypass image optimization.
-                        // eslint-disable-next-line next/no-img-element
-                        <img
-                          src={item.overlay}
-                          alt="單張完整流程結果"
-                          style={{
-                            maxWidth: '100%',
-                            maxHeight: 360,
-                            objectFit: 'contain',
+                  {node && (
+                    <div className="node-settings" key={node.id}>
+                      <h2>{labels[node.data.kind]}</h2>
+                      <details className="node-specification">
+                        <summary>節點規格</summary>
+                        <p className="muted">
+                          {nodeContracts[node.data.kind].description}
+                        </p>
+                        <dl className="node-contract">
+                          <dt>輸入</dt>
+                          <dd>{nodeContracts[node.data.kind].input}</dd>
+                          <dt>輸出</dt>
+                          <dd>{nodeContracts[node.data.kind].output}</dd>
+                          <dt>連接來源</dt>
+                          <dd>
+                            {flow.edges
+                              .filter((e) => e.target === node.id)
+                              .map((e) => {
+                                const source = flow.nodes.find(
+                                  (n) => n.id === e.source,
+                                );
+                                return source ? (
+                                  <StudioButton
+                                    className="text-button"
+                                    key={e.id}
+                                    onClick={() => selectNode(source.id)}
+                                  >
+                                    {labels[source.data.kind]}
+                                  </StudioButton>
+                                ) : null;
+                              })}
+                            {!flow.edges.some((e) => e.target === node.id) &&
+                              '資料來源節點'}
+                          </dd>
+                        </dl>
+                      </details>
+                      {node.data.kind === 'threshold' ? (
+                        <>
+                          <StudioButton
+                            className="secondary full"
+                            onClick={() => openBatchPanel('threshold')}
+                          >
+                            校準集試跑與門檻校準
+                          </StudioButton>
+                          <ThresholdTuner
+                            key={project.id}
+                            project={project}
+                            disabled={busy || running || hasAnnotationDrafts}
+                            prepare={save}
+                            onSaved={accept}
+                          />
+                          <p className="muted">
+                            目前 threshold：{project.threshold.toFixed(4)} ·
+                            最小異常面積：{project.min_area} px
+                          </p>
+                        </>
+                      ) : node.data.kind === 'result' ? (
+                        <StudioButton
+                          className="primary full"
+                          onClick={() => openBatchPanel('result')}
+                        >
+                          {job && ['queued', 'running'].includes(job.status)
+                            ? '查看批次試跑進度'
+                            : '批次試跑與檢查結果'}
+                        </StudioButton>
+                      ) : (
+                        <NodeOperationDialog
+                          key={node.id}
+                          project={project}
+                          node={node}
+                          selectedImage={selectedImage}
+                          disabled={busy || running}
+                          uploadProgress={uploadProgress}
+                          onUpload={() => uploadRef.current?.click()}
+                          onFolder={() => folderRef.current?.click()}
+                          onRemove={setRemove}
+                          onModelSettings={() => setTab('settings')}
+                          modelMessage={
+                            node.data.kind === 'dinov3'
+                              ? health?.dinov3.message
+                              : node.data.kind === 'detector' ||
+                                  node.data.kind === 'classifier'
+                                ? health?.[node.data.kind].message
+                                : undefined
+                          }
+                          onApply={async ({
+                            project: changes,
+                            data,
+                            selectedImage: nextImage,
+                          }) => {
+                            setBusy(true);
+                            try {
+                              const saved = await api<Project>(
+                                '/projects/' + project.id,
+                                'PUT',
+                                {
+                                  ...project,
+                                  ...changes,
+                                  workflow: {
+                                    ...flow,
+                                    nodes: flow.nodes.map((n) =>
+                                      n.id === node.id ? { ...n, data } : n,
+                                    ),
+                                  },
+                                },
+                              );
+                              accept({ ...project, ...saved });
+                              setSelectedImage(nextImage);
+                              notify(`${labels[node.data.kind]}設定已保存`);
+                            } finally {
+                              setBusy(false);
+                            }
                           }}
                         />
                       )}
                     </div>
-                  ))}
-                  {previewRunning && (
-                    <StudioButton
-                      className="secondary"
-                      onClick={() =>
-                        action(async () => {
-                          setPreviewJob(
-                            await api<Job>(
-                              '/jobs/' + previewJob!.id + '/cancel',
-                              'POST',
-                            ),
-                          );
-                        })
-                      }
-                    >
-                      取消節點試跑
-                    </StudioButton>
                   )}
-                </div>
-                <div className="readiness">
-                  <span className="step-dot">2</span>
-                  <div>
-                    <strong>
-                      {project.golden_id
-                        ? 'Golden 已選取'
-                        : ['classifier', 'detector'].includes(flowMethod || '')
-                          ? '分類／偵測不需 Golden（定位除外）'
-                          : '先選一張正常品'}
-                    </strong>
-                    <p>
-                      {project.golden_id
-                        ? '到 ROI 節點設定檢查區域，並在資料工作區標註校準圖片。'
-                        : '先上傳圖片並設定 ROI；只有參考比對或模板定位需要 Golden。'}
-                    </p>
-                  </div>
-                  <StudioButton
-                    className="secondary"
-                    onClick={() => setTab('data')}
-                  >
-                    準備資料
-                    <ArrowRight size={15} />
-                  </StudioButton>
-                  <StudioButton
-                    className="primary"
-                    disabled={busy || running || !project.images.length}
-                    onClick={() => run()}
-                  >
-                    <Play size={16} />
-                    試跑校準集
-                  </StudioButton>
-                </div>
-              </section>
-              <aside
-                className="panel node-inspector"
-                aria-label="節點設定與輸出"
-              >
-                <div className="inspector-heading">
-                  <Settings2 size={18} />
-                  <span>節點設定</span>
-                </div>
-                {node && (
-                  <div className="node-settings" key={node.id}>
-                    <h2>{labels[node.data.kind]}</h2>
-                    <details className="node-specification">
-                      <summary>節點規格</summary>
-                      <p className="muted">
-                        {nodeContracts[node.data.kind].description}
-                      </p>
-                      <dl className="node-contract">
-                        <dt>輸入</dt>
-                        <dd>{nodeContracts[node.data.kind].input}</dd>
-                        <dt>輸出</dt>
-                        <dd>{nodeContracts[node.data.kind].output}</dd>
-                        <dt>連接來源</dt>
-                        <dd>
-                          {flow.edges
-                            .filter((e) => e.target === node.id)
-                            .map((e) => {
-                              const source = flow.nodes.find(
-                                (n) => n.id === e.source,
-                              );
-                              return source ? (
-                                <StudioButton
-                                  className="text-button"
-                                  key={e.id}
-                                  onClick={() => selectNode(source.id)}
-                                >
-                                  {labels[source.data.kind]}
-                                </StudioButton>
-                              ) : null;
-                            })}
-                          {!flow.edges.some((e) => e.target === node.id) &&
-                            '資料來源節點'}
-                        </dd>
-                      </dl>
-                    </details>
-                    {node.data.kind === 'reference' && (
-                      <>
-                        <StudioButton
-                          className="secondary full"
-                          onClick={() => setTab('data')}
-                        >
-                          上傳／標註正常參考圖
-                        </StudioButton>
-                        {goldenAsset && (
-                          <p className="muted">
-                            目前參考：{goldenAsset.name} · {goldenAsset.width} ×{' '}
-                            {goldenAsset.height}
-                          </p>
-                        )}
-                      </>
-                    )}
-                    {node.data.kind === 'dinov3' && (
-                      <p className="muted">
-                        {health?.dinov3.message || '正在讀取 DINOv3 模型狀態'}
-                      </p>
-                    )}
-                    {node.data.kind === 'input' && (
-                      <>
-                        <div className="inspector-actions">
-                          <StudioButton
-                            className="primary"
-                            disabled={busy || running}
-                            onClick={() => uploadRef.current?.click()}
-                          >
-                            <Upload size={16} />
-                            上傳圖片
-                          </StudioButton>
-                          <StudioButton
-                            className="secondary"
-                            disabled={busy || running}
-                            onClick={() => folderRef.current?.click()}
-                          >
-                            上傳資料夾
-                          </StudioButton>
-                        </div>
-                        {uploadProgress && (
-                          <output aria-live="polite">{uploadProgress}</output>
-                        )}
-                        <p className="muted">
-                          PNG、JPEG、WebP · 已上傳 {project.images.length} 張
-                        </p>
-                        <label htmlFor="input-node-image">
-                          試跑圖片
-                          <Choice
-                            id="input-node-image"
-                            label="影像輸入試跑圖片"
-                            value={selectedImage}
-                            onChange={setSelectedImage}
-                            options={project.images.map((i) => ({
-                              value: i.id,
-                              label: i.name,
-                            }))}
-                          />
-                        </label>
-                        {asset && (
-                          // Uploaded local assets should bypass image optimization.
-                          // eslint-disable-next-line next/no-img-element
-                          <img
-                            className="inspector-image"
-                            src={asset.url}
-                            alt={asset.name}
-                          />
-                        )}
-                      </>
-                    )}
-                    {node.data.kind === 'threshold' && (
-                      <>
-                        <ThresholdTuner
-                          key={project.id}
-                          project={project}
-                          disabled={busy || running || hasAnnotationDrafts}
-                          prepare={save}
-                          onSaved={accept}
-                        />
-                        <label>
-                          異常門檻（threshold）
-                          <b>{project.threshold.toFixed(3)}</b>
-                          <Slider
-                            aria-label="節點異常門檻"
-                            value={[project.threshold]}
-                            min={0}
-                            max={1}
-                            step={0.001}
-                            disabled={busy || running}
-                            onValueChange={(v) =>
-                              updateProject({
-                                threshold: Array.isArray(v) ? v[0] : v,
-                              })
-                            }
-                          />
-                          <input
-                            aria-label="節點異常門檻數值"
-                            type="number"
-                            min="0"
-                            max="1"
-                            step="0.001"
-                            value={project.threshold}
-                            disabled={busy || running}
-                            onChange={(e) =>
-                              updateProject({
-                                threshold: Math.min(
-                                  1,
-                                  Math.max(0, Number(e.target.value)),
-                                ),
-                              })
-                            }
-                          />
-                        </label>
-                        <label>
-                          最小異常連通區（ROI 像素）
-                          <input
-                            type="number"
-                            min="1"
-                            max="10000000"
-                            step="1"
-                            value={project.min_area}
-                            disabled={busy || running}
-                            onChange={(e) =>
-                              updateProject({
-                                min_area: Math.max(
-                                  1,
-                                  Math.min(
-                                    10000000,
-                                    Math.round(Number(e.target.value)),
-                                  ),
-                                ),
-                              })
-                            }
-                          />
-                        </label>
-                        <p className="muted">
-                          差異分數不是瑕疵機率。開啟選圖視窗可比較 anomaly
-                          map，拖動門檻即時查看判定。
-                        </p>
-                      </>
-                    )}
-                    {['reference', 'align', 'dinov3', 'pixel_compare'].includes(
-                      node.data.kind,
-                    ) && (
-                      <label htmlFor="node-golden-image">
-                        正常參考圖（Golden）
-                        <Choice
-                          id="node-golden-image"
-                          label="節點正常參考圖"
-                          value={project.golden_id || ''}
-                          onChange={(v) =>
-                            updateProject({ golden_id: v || null })
-                          }
-                          options={[
-                            { value: '', label: '尚未選擇' },
-                            ...project.images
-                              .filter(
-                                (i) =>
-                                  i.annotation.label === 'OK' &&
-                                  i.annotation.split === 'reference',
-                              )
-                              .map((i) => ({
-                                value: i.id,
-                                label: i.name,
-                              })),
-                          ]}
-                        />
-                      </label>
-                    )}
-                    {['detector', 'classifier'].includes(node.data.kind) && (
-                      <>
-                        <p className="muted">
-                          {health?.[node.data.kind as 'detector' | 'classifier']
-                            .message || '尚未取得模型狀態'}
-                        </p>
-                        <StudioButton
-                          className="secondary full"
-                          onClick={() => setTab('settings')}
-                        >
-                          開啟模型設定
-                        </StudioButton>
-                      </>
-                    )}
-                    {node.data.kind === 'result' && (
-                      <p className="muted">
-                        彙整上游判定與檢測影像。按「顯示」檢視此節點輸出。
-                      </p>
-                    )}
 
-                    {(node.data.kind === 'dinov3' ||
-                      node.data.kind === 'preprocess') && (
-                      <label>
-                        模型輸入尺寸
-                        <Choice
-                          label="模型輸入尺寸"
-                          value={String(node.data.size || 256)}
-                          options={[128, 256, 384, 512, 768].map((n) => ({
-                            value: String(n),
-                            label: `${n} × ${n}`,
-                          }))}
-                          onChange={(v) =>
-                            updateFlow({
-                              ...flow,
-                              nodes: flow.nodes.map((n) =>
-                                n.id === node.id
-                                  ? {
-                                      ...n,
-                                      data: { ...n.data, size: Number(v) },
-                                    }
-                                  : n,
-                              ),
-                            })
-                          }
-                        />
-                      </label>
-                    )}
-                    {node.data.kind === 'align' && (
-                      <label>
-                        定位成功門檻
-                        <input
-                          type="number"
-                          min="0"
-                          max="1"
-                          step="0.05"
-                          value={node.data.match_threshold ?? 0.7}
-                          onChange={(e) =>
-                            updateFlow({
-                              ...flow,
-                              nodes: flow.nodes.map((n) =>
-                                n.id === node.id
-                                  ? {
-                                      ...n,
-                                      data: {
-                                        ...n.data,
-                                        match_threshold: Number(e.target.value),
-                                      },
-                                    }
-                                  : n,
-                              ),
-                            })
-                          }
-                        />
-                      </label>
-                    )}
-                    {['crop', 'align'].includes(node.data.kind) && (
-                      <>
-                        <p className="muted">
-                          {node.data.kind === 'crop'
-                            ? '拖曳框選要檢查的 ROI 範圍。'
-                            : '在正常參考圖上框選定位模板。'}
-                        </p>
-                        {(
-                          node.data.kind === 'align'
-                            ? goldenAsset
-                            : goldenAsset || asset
-                        ) ? (
-                          <RegionEditor
-                            key={node.id + (project.golden_id || selectedImage)}
-                            asset={
-                              (node.data.kind === 'align'
-                                ? goldenAsset
-                                : goldenAsset || asset)!
-                            }
-                            mode={
-                              node.data.kind === 'align' ? 'template' : 'roi'
-                            }
-                            rect={
-                              node.data.kind === 'align'
-                                ? project.template_roi
-                                : project.roi
-                            }
-                            onDraw={(r) =>
-                              updateProject(
-                                node.data.kind === 'align'
-                                  ? { template_roi: r }
-                                  : { roi: r },
-                              )
-                            }
-                          />
-                        ) : (
-                          <p className="muted">
-                            請先上傳圖片
-                            {node.data.kind === 'align'
-                              ? '並選擇正常參考圖'
-                              : ''}
-                            。
-                          </p>
-                        )}
-                      </>
-                    )}
-                    {['detection_filter', 'classification_decision'].includes(
-                      node.data.kind,
-                    ) && (
-                      <label>
-                        最低模型信心（非異常差異門檻）
-                        <input
-                          type="number"
-                          min="0"
-                          max="1"
-                          step="0.05"
-                          value={node.data.confidence ?? 0.25}
-                          onChange={(e) =>
-                            updateFlow({
-                              ...flow,
-                              nodes: flow.nodes.map((n) =>
-                                n.id === node.id
-                                  ? {
-                                      ...n,
-                                      data: {
-                                        ...n.data,
-                                        confidence: Number(e.target.value),
-                                      },
-                                    }
-                                  : n,
-                              ),
-                            })
-                          }
-                        />
-                      </label>
-                    )}
-                    {node.data.kind === 'detection_filter' && (
-                      <label>
-                        保留的類別名稱（逗號分隔；留空保留全部）
-                        <input
-                          key={node.id}
-                          defaultValue={(node.data.class_names || []).join(',')}
-                          onBlur={(e) =>
-                            updateFlow({
-                              ...flow,
-                              nodes: flow.nodes.map((n) =>
-                                n.id === node.id
-                                  ? {
-                                      ...n,
-                                      data: {
-                                        ...n.data,
-                                        class_names: e.target.value
-                                          .split(',')
-                                          .map((s) => s.trim())
-                                          .filter(Boolean),
-                                      },
-                                    }
-                                  : n,
-                              ),
-                            })
-                          }
-                        />
-                      </label>
-                    )}
-                    {['classification_decision', 'detection_decision'].includes(
-                      node.data.kind,
-                    ) && (
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={node.data.decision_enabled ?? true}
-                          onChange={(e) =>
-                            updateFlow({
-                              ...flow,
-                              nodes: flow.nodes.map((n) =>
-                                n.id === node.id
-                                  ? {
-                                      ...n,
-                                      data: {
-                                        ...n.data,
-                                        decision_enabled: e.target.checked,
-                                      },
-                                    }
-                                  : n,
-                              ),
-                            })
-                          }
-                        />
-                        啟用 OK／NG 品質判定（關閉時只顯示辨識結果）
-                      </label>
-                    )}
-                    {node.data.kind === 'classification_decision' && (
-                      <label>
-                        合格類別名稱（必須與模型輸出一致）
-                        <input
-                          key={node.id}
-                          defaultValue={(
-                            node.data.normal_classes || ['OK', 'normal']
-                          ).join(',')}
-                          onBlur={(e) =>
-                            updateFlow({
-                              ...flow,
-                              nodes: flow.nodes.map((n) =>
-                                n.id === node.id
-                                  ? {
-                                      ...n,
-                                      data: {
-                                        ...n.data,
-                                        normal_classes: e.target.value
-                                          .split(',')
-                                          .map((s) => s.trim())
-                                          .filter(Boolean),
-                                      },
-                                    }
-                                  : n,
-                              ),
-                            })
-                          }
-                        />
-                      </label>
-                    )}
-                    {node.data.kind === 'detection_decision' && (
-                      <label>
-                        預期物件數量（-1 表示找到任一瑕疵即 NG）
-                        <input
-                          type="number"
-                          min="-1"
-                          max="10000"
-                          value={node.data.expected_count ?? -1}
-                          onChange={(e) =>
-                            updateFlow({
-                              ...flow,
-                              nodes: flow.nodes.map((n) =>
-                                n.id === node.id
-                                  ? {
-                                      ...n,
-                                      data: {
-                                        ...n.data,
-                                        expected_count: Number(e.target.value),
-                                      },
-                                    }
-                                  : n,
-                              ),
-                            })
-                          }
-                        />
-                      </label>
-                    )}
-                    <details
-                      className="inspector-output"
-                      open={showNodeOutput}
-                      onToggle={(event) =>
-                        setShowNodeOutput(event.currentTarget.open)
-                      }
-                    >
-                      <summary>節點輸出</summary>
-                      <NodeOutputPreview
-                        key={node.id}
-                        output={previewJob?.node_outputs?.find(
-                          (o) => o.id === node.id,
-                        )}
-                        stale={previewStale}
-                        running={previewRunning}
-                      />
-                    </details>
-                  </div>
-                )}
-
-                {!node && (
-                  <p className="muted inspector-empty">選取節點以調整參數</p>
-                )}
-                <details className="assistant">
-                  <summary>流程助手</summary>
-                  <div className="assistant-heading">
-                    <Sparkles size={21} />
-                    <h2>流程助手</h2>
-                  </div>
-                  <span className="mode-badge">
-                    {health?.agent.mode === 'ollama'
-                      ? '本機語言模型'
-                      : '離線規則模式 · 非 LLM'}
-                  </span>
-
-                  <textarea
-                    aria-label="檢查需求"
-                    value={prompt}
-                    onChange={(e) => setPrompt(e.target.value)}
-                  />
-                  <label>
-                    檢測方案
-                    <Choice
-                      label="檢測方案"
-                      value={method}
-                      onChange={setMethod}
-                      options={methodOptions}
-                    />
-                  </label>
-                  <StudioButton
-                    className="primary full"
-                    disabled={busy || !prompt.trim()}
-                    onClick={generate}
-                  >
-                    <Sparkles size={16} />
-                    {busy ? '處理中…' : '分析並建立建議'}
-                  </StudioButton>
-                  {plan && (
-                    <div className="plan-result">
-                      <h3>建議流程</h3>
-                      <div className="plan-chain">
-                        {plan.workflow.nodes.map((n) => (
-                          <span key={n.id}>{labels[n.data.kind]}</span>
-                        ))}
-                      </div>
-                      <p>{plan.explanation}</p>
-                      {plan.observations.map((o) => (
-                        <p key={o}>{o}</p>
-                      ))}
-                      <StudioButton
-                        className="secondary full"
-                        onClick={() => {
-                          updateFlow(plan.workflow);
-                          setTimeout(() => fitView(), 50);
-                          notify('建議已套用為草稿。檢查後儲存並試跑。');
-                        }}
-                      >
-                        套用到畫布
-                      </StudioButton>
-                      <h3>下一步</h3>
-                      <ol>
-                        {plan.todos.map((t) => (
-                          <li key={t}>{t}</li>
-                        ))}
-                      </ol>
+                  {!node && (
+                    <p className="muted inspector-empty">選取節點以調整參數</p>
+                  )}
+                  <details className="assistant">
+                    <summary>流程助手</summary>
+                    <div className="assistant-heading">
+                      <Sparkles size={21} />
+                      <h2>流程助手</h2>
                     </div>
-                  )}
-                </details>
+                    <span className="mode-badge">
+                      {health?.agent.mode === 'ollama'
+                        ? '本機語言模型'
+                        : '離線規則模式 · 非 LLM'}
+                    </span>
+
+                    <textarea
+                      aria-label="檢查需求"
+                      value={prompt}
+                      onChange={(e) => setPrompt(e.target.value)}
+                    />
+                    <label htmlFor="inspection-method">
+                      檢測方案
+                      <Choice
+                        id="inspection-method"
+                        label="檢測方案"
+                        value={method}
+                        onChange={setMethod}
+                        options={methodOptions}
+                      />
+                    </label>
+                    <StudioButton
+                      className="primary full"
+                      disabled={busy || !prompt.trim()}
+                      onClick={generate}
+                    >
+                      <Sparkles size={16} />
+                      {busy ? '處理中…' : '分析並建立建議'}
+                    </StudioButton>
+                    {plan && (
+                      <div className="plan-result">
+                        <h3>建議流程</h3>
+                        <div className="plan-chain">
+                          {plan.workflow.nodes.map((n) => (
+                            <span key={n.id}>{labels[n.data.kind]}</span>
+                          ))}
+                        </div>
+                        <p>{plan.explanation}</p>
+                        {plan.observations.map((o) => (
+                          <p key={o}>{o}</p>
+                        ))}
+                        <StudioButton
+                          className="secondary full"
+                          onClick={() => {
+                            updateFlow(plan.workflow);
+                            setTimeout(() => fitView(), 50);
+                            notify('建議已套用為草稿。檢查後儲存並試跑。');
+                          }}
+                        >
+                          套用到畫布
+                        </StudioButton>
+                        <h3>下一步</h3>
+                        <ol>
+                          {plan.todos.map((t) => (
+                            <li key={t}>{t}</li>
+                          ))}
+                        </ol>
+                      </div>
+                    )}
+                  </details>
+                </CollapsibleSection>
               </aside>
-            </div>
+            </ResizableWorkspace>
           )}
           {tab === 'data' && (
             <AnnotationWorkspace
-              project={project}
-              selectedId={selectedImage}
-              onSelect={setSelectedImage}
+              key={project.id}
+              project={{ ...project, golden_id: savedGoldenId }}
+              selectedId={annotationImage}
+              onSelect={setAnnotationImage}
               drafts={annotationDrafts}
               onChange={(id, ann) =>
                 setAnnotationDrafts((previous) => {
@@ -1761,13 +1474,12 @@ function Studio() {
               onSave={async (id, ann) => {
                 let saved = false;
                 await action(async () => {
-                  await save();
                   await api(
                     '/projects/' + project.id + '/images/' + id,
                     'PUT',
                     ann,
                   );
-                  await refresh(project.id);
+                  await refreshDataset(project.id);
                   setAnnotationDrafts((previous) => {
                     const next = { ...previous };
                     if (JSON.stringify(next[id]) === JSON.stringify(ann))
@@ -1779,560 +1491,579 @@ function Studio() {
                 });
                 return saved;
               }}
-              onGolden={async (id, ann) => {
-                await action(async () => {
-                  await save();
-                  await api(
-                    '/projects/' + project.id + '/images/' + id,
-                    'PUT',
-                    { ...ann, label: 'OK', split: 'reference' },
-                  );
-                  const p = await api<Project>('/projects/' + project.id);
-                  const saved = await api<Project>(
-                    '/projects/' + project.id,
-                    'PUT',
-                    { ...p, golden_id: id },
-                  );
-                  accept({ ...p, ...saved });
-                  setAnnotationDrafts((previous) => {
-                    const next = { ...previous };
-                    delete next[id];
-                    return next;
-                  });
-                  notify('已設定正常 Golden；待測圖需使用相同取像尺寸。');
-                });
-              }}
               onRemove={setRemove}
               onUpload={() => uploadRef.current?.click()}
               onFolder={() => folderRef.current?.click()}
-              onDemo={() =>
-                void action(async () => {
-                  await save();
-                  const p = await api<Project>(
-                    '/projects/' + project.id + '/demo',
-                    'POST',
-                  );
-                  accept(p);
-                  setSelectedImage(p.golden_id || '');
-                  notify('已載入合成練習資料，使用像素差異（非 AI）。');
-                })
-              }
-              onConfigure={() => {
-                const crop = flow.nodes.find((n) => n.data.kind === 'crop');
-                if (crop) selectNode(crop.id);
-                setTab('flow');
-              }}
               busy={busy || running}
               uploadProgress={uploadProgress}
             />
           )}
-          {tab === 'results' && (
-            <div className="results-layout">
-              <aside className="panel calibration">
-                <h2>{calibrationMode ? '門檻校準' : '流程試跑與結果'}</h2>
-                <p>
-                  {calibrationMode
-                    ? '門檻越低越敏感。請同時檢查誤判與漏檢，再保存設定。'
-                    : '此流程不使用 DINOv3 異常门檻。分類與偵測請在專用節點設定類別、信心及判定規則。'}
-                  {dirty ? ' 專案有未儲存變更，請先儲存並重新試跑。' : ''}
+          <Dialog
+            open={batchPanel !== null && tab === 'flow'}
+            onOpenChange={(open) => {
+              if (!open) setBatchPanel(null);
+            }}
+          >
+            <DialogContent className="batch-node-dialog">
+              <DialogTitle>
+                {batchPanel === 'threshold'
+                  ? '異常門檻節點 · 批次校準'
+                  : '結果顯示節點 · 批次試跑與結果'}
+              </DialogTitle>
+              <DialogDescription>
+                在流程內完成批次試跑、校準與結果檢查。關閉視窗後工作會繼續執行，可從節點再次開啟。
+              </DialogDescription>
+              {error && (
+                <p role="alert" className="notice">
+                  {error}
                 </p>
-                <div className="toolbar vertical">
-                  <StudioButton
-                    className="primary"
-                    disabled={busy || running}
-                    onClick={() => run('calibration')}
+              )}
+              {!error && message && (
+                <output className="notice" aria-live="polite">
+                  {message}
+                </output>
+              )}
+              <ResizableWorkspace className="results-layout">
+                <aside className="panel calibration">
+                  <PanelResizeHandle side="left" label="門檻校準" />
+                  <CollapsibleSection
+                    title={calibrationMode ? '門檻校準' : '流程試跑與結果'}
                   >
-                    <Play size={16} />
-                    試跑校準集
-                  </StudioButton>
-                  <StudioButton
-                    className="secondary"
-                    disabled={
-                      busy ||
-                      running ||
-                      (flowMethod === 'dinov3' && !project.calibration)
-                    }
-                    onClick={() => run('test')}
-                  >
-                    評估獨立測試集
-                  </StudioButton>
-                </div>
-                {project.jobs.length > 0 && (
-                  <label>
-                    歷史工作
-                    <Choice
-                      label="歷史工作"
-                      value={job?.id || ''}
-                      options={project.jobs.map((j) => ({
-                        value: j.id,
-                        label: `${j.split === 'test' ? '測試' : j.split === 'tuning' ? '調整樣本' : '校準'} · ${new Date(j.created * 1000).toLocaleTimeString()} · ${j.status}`,
-                      }))}
-                      onChange={(id) => {
-                        const j = project.jobs.find((j) => j.id === id);
-                        if (j) {
-                          setJob(j);
-                          setProject((p) =>
-                            p
-                              ? {
-                                  ...p,
-                                  jobs: [
-                                    j,
-                                    ...p.jobs.filter((old) => old.id !== j.id),
-                                  ],
-                                }
-                              : p,
-                          );
-                          setThreshold(j.snapshot.threshold);
-                          setArea(j.snapshot.min_area);
-                        }
-                      }}
-                    />
-                  </label>
-                )}
-                {job && (
-                  <p className="method-note">
-                    本次方法：
-                    {labels[job.method as Kind] || job.method}
-                    <br />
-                    {job.split === 'test'
-                      ? '獨立測試，門檻鎖定'
-                      : job.split === 'tuning'
-                        ? '手動挑選的門檻調整樣本，非獨立測試'
-                        : calibrationMode
-                          ? '校準資料，可調異常門檻'
-                          : '驗證資料，使用節點判定規則'}
-                  </p>
-                )}
-                {calibrationMode && (
-                  <>
-                    <label>
-                      差異門檻 <b>{threshold.toFixed(3)}</b>
-                      <Slider
-                        aria-label="差異門檻"
-                        value={[threshold]}
-                        min={0}
-                        max={1}
-                        step={0.001}
-                        disabled={job?.split === 'test' || !report}
-                        onValueChange={(v) =>
-                          setThreshold(Array.isArray(v) ? v[0] : v)
-                        }
-                      />
-                      <input
-                        aria-label="差異門檻數值"
-                        type="number"
-                        min="0"
-                        max="1"
-                        step="0.001"
-                        value={threshold}
-                        disabled={job?.split === 'test'}
-                        onChange={(e) =>
-                          setThreshold(
-                            Math.min(1, Math.max(0, Number(e.target.value))),
-                          )
-                        }
-                      />
-                    </label>
-                    <label>
-                      最小異常連通區（ROI 像素）
-                      <input
-                        type="number"
-                        min="1"
-                        max="10000000"
-                        value={area}
-                        disabled={job?.split === 'test'}
-                        onChange={(e) =>
-                          setArea(
-                            Math.max(
-                              1,
-                              Math.min(10000000, Number(e.target.value)),
-                            ),
-                          )
-                        }
-                      />
-                    </label>
-                    <StudioButton
-                      className="primary full"
-                      disabled={
-                        busy ||
-                        dirty ||
-                        hasAnnotationDrafts ||
-                        !report ||
-                        job?.split !== 'calibration'
-                      }
-                      onClick={() =>
-                        action(async () => {
-                          if (!job) return;
-                          const p = await api<Project>(
-                            '/jobs/' + job.id + '/calibrate',
-                            'POST',
-                            { threshold, min_area: area },
-                          );
-                          accept(p);
-                          notify(
-                            '門檻與校準摘要已保存。現在可評估獨立測試集。',
-                          );
-                        })
-                      }
-                    >
-                      <Save size={16} />
-                      確認並保存校準
-                    </StudioButton>
-                    <p className="muted">
-                      差異分數不是瑕疵機率。熱圖固定 0–1
-                      色階；滑動門檻只重新計算區域，不重新跑 DINOv3。
+                    <p>
+                      {calibrationMode
+                        ? '門檻越低越敏感。請同時檢查誤判與漏檢，再保存設定。'
+                        : '此流程不使用 DINOv3 異常门檻。分類與偵測請在專用節點設定類別、信心及判定規則。'}
+                      {dirty ? ' 專案有未儲存變更，請先儲存並重新試跑。' : ''}
                     </p>
-                    <div className="legend">
-                      <span>差異小 0</span>
-                      <i />
-                      <span>1 差異大</span>
-                    </div>
-                  </>
-                )}
-              </aside>
-              <section className="results-main">
-                {job && ['queued', 'running'].includes(job.status) && (
-                  <div className="panel">
-                    <div className="section-row">
-                      <h2>
-                        正在檢查 {job!.progress} / {job!.total}
-                      </h2>
+                    <div className="toolbar vertical">
+                      <StudioButton
+                        className="primary"
+                        disabled={
+                          busy ||
+                          running ||
+                          hasAnnotationDrafts ||
+                          !project.images.some(
+                            (i) => i.annotation.split === 'calibration',
+                          )
+                        }
+                        onClick={() => run('calibration')}
+                      >
+                        <Play size={16} />
+                        試跑校準集
+                      </StudioButton>
                       <StudioButton
                         className="secondary"
-                        onClick={() =>
-                          action(async () => {
-                            setJob(
-                              await api<Job>(
-                                '/jobs/' + job!.id + '/cancel',
-                                'POST',
-                              ),
-                            );
-                            notify('已要求取消，將於目前圖片完成後停止');
-                          })
+                        disabled={
+                          busy ||
+                          running ||
+                          hasAnnotationDrafts ||
+                          !project.images.some(
+                            (i) => i.annotation.split === 'test',
+                          ) ||
+                          (flowMethod === 'dinov3' && !project.calibration)
                         }
+                        onClick={() => run('test')}
                       >
-                        取消工作
+                        評估獨立測試集
                       </StudioButton>
                     </div>
-                    <Progress value={(job!.progress / job!.total) * 100} />
-                  </div>
-                )}
-                {job?.status === 'failed' && (
-                  <div className="notice">試跑未完成：{job.error}</div>
-                )}
-                {report && (
-                  <div className="metrics">
-                    <div>
-                      <span>正常品誤判</span>
-                      <strong>
-                        {report.counts.false_positive}
-                        <small> / {report.counts.normal}</small>
-                      </strong>
-                    </div>
-                    <div>
-                      <span>瑕疵品漏檢</span>
-                      <strong>
-                        {report.counts.missed}
-                        <small> / {report.counts.defect}</small>
-                      </strong>
-                    </div>
-                    <div>
-                      <span>無法判定</span>
-                      <strong>{report.counts.unknown}</strong>
-                    </div>
-                    <div>
-                      <span>未標答案</span>
-                      <strong>{report.counts.unlabeled}</strong>
-                    </div>
-                  </div>
-                )}
-                {job && (
-                  <div className="panel result-detail">
-                    <div className="section-row">
-                      <h2>逐張檢查結果</h2>
-                      <Choice
-                        label="結果篩選"
-                        value={filter}
-                        onChange={setFilter}
-                        options={[
-                          { value: 'all', label: '全部結果' },
-                          { value: 'false_positive', label: '只看正常品誤判' },
-                          { value: 'missed', label: '只看瑕疵漏檢' },
-                          { value: 'unknown', label: '無法判定' },
-                        ]}
-                      />
-                    </div>
-                    <div className="result-thumbs">
-                      {filtered.map((r) => (
-                        <StudioButton
-                          key={r.image_id}
-                          className={`result-thumb ${resultImage === r.image_id ? 'active' : ''}`}
-                          onClick={() => setResultImage(r.image_id)}
-                        >
-                          <img
-                            src={`/api/projects/${project.id}/images/${r.image_id}/file`}
-                            alt={r.name}
-                          />
-                          <span className={`verdict ${r.decision}`}>
-                            {r.decision}
-                          </span>
-                          <small>答案 {r.actual}</small>
-                        </StudioButton>
-                      ))}
-                    </div>
-                    {!filtered.length && <p>目前沒有符合篩選的圖片。</p>}
-                    {result && (
+                    {project.jobs.length > 0 && (
+                      <label htmlFor="job-history">
+                        歷史工作
+                        <Choice
+                          id="job-history"
+                          label="歷史工作"
+                          value={job?.id || ''}
+                          options={project.jobs.map((j) => ({
+                            value: j.id,
+                            label: `${j.split === 'test' ? '測試' : j.split === 'tuning' ? '調整樣本' : '校準'} · ${new Date(j.created * 1000).toLocaleTimeString()} · ${j.status}`,
+                          }))}
+                          onChange={(id) => {
+                            const j = project.jobs.find((j) => j.id === id);
+                            if (j) {
+                              setJob(j);
+                              setProject((p) =>
+                                p
+                                  ? {
+                                      ...p,
+                                      jobs: [
+                                        j,
+                                        ...p.jobs.filter(
+                                          (old) => old.id !== j.id,
+                                        ),
+                                      ],
+                                    }
+                                  : p,
+                              );
+                              setThreshold(j.snapshot.threshold);
+                              setArea(j.snapshot.min_area);
+                            }
+                          }}
+                        />
+                      </label>
+                    )}
+                    {job && (
+                      <p className="method-note">
+                        本次方法：
+                        {labels[job.method as Kind] || job.method}
+                        <br />
+                        {job.split === 'test'
+                          ? '獨立測試，門檻鎖定'
+                          : job.split === 'tuning'
+                            ? '手動挑選的門檻調整樣本，非獨立測試'
+                            : calibrationMode
+                              ? '校準資料，可調異常門檻'
+                              : '驗證資料，使用節點判定規則'}
+                      </p>
+                    )}
+                    {calibrationMode && (
                       <>
-                        <div className="section-row">
-                          <h3>{result.name}</h3>
-                          <Choice
-                            label="結果影像模式"
-                            value={view}
-                            onChange={setView}
-                            options={[
-                              {
-                                value: 'overlay',
-                                label: calibrationMode
-                                  ? '差異疊圖＋區域'
-                                  : '模型／流程輸出',
-                              },
-                              ...(job.method === 'dinov3' ||
-                              job.method === 'pixel_compare'
-                                ? [{ value: 'heat', label: '固定色階熱圖' }]
-                                : []),
-                              { value: 'crop', label: '檢查區裁切' },
-                              { value: 'original', label: '原始影像' },
-                            ]}
+                        <label>
+                          差異門檻 <b>{threshold.toFixed(3)}</b>
+                          <Slider
+                            aria-label="差異門檻"
+                            value={[threshold]}
+                            min={0}
+                            max={1}
+                            step={0.001}
+                            disabled={job?.split === 'test' || !report}
+                            onValueChange={(v) =>
+                              setThreshold(Array.isArray(v) ? v[0] : v)
+                            }
                           />
+                          <input
+                            aria-label="差異門檻數值"
+                            type="number"
+                            min="0"
+                            max="1"
+                            step="0.001"
+                            value={threshold}
+                            disabled={job?.split === 'test'}
+                            onChange={(e) =>
+                              setThreshold(
+                                Math.min(
+                                  1,
+                                  Math.max(0, Number(e.target.value)),
+                                ),
+                              )
+                            }
+                          />
+                        </label>
+                        <label>
+                          最小異常連通區（ROI 像素）
+                          <input
+                            type="number"
+                            min="1"
+                            max="10000000"
+                            value={area}
+                            disabled={job?.split === 'test'}
+                            onChange={(e) =>
+                              setArea(
+                                Math.max(
+                                  1,
+                                  Math.min(10000000, Number(e.target.value)),
+                                ),
+                              )
+                            }
+                          />
+                        </label>
+                        <StudioButton
+                          className="primary full"
+                          disabled={
+                            busy ||
+                            dirty ||
+                            hasAnnotationDrafts ||
+                            !report ||
+                            job?.split !== 'calibration'
+                          }
+                          onClick={() =>
+                            action(async () => {
+                              if (!job) return;
+                              const p = await api<Project>(
+                                '/jobs/' + job.id + '/calibrate',
+                                'POST',
+                                { threshold, min_area: area },
+                              );
+                              accept(p);
+                              notify(
+                                '門檻與校準摘要已保存。現在可評估獨立測試集。',
+                              );
+                            })
+                          }
+                        >
+                          <Save size={16} />
+                          確認並保存校準
+                        </StudioButton>
+                        <p className="muted">
+                          差異分數不是瑕疵機率。熱圖固定 0–1
+                          色階；滑動門檻只重新計算區域，不重新跑 DINOv3。
+                        </p>
+                        <div className="legend">
+                          <span>差異小 0</span>
+                          <i />
+                          <span>1 差異大</span>
                         </div>
-                        {result.error ? (
-                          <div className="notice">無法判定：{result.error}</div>
-                        ) : (
-                          <>
-                            <div className="comparison">
-                              <figure>
-                                <img
-                                  src={`/api/projects/${project.id}/images/${job.snapshot.golden_id || result.image_id}/file`}
-                                  alt="此次試跑使用的 Golden"
-                                />
-                                <figcaption>
-                                  {job.snapshot.golden_id
-                                    ? 'Golden · 本次工作參考品'
-                                    : '原始輸入影像'}
-                                </figcaption>
-                              </figure>
-                              <figure>
-                                <img
-                                  src={
-                                    view === 'original'
-                                      ? `/api/projects/${project.id}/images/${result.image_id}/file`
-                                      : view === 'overlay'
-                                        ? job.method === 'dinov3'
-                                          ? `/api/jobs/${job.id}/preview/${result.image_id}?threshold=${threshold}&min_area=${area}`
-                                          : result.overlay
-                                        : result[view as 'crop' | 'heat']
-                                  }
-                                  alt="目前檢測結果"
-                                />
-                                <figcaption>
-                                  {view === 'original'
-                                    ? '原圖'
-                                    : view === 'heat'
-                                      ? '原始分數固定色階'
-                                      : view === 'crop'
-                                        ? '對齊後檢查 ROI'
-                                        : calibrationMode
-                                          ? '目前門檻下的檢查 ROI'
-                                          : '專用判定輸出'}
-                                </figcaption>
-                              </figure>
+                      </>
+                    )}
+                  </CollapsibleSection>
+                </aside>
+                <section className="results-main">
+                  {job && ['queued', 'running'].includes(job.status) && (
+                    <div className="panel">
+                      <div className="section-row">
+                        <h2>
+                          正在檢查 {job!.progress} / {job!.total}
+                        </h2>
+                        <StudioButton
+                          className="secondary"
+                          onClick={() =>
+                            action(async () => {
+                              setJob(
+                                await api<Job>(
+                                  '/jobs/' + job!.id + '/cancel',
+                                  'POST',
+                                ),
+                              );
+                              notify('已要求取消，將於目前圖片完成後停止');
+                            })
+                          }
+                        >
+                          取消工作
+                        </StudioButton>
+                      </div>
+                      <Progress value={(job!.progress / job!.total) * 100} />
+                    </div>
+                  )}
+                  {job?.status === 'failed' && (
+                    <div className="notice">試跑未完成：{job.error}</div>
+                  )}
+                  {evaluationMessage && (
+                    <p aria-live="polite">{evaluationMessage}</p>
+                  )}
+                  {report && (
+                    <div className="metrics">
+                      <div>
+                        <span>正常品誤判</span>
+                        <strong>
+                          {report.counts.false_positive}
+                          <small> / {report.counts.normal}</small>
+                        </strong>
+                      </div>
+                      <div>
+                        <span>瑕疵品漏檢</span>
+                        <strong>
+                          {report.counts.missed}
+                          <small> / {report.counts.defect}</small>
+                        </strong>
+                      </div>
+                      <div>
+                        <span>無法判定</span>
+                        <strong>{report.counts.unknown}</strong>
+                      </div>
+                      <div>
+                        <span>未標答案</span>
+                        <strong>{report.counts.unlabeled}</strong>
+                      </div>
+                    </div>
+                  )}
+                  {job && (
+                    <div className="panel result-detail">
+                      <div className="section-row">
+                        <h2>逐張檢查結果</h2>
+                        <Choice
+                          label="結果篩選"
+                          value={filter}
+                          onChange={setFilter}
+                          options={[
+                            { value: 'all', label: '全部結果' },
+                            {
+                              value: 'false_positive',
+                              label: '只看正常品誤判',
+                            },
+                            { value: 'missed', label: '只看瑕疵漏檢' },
+                            { value: 'unknown', label: '無法判定' },
+                          ]}
+                        />
+                      </div>
+                      <CollapsibleSection title={'檢查圖片'}>
+                        <div className="result-thumbs">
+                          {filtered.map((r) => (
+                            <StudioButton
+                              key={r.image_id}
+                              className={`result-thumb ${resultImage === r.image_id ? 'active' : ''}`}
+                              onClick={() => setResultImage(r.image_id)}
+                            >
+                              {/* eslint-disable-next-line next/no-img-element -- Local inspection results preserve original image pixels. */}
+                              <img
+                                src={`/api/projects/${project.id}/images/${r.image_id}/file`}
+                                alt={r.name}
+                              />
+                              <span className={`verdict ${r.decision}`}>
+                                {r.decision}
+                              </span>
+                              <small>答案 {r.actual}</small>
+                            </StudioButton>
+                          ))}
+                        </div>
+                      </CollapsibleSection>
+                      {!filtered.length && !evaluationMessage && (
+                        <p>目前沒有符合篩選的圖片。</p>
+                      )}
+                      {result && (
+                        <>
+                          <div className="section-row">
+                            <h3>{result.name}</h3>
+                            <Choice
+                              label="結果影像模式"
+                              value={view}
+                              onChange={setView}
+                              options={[
+                                {
+                                  value: 'overlay',
+                                  label: calibrationMode
+                                    ? '差異疊圖＋區域'
+                                    : '模型／流程輸出',
+                                },
+                                ...(job.method === 'dinov3' ||
+                                job.method === 'pixel_compare'
+                                  ? [{ value: 'heat', label: '固定色階熱圖' }]
+                                  : []),
+                                { value: 'crop', label: '檢查區裁切' },
+                                { value: 'original', label: '原始影像' },
+                              ]}
+                            />
+                          </div>
+                          {result.error ? (
+                            <div className="notice">
+                              無法判定：{result.error}
                             </div>
-                            <p>
-                              {result.predicted_class && (
-                                <>
-                                  分類 {result.predicted_class} · 信心{' '}
-                                  {((result.confidence || 0) * 100).toFixed(1)}%
-                                  ·{' '}
-                                </>
-                              )}
-                              {result.max_score !== undefined && (
-                                <>最高差異 {result.max_score.toFixed(4)} · </>
-                              )}
-                              {result.anomaly_pixels !== undefined && (
-                                <>異常面積 {result.anomaly_pixels} px · </>
-                              )}
-                              判定 {result.decision} · 原始試跑 {result.ms} ms
-                            </p>
-                            {result.detections && (
+                          ) : (
+                            <>
+                              <div className="comparison">
+                                <figure>
+                                  {/* eslint-disable-next-line next/no-img-element -- Local inspection results preserve original image pixels. */}
+                                  <img
+                                    src={`/api/projects/${project.id}/images/${job.snapshot.golden_id || result.image_id}/file`}
+                                    alt="此次試跑使用的 Golden"
+                                  />
+                                  <figcaption>
+                                    {job.snapshot.golden_id
+                                      ? 'Golden · 本次工作參考品'
+                                      : '原始輸入影像'}
+                                  </figcaption>
+                                </figure>
+                                <figure>
+                                  {/* eslint-disable-next-line next/no-img-element -- Local inspection results preserve original image pixels. */}
+                                  <img
+                                    src={
+                                      view === 'original'
+                                        ? `/api/projects/${project.id}/images/${result.image_id}/file`
+                                        : view === 'overlay'
+                                          ? job.method === 'dinov3'
+                                            ? `/api/jobs/${job.id}/preview/${result.image_id}?threshold=${threshold}&min_area=${area}`
+                                            : result.overlay
+                                          : result[view as 'crop' | 'heat']
+                                    }
+                                    alt="目前檢測結果"
+                                  />
+                                  <figcaption>
+                                    {view === 'original'
+                                      ? '原圖'
+                                      : view === 'heat'
+                                        ? '原始分數固定色階'
+                                        : view === 'crop'
+                                          ? '對齊後檢查 ROI'
+                                          : calibrationMode
+                                            ? '目前門檻下的檢查 ROI'
+                                            : '專用判定輸出'}
+                                  </figcaption>
+                                </figure>
+                              </div>
                               <p>
-                                偵測 {result.detections.length} 個物件：
-                                {result.detections
-                                  .map(
-                                    (d) =>
-                                      `${d.name} ${(d.confidence * 100).toFixed(1)}%`,
-                                  )
-                                  .join('、') || '沒有符合篩選條件的物件'}
+                                {result.predicted_class && (
+                                  <>
+                                    分類 {result.predicted_class} · 信心{' '}
+                                    {((result.confidence || 0) * 100).toFixed(
+                                      1,
+                                    )}
+                                    % ·{' '}
+                                  </>
+                                )}
+                                {result.max_score !== undefined && (
+                                  <>最高差異 {result.max_score.toFixed(4)} · </>
+                                )}
+                                {result.anomaly_pixels !== undefined && (
+                                  <>異常面積 {result.anomaly_pixels} px · </>
+                                )}
+                                判定 {result.decision} · 原始試跑 {result.ms} ms
                               </p>
-                            )}
-                            <details>
-                              <summary>查看每個步驟的執行紀錄</summary>
-                              <Table>
-                                <TableHeader>
-                                  <TableRow>
-                                    <TableHead>步驟</TableHead>
-                                    <TableHead>輸出尺寸</TableHead>
-                                    <TableHead>耗時</TableHead>
-                                  </TableRow>
-                                </TableHeader>
-                                <TableBody>
-                                  {result.traces?.map((t) => (
-                                    <TableRow key={t.id}>
-                                      <TableCell>{labels[t.kind]}</TableCell>
-                                      <TableCell>
-                                        {t.shape.join(' × ')}
-                                      </TableCell>
-                                      <TableCell>
-                                        {t.ms} ms
-                                        {t.match_score !== undefined
-                                          ? ` · 定位 ${t.match_score.toFixed(3)}`
-                                          : ''}
-                                      </TableCell>
+                              {result.detections && (
+                                <p>
+                                  偵測 {result.detections.length} 個物件：
+                                  {result.detections
+                                    .map(
+                                      (d) =>
+                                        `${d.name} ${(d.confidence * 100).toFixed(1)}%`,
+                                    )
+                                    .join('、') || '沒有符合篩選條件的物件'}
+                                </p>
+                              )}
+                              <details>
+                                <summary>查看每個步驟的執行紀錄</summary>
+                                <Table>
+                                  <TableHeader>
+                                    <TableRow>
+                                      <TableHead>步驟</TableHead>
+                                      <TableHead>輸出尺寸</TableHead>
+                                      <TableHead>耗時</TableHead>
                                     </TableRow>
-                                  ))}
-                                </TableBody>
-                              </Table>
-                            </details>
-                          </>
+                                  </TableHeader>
+                                  <TableBody>
+                                    {result.traces?.map((t) => (
+                                      <TableRow key={t.id}>
+                                        <TableCell>{labels[t.kind]}</TableCell>
+                                        <TableCell>
+                                          {t.shape.join(' × ')}
+                                        </TableCell>
+                                        <TableCell>
+                                          {t.ms} ms
+                                          {t.match_score !== undefined
+                                            ? ` · 定位 ${t.match_score.toFixed(3)}`
+                                            : ''}
+                                        </TableCell>
+                                      </TableRow>
+                                    ))}
+                                  </TableBody>
+                                </Table>
+                              </details>
+                            </>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {!job && (
+                    <div className="panel empty-state">
+                      <SlidersHorizontal size={40} />
+                      <h2>先執行一次批次試跑</h2>
+                      <p>
+                        DINOv3
+                        試跑保存原始差異圖，供人工校準。分類與偵測則依專用節點規則產生判定。
+                      </p>
+                    </div>
+                  )}
+                </section>
+              </ResizableWorkspace>
+            </DialogContent>
+          </Dialog>
+          {tab === 'settings' && (
+            <ResizableWorkspace className="settings-layout">
+              <section className="panel resizable-side">
+                <PanelResizeHandle side="left" label="模型與執行環境" />
+                <CollapsibleSection title={'模型與執行環境'}>
+                  {(['dinov3', 'classifier', 'detector'] as const).map(
+                    (kind) => (
+                      <div key={kind} className="panel">
+                        <strong>{labels[kind]}</strong>
+                        <p>
+                          {health?.[kind]?.message || '未連線'}{' '}
+                          {health?.[kind]?.model}
+                        </p>
+                        {health?.[kind]?.demo && (
+                          <p className="notice">通用模型 · 非工件專用</p>
                         )}
                         <StudioButton
                           className="secondary"
-                          onClick={() => {
-                            setSelectedImage(result.image_id);
-                            setTab('data');
-                          }}
+                          disabled={busy || running}
+                          onClick={() =>
+                            action(async () => {
+                              await api('/models/' + kind + '/verify', 'POST');
+                              setHealth(await api('/health'));
+                              notify('模型已完成實際推論驗證');
+                            })
+                          }
                         >
-                          回資料工作區修正標記
+                          驗證並載入模型
                         </StudioButton>
-                      </>
-                    )}
+                        {!!health?.[kind]?.classes?.length && (
+                          <details>
+                            <summary>
+                              可辨識類別（{health[kind].classes!.length}）
+                            </summary>
+                            <p style={{ maxHeight: 200, overflow: 'auto' }}>
+                              {health[kind].classes!.join('、')}
+                            </p>
+                          </details>
+                        )}
+                      </div>
+                    ),
+                  )}
+                  <div className="status-item">
+                    <strong>流程助手</strong>
+                    <span>{health?.agent.message}</span>
                   </div>
-                )}
-                {!job && (
-                  <div className="panel empty-state">
-                    <SlidersHorizontal size={40} />
-                    <h2>先執行一次批次試跑</h2>
-                    <p>
-                      DINOv3
-                      試跑保存原始差異圖，供人工校準。分類與偵測則依專用節點規則產生判定。
-                    </p>
-                  </div>
-                )}
-              </section>
-            </div>
-          )}
-          {tab === 'settings' && (
-            <div className="settings-layout">
-              <section className="panel">
-                <h2>模型與執行環境</h2>
-                {(['dinov3', 'classifier', 'detector'] as const).map((kind) => (
-                  <div key={kind} className="panel">
-                    <strong>{labels[kind]}</strong>
-                    <p>
-                      {health?.[kind]?.message || '未連線'}{' '}
-                      {health?.[kind]?.model}
-                    </p>
-                    {health?.[kind]?.demo && (
-                      <p className="notice">通用模型 · 非工件專用</p>
-                    )}
-                    <StudioButton
-                      className="secondary"
-                      disabled={busy || running}
-                      onClick={() =>
-                        action(async () => {
-                          await api('/models/' + kind + '/verify', 'POST');
-                          setHealth(await api('/health'));
-                          notify('模型已完成實際推論驗證');
-                        })
-                      }
-                    >
-                      驗證並載入模型
-                    </StudioButton>
-                    {!!health?.[kind]?.classes?.length && (
-                      <details>
-                        <summary>
-                          可辨識類別（{health[kind].classes!.length}）
-                        </summary>
-                        <p style={{ maxHeight: 200, overflow: 'auto' }}>
-                          {health[kind].classes!.join('、')}
-                        </p>
-                      </details>
-                    )}
-                  </div>
-                ))}
-                <div className="status-item">
-                  <strong>流程助手</strong>
-                  <span>{health?.agent.message}</span>
-                </div>
 
-                <StudioButton
-                  className="secondary"
-                  onClick={() =>
-                    action(async () => {
-                      setHealth(await api('/health'));
-                      notify('已更新環境狀態');
-                    })
-                  }
-                >
-                  <RefreshCw size={15} />
-                  更新狀態
-                </StudioButton>
+                  <StudioButton
+                    className="secondary"
+                    onClick={() =>
+                      action(async () => {
+                        setHealth(await api('/health'));
+                        notify('已更新環境狀態');
+                      })
+                    }
+                  >
+                    <RefreshCw size={15} />
+                    更新狀態
+                  </StudioButton>
+                </CollapsibleSection>
               </section>
               <section className="panel">
-                <h2>流程檔案</h2>
-                <StudioButton
-                  className="secondary"
-                  onClick={() => {
-                    const blob = new Blob([JSON.stringify(flow, null, 2)], {
-                      type: 'application/json',
-                    });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = 'workflow.json';
-                    a.click();
-                    URL.revokeObjectURL(url);
-                  }}
-                >
-                  <Download size={16} />
-                  匯出流程 JSON
-                </StudioButton>
-                <input
-                  ref={importRef}
-                  hidden
-                  type="file"
-                  accept="application/json"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file)
-                      void action(async () => {
-                        if (file.size > 200000)
-                          throw Error('流程檔上限 200 KB');
-                        const f = JSON.parse(await file.text());
-                        await api('/validate', 'POST', f);
-                        updateFlow(f);
-                        notify('流程已匯入草稿，請確認 Golden 與 ROI 後儲存');
+                <CollapsibleSection title={'流程檔案'}>
+                  <StudioButton
+                    className="secondary"
+                    onClick={() => {
+                      const blob = new Blob([JSON.stringify(flow, null, 2)], {
+                        type: 'application/json',
                       });
-                    e.target.value = '';
-                  }}
-                />
-                <StudioButton
-                  className="secondary"
-                  onClick={() => importRef.current?.click()}
-                >
-                  匯入流程 JSON
-                </StudioButton>
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = 'workflow.json';
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                  >
+                    <Download size={16} />
+                    匯出流程 JSON
+                  </StudioButton>
+                  <input
+                    ref={importRef}
+                    hidden
+                    type="file"
+                    accept="application/json"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file)
+                        void action(async () => {
+                          if (file.size > 200000)
+                            throw Error('流程檔上限 200 KB');
+                          const f = JSON.parse(await file.text());
+                          await api('/validate', 'POST', f);
+                          updateFlow(f);
+                          notify('流程已匯入草稿，請確認 Golden 與 ROI 後儲存');
+                        });
+                      e.target.value = '';
+                    }}
+                  />
+                  <StudioButton
+                    className="secondary"
+                    onClick={() => importRef.current?.click()}
+                  >
+                    匯入流程 JSON
+                  </StudioButton>
+                </CollapsibleSection>
               </section>
-            </div>
+            </ResizableWorkspace>
           )}
         </>
       )}
@@ -2348,6 +2079,8 @@ function Studio() {
             <AlertDialogDescription>
               將從目前資料集移除 {remove?.name}
               。本機原檔仍保留，現有校準將失效。
+              {remove?.id === savedGoldenId &&
+                '這張圖是目前的 Golden，移除時會解除正常參考設定，之後需重新選擇參考圖。'}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -2356,13 +2089,13 @@ function Studio() {
               onClick={() => {
                 if (remove && project)
                   void action(async () => {
-                    await save();
                     await api(
                       '/projects/' + project.id + '/images/' + remove.id,
                       'DELETE',
                     );
-                    const p = await refresh(project.id);
-                    setSelectedImage(p.images[0]?.id || '');
+                    const p = await refreshDataset(project.id);
+                    setAnnotationImage(p.images[0]?.id || '');
+                    if (selectedImage === remove.id) setSelectedImage('');
                     setAnnotationDrafts((previous) => {
                       const next = { ...previous };
                       delete next[remove.id];

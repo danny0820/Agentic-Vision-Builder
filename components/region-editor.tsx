@@ -1,4 +1,5 @@
 'use client';
+import { useImageFit } from '@/hooks/use-image-fit';
 import { useRef, useState } from 'react';
 import type { Asset, Rect, Box } from '@/lib/inspection';
 export default function RegionEditor({
@@ -17,7 +18,12 @@ export default function RegionEditor({
   const svg = useRef<SVGSVGElement>(null);
   const [start, setStart] = useState<{ x: number; y: number } | null>(null);
   const [draft, setDraft] = useState<Rect | null>(null);
-  const [zoom, setZoom] = useState(1);
+  const [zoom, setZoom] = useState<number | null>(null);
+  const {
+    setViewport,
+    style: imageStyle,
+    scale,
+  } = useImageFit(asset.width, asset.height, zoom);
   function point(e: React.PointerEvent) {
     const r = svg.current!.getBoundingClientRect();
     return {
@@ -39,27 +45,30 @@ export default function RegionEditor({
           拖曳框選 · {asset.width} × {asset.height}
         </span>
         <button
-          onClick={() => setZoom((z) => Math.max(1, z - 0.5))}
+          type="button"
+          onClick={() => setZoom((z) => Math.max(0.05, (z ?? scale) / 1.25))}
           aria-label="縮小影像"
         >
           −
         </button>
-        <span>{zoom * 100}%</span>
+        <span>{Math.round(scale * 100)}%</span>
         <button
-          onClick={() => setZoom((z) => Math.min(3, z + 0.5))}
+          type="button"
+          onClick={() => setZoom((z) => Math.min(8, (z ?? scale) * 1.25))}
           aria-label="放大影像"
         >
           ＋
         </button>
+        <button type="button" onClick={() => setZoom(null)}>
+          適合視窗
+        </button>
+        <button type="button" onClick={() => setZoom(1)}>
+          100%
+        </button>
       </div>
-      <div className="image-scroll">
-        <div
-          className="image-stage"
-          style={{
-            width: `${zoom * 100}%`,
-            aspectRatio: `${asset.width}/${asset.height}`,
-          }}
-        >
+      <div className="image-scroll" ref={setViewport}>
+        <div className="image-stage" style={imageStyle}>
+          {/* eslint-disable-next-line next/no-img-element -- Inspection images preserve original pixels and overlay coordinates. */}
           <img src={asset.url} alt={asset.name} draggable={false} />
           <svg
             ref={svg}

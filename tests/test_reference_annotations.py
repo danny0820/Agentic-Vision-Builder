@@ -82,3 +82,79 @@ def test_edited_annotation_roundtrip_and_yolo_coordinates():
 def test_blank_box_class_rejected():
     with pytest.raises(ValueError):
         Box(x=0, y=0, w=.1, h=.1, label='   ')
+
+
+def test_dataset_review_does_not_require_or_change_workflow():
+    from PIL import Image
+
+    p = client.post('/api/projects', json={'name': '獨立標註'}).json()
+    pid = p['id']
+    p['workflow'] = {'nodes': [], 'edges': []}
+    assert client.put(f'/api/projects/{pid}', json=p).status_code == 200
+    before = client.get(f'/api/projects/{pid}').json()
+    data = io.BytesIO()
+    Image.new('RGB', (80, 60), 'gray').save(data, format='PNG')
+    uploaded = client.post(f'/api/projects/{pid}/images', files={
+        'file': ('review.png', data.getvalue(), 'image/png'),
+    })
+    assert uploaded.status_code == 200, uploaded.text
+    iid = uploaded.json()['id']
+    for label in ('OK', 'NG', 'unknown'):
+        ann = {'label': label, 'split': 'train', 'group': '', 'boxes': []}
+        assert client.put(f'/api/projects/{pid}/images/{iid}', json=ann).status_code == 200
+        current = client.get(f'/api/projects/{pid}').json()
+        assert current['images'][0]['annotation'] == ann
+        assert current['workflow'] == before['workflow']
+        assert current['golden_id'] is None
+        with zipfile.ZipFile(io.BytesIO(client.get(f'/api/projects/{pid}/export').content)) as archive:
+            assert json.loads(archive.read('dataset.json'))[0]['annotation'] == ann
+            label_file = f'yolo/labels/train/{iid}.txt'
+            assert (label_file in archive.namelist()) == (label == 'OK')
+            if label == 'OK':
+                assert archive.read(label_file) == b''
+    assert current['revision'] > before['revision']
+
+
+def test_review_export_requires_complete_review_and_splits_images():
+    from PIL import Image
+
+    pid = client.post('/api/projects', json={'name': '審核下載'}).json()['id']
+    url = f'/api/projects/{pid}/review-export'
+    assert client.get(url).status_code == 409
+    ids = []
+    for color in ('red', 'blue', 'green'):
+        data = io.BytesIO()
+        Image.new('RGB', (16, 12), color).save(data, format='PNG')
+        r = client.post(f'/api/projects/{pid}/images', files={
+            'file': ('same-name.png', data.getvalue(), 'image/png'),
+        })
+        assert r.status_code == 200
+        ids.append(r.json()['id'])
+    ann = {'label': 'OK', 'split': 'reference', 'group': '', 'boxes': []}
+    for iid in ids[:2]:
+        assert client.put(f'/api/projects/{pid}/images/{iid}', json=ann).status_code == 200
+    # A filtered or partially reviewed dataset must never export as complete.
+    assert client.get(url).status_code == 409
+    assert client.put(f'/api/projects/{pid}/images/{ids[2]}', json={**ann, 'label': 'NG'}).status_code == 200
+    response = client.get(url)
+    assert response.status_code == 200
+    assert response.headers['cache-control'] == 'no-store'
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        files = [name for name in archive.namelist() if not name.endswith('/')]
+        assert len(files) == len(set(files)) == 3
+        assert len([name for name in files if name.startswith('正常/')]) == 2
+        assert len([name for name in files if name.startswith('異常/')]) == 1
+        for iid in ids:
+            name = next(name for name in files if iid in name)
+            original = client.get(f'/api/projects/{pid}/images/{iid}/file').content
+            assert archive.read(name) == original
+    # Reclassification updates the folders; the now-empty folder still exists.
+    assert client.put(f'/api/projects/{pid}/images/{ids[2]}', json=ann).status_code == 200
+    with zipfile.ZipFile(io.BytesIO(client.get(url).content)) as archive:
+        assert '異常/' in archive.namelist()
+        assert not any(name.startswith('異常/') and name.endswith('.png') for name in archive.namelist())
+    assert client.put(f'/api/projects/{pid}/images/{ids[2]}', json={**ann, 'label': 'unknown'}).status_code == 200
+    assert client.get(url).status_code == 409
+    assert client.delete(f'/api/projects/{pid}/images/{ids[2]}').status_code == 200
+    with zipfile.ZipFile(io.BytesIO(client.get(url).content)) as archive:
+        assert not any(ids[2] in name for name in archive.namelist())

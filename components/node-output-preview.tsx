@@ -1,86 +1,93 @@
 'use client';
 import { useState } from 'react';
-import { Minus, Plus } from 'lucide-react';
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '@/components/ui/collapsible';
-import { labels, type NodeOutput } from '@/lib/inspection';
+import { ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { labels, type Kind, type NodeOutput } from '@/lib/inspection';
+
 export default function NodeOutputPreview({
-  output,
-  stale,
+  kind,
+  entries,
   running,
+  onClose,
 }: {
-  output?: NodeOutput;
-  stale: boolean;
+  kind: Kind;
+  entries: { output: NodeOutput; name: string; stale: boolean }[];
   running: boolean;
+  onClose: () => void;
 }) {
-  const [zoom, setZoom] = useState(1);
+  // Start at the latest output; keep the chosen image while new outputs arrive.
+  const [selectedImageId, setSelectedImageId] = useState<string | null>(null);
+  const selectedIndex = entries.findIndex(
+    (e) => e.output.image_id === selectedImageId,
+  );
+  const index = selectedIndex < 0 ? entries.length - 1 : selectedIndex;
+  const entry = entries[index];
   return (
-    <div className="node-output">
-      {output ? (
-        <>
-          <p className={stale ? 'stale-output' : ''}>
-            {stale
-              ? '設定或試跑圖片已變更 · 此為舊輸出'
-              : `${output.shape[1]} × ${output.shape[0]} · ${output.ms} ms`}
-          </p>
-          <div className="zoom-controls">
-            <button
-              aria-label="縮小節點輸出"
-              onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))}
-            >
-              <Minus size={13} />
-            </button>
-            <span>{Math.round(zoom * 100)}%</span>
-            <button
-              aria-label="放大節點輸出"
-              onClick={() => setZoom((z) => Math.min(4, z + 0.25))}
-            >
-              <Plus size={13} />
-            </button>
-            <button onClick={() => setZoom(1)}>適合寬度</button>
-          </div>
-          <div className="node-output-scroll">
-            {/* Local job images are generated dynamically. */}
-            {/* eslint-disable-next-line next/no-img-element */}
-            <img
-              src={output.url}
-              alt={`${labels[output.kind]}實際輸出`}
-              draggable={false}
-              style={{ width: `${zoom * 100}%`, maxWidth: 'none' }}
-            />
-          </div>
-          {output.kind === 'dinov3' && (
-            <>
-              <strong>Anomaly map · 異常程度熱圖</strong>
-              <div className="anomaly-scale">
-                <span>0 低異常</span>
-                <span>1 高異常</span>
-              </div>
-              <p>
-                固定 0–1 色階，不逐張拉伸對比。這是異常分數圖，threshold
-                節點才產生 OK／NG 判定。
-              </p>
-            </>
+    <section
+      className="node-output-preview nodrag nopan nowheel"
+      aria-label={`${labels[kind]}輸出圖片`}
+    >
+      <div className="node-output-header">
+        <strong>{labels[kind]}</strong>
+        <button type="button" aria-label="收合輸出圖片" onClick={onClose}>
+          <X size={14} />
+        </button>
+      </div>
+      <div className="node-output-frame">
+        {entry ? (
+          <OutputImage key={entry.output.url} output={entry.output} />
+        ) : (
+          <output className="node-output-empty">
+            {running ? '等待此節點輸出圖片…' : '此節點尚無輸出圖片'}
+          </output>
+        )}
+      </div>
+      {entry && (
+        <div className="node-output-caption">
+          <span title={entry.name}>{entry.name}</span>
+          {entry.stale && (
+            <span className="stale-output">設定已變更 · 舊輸出</span>
           )}
-          <Collapsible>
-            <CollapsibleTrigger className="payload-toggle">
-              顯示／收合數值資料
-            </CollapsibleTrigger>
-            <CollapsibleContent>
-              <pre>{JSON.stringify(output.payload, null, 2)}</pre>
-            </CollapsibleContent>
-          </Collapsible>
-        </>
-      ) : (
-        <p>
-          {running
-            ? '執行中，等待此節點完成…'
-            : '尚無輸出。先選擇圖片，再按節點上的「執行」。'}
-        </p>
+        </div>
       )}
-    </div>
+      <div className="node-output-navigation">
+        <button
+          type="button"
+          aria-label="上一張輸出圖片"
+          disabled={index <= 0}
+          onClick={() => setSelectedImageId(entries[index - 1].output.image_id)}
+        >
+          <ChevronLeft size={14} />
+          上一張
+        </button>
+        <output aria-live="polite">
+          {entry ? index + 1 : 0} / {entries.length}
+        </output>
+        <button
+          type="button"
+          aria-label="下一張輸出圖片"
+          disabled={index >= entries.length - 1}
+          onClick={() => setSelectedImageId(entries[index + 1].output.image_id)}
+        >
+          下一張
+          <ChevronRight size={14} />
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function OutputImage({ output }: { output: NodeOutput }) {
+  const [failed, setFailed] = useState(false);
+  return failed ? (
+    <output className="node-output-empty">無法載入這張輸出圖片</output>
+  ) : (
+    // Local job images are already generated by the selected node.
+    // eslint-disable-next-line next/no-img-element
+    <img
+      src={output.url}
+      alt={`${labels[output.kind]}實際輸出`}
+      draggable={false}
+      onError={() => setFailed(true)}
+    />
   );
 }

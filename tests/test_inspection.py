@@ -143,12 +143,40 @@ def test_annotations_export_and_group_leakage():
         assert len(coco['images'])==7
 
 
-def test_upload_decode_duplicate_and_golden_protection():
+def test_upload_decode_duplicate_and_golden_removal():
     p=new_demo();pid=p['id'];iid=p['images'][0]['id']
-    assert client.delete(f'/api/projects/{pid}/images/{iid}').status_code==422
     data=client.get(f'/api/projects/{pid}/images/{iid}/file').content
     assert client.post(f'/api/projects/{pid}/images',files={'file':('duplicate.png',data,'image/png')}).status_code==422
     assert client.post(f'/api/projects/{pid}/images',files={'file':('bad.png',b'not an image','image/png')}).status_code==422
+    response=client.delete(f'/api/projects/{pid}/images/{iid}')
+    assert response.status_code==200, response.text
+    changed=client.get(f'/api/projects/{pid}').json()
+    assert changed['golden_id'] is None
+    assert changed['calibration'] is None
+    assert changed['revision']==p['revision']+1
+    assert changed['workflow']==p['workflow']
+    assert iid not in {image['id'] for image in changed['images']}
+    assert (ROOT/pid/f'{iid}.png').exists()
+    assert client.get(f'/api/projects/{pid}/images/{iid}/file').status_code==404
+
+
+def test_remove_other_image_preserves_golden_and_invalidates_calibration():
+    from backend.main import db
+    p=new_demo(); pid=p['id']; iid=p['images'][1]['id']
+    with db() as c:
+        body=json.loads(c.execute('SELECT body FROM projects WHERE id=?',(pid,)).fetchone()['body'])
+        body['calibration']={'fingerprint':'previous-calibration'}
+        c.execute('UPDATE projects SET body=? WHERE id=?',(json.dumps(body),pid))
+    other=client.post('/api/projects',json={'name':'other'}).json()['id']
+    assert client.delete(f'/api/projects/{other}/images/{iid}').status_code==404
+    assert client.get(f'/api/projects/{pid}').json()['calibration'] is not None
+    assert client.delete(f'/api/projects/{pid}/images/{iid}').status_code==200
+    changed=client.get(f'/api/projects/{pid}').json()
+    assert changed['golden_id']==p['golden_id']
+    assert changed['calibration'] is None
+    assert changed['revision']==p['revision']+1
+    assert changed['workflow']==p['workflow']
+    assert iid not in {image['id'] for image in changed['images']}
 
 
 def test_agent_real_templates_and_unavailable_models():

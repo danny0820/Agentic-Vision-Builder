@@ -1,0 +1,626 @@
+'use client';
+/* eslint-disable next/no-img-element -- Local dataset images must retain their original URLs. */
+import { useState } from 'react';
+import { Maximize2, Trash2, Upload } from 'lucide-react';
+import {
+  Dialog,
+  DialogTrigger,
+  DialogContent,
+  DialogTitle,
+  DialogDescription,
+} from '@/components/ui/dialog';
+import StudioButton from '@/components/studio-button';
+import RegionEditor from '@/components/region-editor';
+import ResizableWorkspace, {
+  PanelResizeHandle,
+} from '@/components/resizable-workspace';
+import {
+  labels,
+  type InspectNode,
+  type Project,
+  type Asset,
+  type Rect,
+  type Kind,
+} from '@/lib/inspection';
+
+type ProjectChanges = Partial<
+  Pick<Project, 'golden_id' | 'roi' | 'template_roi'>
+>;
+export type NodeOperationChanges = {
+  project: ProjectChanges;
+  data: InspectNode['data'];
+  selectedImage: string;
+};
+type Props = {
+  project: Project;
+  node: InspectNode;
+  selectedImage: string;
+  disabled: boolean;
+  uploadProgress: string;
+  modelMessage?: string;
+  onUpload: () => void;
+  onFolder: () => void;
+  onRemove: (asset: Asset) => void;
+  onModelSettings: () => void;
+  onApply: (changes: NodeOperationChanges) => Promise<void>;
+};
+
+const taskNames: Partial<Record<Kind, string>> = {
+  input: '選擇與上傳圖片',
+  reference: '選擇正常參考圖',
+  crop: '選圖與框選 ROI',
+  align: '框選定位模板',
+  dinov3: '設定 DINOv3 比對',
+  preprocess: '設定模型前處理',
+  pixel_compare: '設定像素比對',
+  detector: '查看物件偵測模型',
+  classifier: '查看分類模型',
+  detection_filter: '設定信心與類別篩選',
+  detection_decision: '設定瑕疵與數量規則',
+  classification_decision: '設定分類品質規則',
+};
+
+export default function NodeOperationDialog(props: Props) {
+  const [open, setOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const { node, project } = props;
+  const summary =
+    node.data.kind === 'crop'
+      ? `目前 ROI：${Math.round(project.roi.w * 100)}% × ${Math.round(project.roi.h * 100)}%`
+      : node.data.kind === 'align'
+        ? project.template_roi
+          ? '已設定定位模板'
+          : '尚未框選定位模板'
+        : node.data.kind === 'input'
+          ? `資料集共 ${project.images.length} 張圖片`
+          : ['reference', 'dinov3', 'pixel_compare'].includes(node.data.kind)
+            ? `參考圖：${project.images.find((i) => i.id === project.golden_id)?.name || '尚未選擇'}`
+            : '在操作視窗中設定此節點的參數。';
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(value) => {
+        if (!saving) setOpen(value);
+      }}
+    >
+      <DialogTrigger
+        render={
+          <StudioButton className="primary full" disabled={props.disabled} />
+        }
+      >
+        <Maximize2 size={16} />
+        {taskNames[node.data.kind] || '開啟節點操作'}
+      </DialogTrigger>
+      <p className="muted operation-summary">{summary}</p>
+      <DialogContent
+        className={`node-operation-dialog ${['crop', 'align', 'input'].includes(node.data.kind) ? 'operation-wide' : ''}`}
+        showCloseButton={!saving}
+      >
+        <DialogTitle>{labels[node.data.kind]} · 操作視窗</DialogTitle>
+        <DialogDescription>
+          {node.data.kind === 'crop'
+            ? '選擇圖片，在大圖上拖曳框選檢查範圍。ROI 會以相同比例套用到流程中的圖片。'
+            : node.data.kind === 'align'
+              ? '在正常參考圖上框選清晰、穩定的定位特徵。此定位只校正平移，不處理旋轉或透視。'
+              : '完成設定後按「套用並保存」。取消或關閉視窗會捨棄本次設定變更。'}
+        </DialogDescription>
+        {open && (
+          <OperationForm
+            {...props}
+            saving={saving}
+            setSaving={setSaving}
+            close={() => setOpen(false)}
+          />
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function OperationForm({
+  project,
+  node,
+  selectedImage,
+  disabled,
+  uploadProgress,
+  modelMessage,
+  onUpload,
+  onFolder,
+  onRemove,
+  onModelSettings,
+  onApply,
+  saving,
+  setSaving,
+  close,
+}: Props & {
+  saving: boolean;
+  setSaving: (value: boolean) => void;
+  close: () => void;
+}) {
+  const kind = node.data.kind;
+  const spatial = kind === 'crop' || kind === 'align';
+  const usesGolden = ['reference', 'align', 'dinov3', 'pixel_compare'].includes(
+    kind,
+  );
+  const [data, setData] = useState(() => ({ ...node.data }));
+  const [goldenId, setGoldenId] = useState(project.golden_id || '');
+  const [imageId, setImageId] = useState(
+    kind === 'crop'
+      ? project.golden_id || selectedImage || project.images[0]?.id || ''
+      : selectedImage,
+  );
+  const [rect, setRect] = useState<Rect | null>(
+    kind === 'align' ? project.template_roi : project.roi,
+  );
+  const [classes, setClasses] = useState((data.class_names || []).join(', '));
+  const [normalClasses, setNormalClasses] = useState(
+    (data.normal_classes || ['OK', 'normal']).join(', '),
+  );
+  const [error, setError] = useState('');
+  const image = project.images.find(
+    (i) => i.id === (usesGolden ? goldenId : imageId),
+  );
+  const references = project.images.filter(
+    (i) => i.annotation.label === 'OK' && i.annotation.split === 'reference',
+  );
+  const locked = saving || disabled;
+  const px =
+    image && rect
+      ? {
+          x: Math.floor(rect.x * image.width),
+          y: Math.floor(rect.y * image.height),
+          w:
+            Math.round((rect.x + rect.w) * image.width) -
+            Math.floor(rect.x * image.width),
+          h:
+            Math.round((rect.y + rect.h) * image.height) -
+            Math.floor(rect.y * image.height),
+        }
+      : null;
+  const validRegion = !spatial || !!(image && px && px.w >= 2 && px.h >= 2);
+
+  function updatePixel(key: keyof Rect, value: number) {
+    if (!image || !Number.isFinite(value)) return;
+    const next = {
+      ...(px || { x: 0, y: 0, w: image.width, h: image.height }),
+      [key]: Math.round(value),
+    };
+    next.x = Math.max(0, Math.min(image.width - 2, next.x));
+    next.y = Math.max(0, Math.min(image.height - 2, next.y));
+    next.w = Math.max(2, Math.min(image.width - next.x, next.w));
+    next.h = Math.max(2, Math.min(image.height - next.y, next.h));
+    setRect({
+      x: next.x / image.width,
+      y: next.y / image.height,
+      w: next.w / image.width,
+      h: next.h / image.height,
+    });
+  }
+  async function apply() {
+    if (locked || !validRegion) return;
+    setError('');
+    setSaving(true);
+    const patch: ProjectChanges = {};
+    if (usesGolden)
+      patch.golden_id = project.images.some((asset) => asset.id === goldenId)
+        ? goldenId
+        : null;
+    if (kind === 'crop' && rect) patch.roi = rect;
+    if (kind === 'align' && rect) patch.template_roi = rect;
+    const nextData = { ...data };
+    if (kind === 'detection_filter')
+      nextData.class_names = classes
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    if (kind === 'classification_decision')
+      nextData.normal_classes = normalClasses
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    try {
+      await onApply({
+        project: patch,
+        data: nextData,
+        selectedImage: project.images.some(
+          (i) => i.id === (kind === 'input' ? imageId : selectedImage),
+        )
+          ? kind === 'input'
+            ? imageId
+            : selectedImage
+          : '',
+      });
+      close();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+  const referencePicker = (
+    <label>
+      正常參考圖（Golden）
+      <select
+        value={goldenId}
+        disabled={locked}
+        onChange={(e) => setGoldenId(e.target.value)}
+      >
+        <option value="">請選擇正常參考圖</option>
+        {references.map((i) => (
+          <option value={i.id} key={i.id}>
+            {i.name}
+          </option>
+        ))}
+      </select>
+      <small>僅顯示已標為 OK 且分組為「正常參考」的圖片。</small>
+    </label>
+  );
+
+  return (
+    <form
+      className="node-operation-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void apply();
+      }}
+    >
+      {error && (
+        <p role="alert" className="operation-error">
+          {error}
+        </p>
+      )}
+      {spatial ? (
+        <ResizableWorkspace className="operation-region-layout">
+          <section className="operation-canvas" aria-label="區域框選工作區">
+            {kind === 'align' ? (
+              referencePicker
+            ) : (
+              <label>
+                框選用圖片
+                <select
+                  value={imageId}
+                  disabled={locked}
+                  onChange={(e) => setImageId(e.target.value)}
+                >
+                  <option value="">請選擇圖片</option>
+                  {project.images.map((i) => (
+                    <option value={i.id} key={i.id}>
+                      {i.name}
+                      {i.id === project.golden_id ? ' · Golden' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {image ? (
+              <fieldset disabled={locked} className="operation-editor">
+                <RegionEditor
+                  key={image.id}
+                  asset={image}
+                  mode={kind === 'align' ? 'template' : 'roi'}
+                  rect={rect}
+                  onDraw={(r) => {
+                    if (!locked) setRect(r);
+                  }}
+                />
+              </fieldset>
+            ) : (
+              <div className="operation-empty">
+                {kind === 'align'
+                  ? '請先選擇正常參考圖，再框選定位模板。若沒有可選圖片，請到資料與標註將正常圖片標為 OK／正常參考。'
+                  : '尚無可框選圖片。請先從影像輸入節點上傳圖片。'}
+              </div>
+            )}
+          </section>
+          <aside className="operation-region-settings">
+            <PanelResizeHandle side="right" label="區域設定" />
+            <h3>{kind === 'align' ? '定位模板' : '檢查 ROI'}</h3>
+            <p className="muted">
+              拖曳框選，或輸入像素座標。最小範圍為 2 × 2 像素。
+            </p>
+            <div className="operation-coordinates">
+              {(['x', 'y', 'w', 'h'] as const).map((key) => (
+                <label key={key}>
+                  {{ x: 'X 起點', y: 'Y 起點', w: '寬度', h: '高度' }[key]}
+                  （px）
+                  <input
+                    type="number"
+                    step="1"
+                    min={key === 'x' || key === 'y' ? 0 : 2}
+                    value={px?.[key] ?? ''}
+                    disabled={!image || locked}
+                    onChange={(e) => updatePixel(key, Number(e.target.value))}
+                  />
+                </label>
+              ))}
+            </div>
+            <div className="operation-buttons">
+              <StudioButton
+                type="button"
+                className="secondary"
+                disabled={!image || locked}
+                onClick={() => setRect({ x: 0, y: 0, w: 1, h: 1 })}
+              >
+                使用全圖
+              </StudioButton>
+              <StudioButton
+                type="button"
+                className="text-button"
+                disabled={locked}
+                onClick={() =>
+                  setRect(kind === 'align' ? project.template_roi : project.roi)
+                }
+              >
+                還原原設定
+              </StudioButton>
+            </div>
+            {kind === 'align' && (
+              <label>
+                定位成功門檻
+                <input
+                  type="number"
+                  min="0"
+                  max="1"
+                  step="0.01"
+                  value={data.match_threshold ?? 0.7}
+                  disabled={locked}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      match_threshold: Number(e.target.value),
+                    })
+                  }
+                />
+              </label>
+            )}
+            {image && px && (
+              <figure className="operation-region-preview">
+                <figcaption>
+                  選取區域預覽 · {px.w} × {px.h}
+                </figcaption>
+                <svg
+                  viewBox={`${px.x} ${px.y} ${px.w} ${px.h}`}
+                  aria-label="選取區域預覽"
+                >
+                  <image
+                    href={image.url}
+                    width={image.width}
+                    height={image.height}
+                  />
+                </svg>
+              </figure>
+            )}
+            {!validRegion && (
+              <p className="muted">請選擇圖片並框選有效區域後套用。</p>
+            )}
+          </aside>
+        </ResizableWorkspace>
+      ) : kind === 'input' ? (
+        <ResizableWorkspace className="operation-input-layout">
+          <section className="operation-gallery">
+            <PanelResizeHandle side="left" label="圖片清單" />
+            <div className="operation-buttons">
+              <StudioButton
+                type="button"
+                className="primary"
+                disabled={locked}
+                onClick={onUpload}
+              >
+                <Upload size={16} />
+                上傳圖片
+              </StudioButton>
+              <StudioButton
+                type="button"
+                className="secondary"
+                disabled={locked}
+                onClick={onFolder}
+              >
+                上傳資料夾
+              </StudioButton>
+            </div>
+            {uploadProgress && (
+              <output aria-live="polite">{uploadProgress}</output>
+            )}
+            <div className="operation-image-list">
+              {project.images.map((i) => (
+                <div className="image-list-item" key={i.id}>
+                  <button
+                    className="image-select"
+                    type="button"
+                    aria-pressed={i.id === imageId}
+                    disabled={locked}
+                    onClick={() => setImageId(i.id)}
+                  >
+                    <img src={i.url} alt="" loading="lazy" />
+                    <span>
+                      {i.name}
+                      <small>
+                        {i.annotation.label} · {i.width} × {i.height}
+                      </small>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="image-remove"
+                    aria-label={`移除圖片 ${i.name}`}
+                    title="移除圖片"
+                    disabled={locked}
+                    onClick={() => onRemove(i)}
+                  >
+                    <Trash2 size={14} aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+          <section className="operation-input-preview">
+            {image ? (
+              <>
+                <p>{image.name}</p>
+                <img src={image.url} alt={image.name} />
+              </>
+            ) : (
+              <div className="operation-empty">
+                上傳或選擇一張圖片作為節點試跑輸入。
+              </div>
+            )}
+          </section>
+        </ResizableWorkspace>
+      ) : (
+        <div className="operation-fields">
+          {usesGolden && referencePicker}
+          {modelMessage && <p className="muted">{modelMessage}</p>}
+          {['detector', 'classifier'].includes(kind) && (
+            <StudioButton
+              type="button"
+              className="secondary"
+              onClick={() => {
+                close();
+                onModelSettings();
+              }}
+            >
+              開啟模型與設定
+            </StudioButton>
+          )}
+          {['dinov3', 'preprocess'].includes(kind) && (
+            <label>
+              模型輸入尺寸
+              <select
+                value={data.size || 256}
+                disabled={locked}
+                onChange={(e) =>
+                  setData({ ...data, size: Number(e.target.value) })
+                }
+              >
+                {[
+                  ...new Set([
+                    128,
+                    224,
+                    256,
+                    384,
+                    512,
+                    640,
+                    768,
+                    data.size || 256,
+                  ]),
+                ]
+                  .sort((a, b) => a - b)
+                  .map((size) => (
+                    <option key={size} value={size}>
+                      {size} × {size}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          )}
+          {['detection_filter', 'classification_decision'].includes(kind) && (
+            <label>
+              最低模型信心
+              <input
+                type="number"
+                min="0"
+                max="1"
+                step="0.01"
+                value={data.confidence ?? 0.25}
+                disabled={locked}
+                onChange={(e) =>
+                  setData({ ...data, confidence: Number(e.target.value) })
+                }
+              />
+            </label>
+          )}
+          {kind === 'detection_filter' && (
+            <label>
+              保留類別名稱
+              <input
+                value={classes}
+                disabled={locked}
+                onChange={(e) => setClasses(e.target.value)}
+                placeholder="逗號分隔；留空保留所有類別"
+              />
+            </label>
+          )}
+          {['detection_decision', 'classification_decision'].includes(kind) && (
+            <label className="operation-checkbox">
+              <input
+                type="checkbox"
+                checked={data.decision_enabled ?? true}
+                disabled={locked}
+                onChange={(e) =>
+                  setData({ ...data, decision_enabled: e.target.checked })
+                }
+              />
+              啟用 OK／NG 品質判定
+            </label>
+          )}
+          {kind === 'classification_decision' && (
+            <label>
+              合格類別名稱
+              <input
+                value={normalClasses}
+                disabled={locked}
+                onChange={(e) => setNormalClasses(e.target.value)}
+              />
+              <small>逗號分隔，須與模型輸出的類別名稱一致。</small>
+            </label>
+          )}
+          {kind === 'detection_decision' && (
+            <label>
+              預期物件數量
+              <input
+                type="number"
+                min="-1"
+                max="10000"
+                step="1"
+                value={data.expected_count ?? -1}
+                disabled={locked}
+                onChange={(e) =>
+                  setData({ ...data, expected_count: Number(e.target.value) })
+                }
+              />
+              <small>
+                -1：找到任一瑕疵即 NG；其他數值：數量符合才判為 OK。
+              </small>
+            </label>
+          )}
+          {image && usesGolden && (
+            <figure className="operation-reference-preview">
+              <figcaption>正常參考圖 · {image.name}</figcaption>
+              <img src={image.url} alt={image.name} />
+            </figure>
+          )}
+        </div>
+      )}
+      <footer className="operation-footer">
+        <p>
+          {kind === 'input'
+            ? '上傳會立即加入資料集；試跑圖片選擇按套用後生效。'
+            : '按套用後保存設定；關閉或取消不會變更原設定。'}
+        </p>
+        <div className="operation-buttons">
+          <StudioButton
+            type="button"
+            className="secondary"
+            disabled={saving}
+            onClick={close}
+          >
+            取消
+          </StudioButton>
+          <StudioButton
+            type="submit"
+            className="primary"
+            busy={saving}
+            disabled={
+              locked ||
+              !validRegion ||
+              (usesGolden && !goldenId) ||
+              (kind === 'input' && !image)
+            }
+          >
+            套用並保存
+          </StudioButton>
+        </div>
+      </footer>
+    </form>
+  );
+}

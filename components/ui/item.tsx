@@ -9,6 +9,7 @@ import { Separator } from '@/components/ui/separator';
 function ItemGroup({ className, ...props }: React.ComponentProps<'div'>) {
   return (
     <div
+      // eslint-disable-next-line jsx-a11y/prefer-tag-over-role -- Items support polymorphic roots; callers provide role=listitem without requiring li children.
       role="list"
       data-slot="item-group"
       className={cn(

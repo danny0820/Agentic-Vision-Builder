@@ -1,6 +1,10 @@
 'use client';
 /* eslint-disable next/no-img-element -- These are dynamic, local inference image URLs. */
 /* eslint-disable jsx-a11y/prefer-tag-over-role -- SVG chart marks have keyboard-accessible button roles and a matching HTML list. */
+import ResizableWorkspace, {
+  PanelResizeHandle,
+} from '@/components/resizable-workspace';
+import CollapsibleSection from '@/components/collapsible-section';
 import { useEffect, useState } from 'react';
 import {
   Dialog,
@@ -176,71 +180,75 @@ export default function ThresholdTuner({
               {error}
             </p>
           )}
-          <div className="tuner-layout">
+          <ResizableWorkspace className="tuner-layout">
             <section className="tuner-selection" aria-label="選擇門檻調整圖片">
-              <label>
-                搜尋圖片
-                <input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="檔名"
-                />
-              </label>
-              <p>已選 {selection.length}／64 張 · Golden 已排除</p>
-              <div className="tuner-assets">
-                {available
-                  .filter((i) =>
-                    i.name.toLowerCase().includes(search.toLowerCase()),
-                  )
-                  .map((i) => (
-                    <label key={i.id} className="tuner-asset">
-                      <input
-                        type="checkbox"
-                        checked={selection.includes(i.id)}
-                        disabled={
-                          locked ||
-                          (!selection.includes(i.id) && selection.length >= 64)
-                        }
-                        onChange={(e) =>
-                          setSelection((ids) =>
-                            e.target.checked
-                              ? [...ids, i.id]
-                              : ids.filter((id) => id !== i.id),
-                          )
-                        }
-                      />
-                      <img src={i.url} alt="" loading="lazy" />
-                      <span>
-                        {i.name}
-                        <small>
-                          {i.annotation.label} · {i.annotation.split}
-                        </small>
-                      </span>
-                    </label>
-                  ))}
-              </div>
-              <button
-                disabled={locked || !selection.length}
-                onClick={() => void execute()}
-              >
-                {running
-                  ? `產生中 ${job?.progress}／${job?.total}`
-                  : '產生所選圖片的 anomaly map'}
-              </button>
-              {running && (
+              <PanelResizeHandle side="left" label="調整圖片清單" />
+              <CollapsibleSection title={'門檻調整圖片'}>
+                <label>
+                  搜尋圖片
+                  <input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="檔名"
+                  />
+                </label>
+                <p>已選 {selection.length}／64 張 · Golden 已排除</p>
+                <div className="tuner-assets">
+                  {available
+                    .filter((i) =>
+                      i.name.toLowerCase().includes(search.toLowerCase()),
+                    )
+                    .map((i) => (
+                      <label key={i.id} className="tuner-asset">
+                        <input
+                          type="checkbox"
+                          checked={selection.includes(i.id)}
+                          disabled={
+                            locked ||
+                            (!selection.includes(i.id) &&
+                              selection.length >= 64)
+                          }
+                          onChange={(e) =>
+                            setSelection((ids) =>
+                              e.target.checked
+                                ? [...ids, i.id]
+                                : ids.filter((id) => id !== i.id),
+                            )
+                          }
+                        />
+                        <img src={i.url} alt="" loading="lazy" />
+                        <span>
+                          {i.name}
+                          <small>
+                            {i.annotation.label} · {i.annotation.split}
+                          </small>
+                        </span>
+                      </label>
+                    ))}
+                </div>
                 <button
-                  onClick={() => {
-                    void api<Job>(`/jobs/${job.id}/cancel`, 'POST')
-                      .then(setJob)
-                      .catch((e) => setError(String(e)));
-                  }}
+                  disabled={locked || !selection.length}
+                  onClick={() => void execute()}
                 >
-                  取消執行
+                  {running
+                    ? `產生中 ${job?.progress}／${job?.total}`
+                    : '產生所選圖片的 anomaly map'}
                 </button>
-              )}
-              {staleSelection && !running && (
-                <p>圖片選取已變更，請重新產生 anomaly map。</p>
-              )}
+                {running && (
+                  <button
+                    onClick={() => {
+                      void api<Job>(`/jobs/${job.id}/cancel`, 'POST')
+                        .then(setJob)
+                        .catch((e) => setError(String(e)));
+                    }}
+                  >
+                    取消執行
+                  </button>
+                )}
+                {staleSelection && !running && (
+                  <p>圖片選取已變更，請重新產生 anomaly map。</p>
+                )}
+              </CollapsibleSection>
             </section>
             <section className="tuner-analysis" aria-label="異常分數與門檻">
               <div className="tuner-controls">
@@ -371,20 +379,22 @@ export default function ThresholdTuner({
                   ),
                 )}
               </svg>
-              <div className="tuner-point-list">
-                {points.map((p) => (
-                  <button
-                    key={p.image_id}
-                    aria-pressed={p.image_id === point?.image_id}
-                    onClick={() => setSelected(p.image_id)}
-                  >
-                    {p.name} ·{' '}
-                    {p.anomaly_score === undefined
-                      ? '失敗'
-                      : `${p.anomaly_score.toFixed(4)} · ${p.anomaly_score > threshold ? 'NG' : 'OK'}`}
-                  </button>
-                ))}
-              </div>
+              <CollapsibleSection title={'圖片分數清單'}>
+                <div className="tuner-point-list">
+                  {points.map((p) => (
+                    <button
+                      key={p.image_id}
+                      aria-pressed={p.image_id === point?.image_id}
+                      onClick={() => setSelected(p.image_id)}
+                    >
+                      {p.name} ·{' '}
+                      {p.anomaly_score === undefined
+                        ? '失敗'
+                        : `${p.anomaly_score.toFixed(4)} · ${p.anomaly_score > threshold ? 'NG' : 'OK'}`}
+                    </button>
+                  ))}
+                </div>
+              </CollapsibleSection>
               {point && (
                 <>
                   <p>
@@ -415,7 +425,7 @@ export default function ThresholdTuner({
                 </>
               )}
             </section>
-          </div>
+          </ResizableWorkspace>
           <div className="tuner-footer">
             <span>調整滑桿只更新判定，不重跑 DINO。關閉視窗不會套用門檻。</span>
             <button

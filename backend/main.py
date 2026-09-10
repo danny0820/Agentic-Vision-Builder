@@ -264,10 +264,15 @@ def annotate(pid,iid,body:Annotation):
 
 @app.delete('/api/projects/{pid}/images/{iid}')
 def remove_image(pid,iid):
-    image_row(pid,iid)
-    if load_project(pid).golden_id==iid: raise ValueError('請先更換 Golden，再移除這張圖')
-    with db() as c: c.execute('UPDATE images SET removed=1 WHERE id=?',(iid,))
-    invalidate_calibration(pid)
+    with lock:
+        image_row(pid,iid)
+        project=load_project(pid)
+        if project.golden_id==iid: project.golden_id=None
+        project.calibration=None
+        project.revision+=1
+        with db() as c:
+            c.execute('UPDATE images SET removed=1 WHERE id=? AND project_id=?',(iid,pid))
+            c.execute('UPDATE projects SET body=? WHERE id=?',(project.model_dump_json(),pid))
     return {'removed':True,'recoverable':True}
 
 
@@ -576,3 +581,31 @@ def export(pid):
         archive.writestr('yolo/data.yaml', 'train: images/train\nval: images/val\ntest: images/test\nnames: '+json.dumps(labels,ensure_ascii=False)+'\n')
         archive.writestr('yolo/README.txt', 'Object detection labels: class_id x_center y_center width height (normalized).\nCalibration maps to val; reference images are excluded. Empty labels are exported only for explicitly OK images. NG/unknown images without boxes are excluded from YOLO; all originals remain in dataset.json and COCO. No model is trained by this export.\n')
     return Response(buffer.getvalue(),media_type='application/zip',headers={'Content-Disposition':'attachment; filename="inspectflow-dataset.zip"'})
+
+
+@app.get('/api/projects/{pid}/review-export')
+def export_review(pid):
+    load_project(pid)
+    images = list_images(pid)
+    if not images:
+        raise HTTPException(409, '請先上傳圖片並完成正常／異常審核')
+    remaining = sum(img['annotation']['label'] == 'unknown' for img in images)
+    if remaining:
+        raise HTTPException(409, f'還有 {remaining} 張圖片未審核，請全部完成後再下載')
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
+        # Include both folders even when every image has the same verdict.
+        archive.writestr('正常/', b'')
+        archive.writestr('異常/', b'')
+        for img in images:
+            folder = '正常' if img['annotation']['label'] == 'OK' else '異常'
+            # Images are stored as PNG; a readable, safe stem plus the ID avoids
+            # collisions when uploaded folders contain duplicate file names.
+            stem = Path(img['name'].replace('\\', '/')).stem
+            stem = ''.join(c if c.isalnum() or c in '-_ ' else '_' for c in stem).strip()[:80] or 'image'
+            filename = f'{folder}/{stem}_{img["id"]}.png'
+            archive.write(project_dir(pid) / f'{img["id"]}.png', filename)
+    return Response(buffer.getvalue(), media_type='application/zip', headers={
+        'Content-Disposition': 'attachment; filename="inspectflow-reviewed.zip"',
+        'Cache-Control': 'no-store',
+    })

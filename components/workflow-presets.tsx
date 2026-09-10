@@ -23,7 +23,7 @@ export default function WorkflowPresets({
 }) {
   return (
     <section className="workflow-presets" aria-label="套用流程範本">
-      {presets.map(({ kind, title, detail, icon: Icon }, index) => (
+      {presets.map(({ kind, title, detail, icon: Icon }) => (
         <StudioButton
           key={kind}
           className={`workflow-card workflow-card-${kind}`}
@@ -38,9 +38,6 @@ export default function WorkflowPresets({
           <span className="preset-copy">
             <small>{detail}</small>
             <strong>{title}</strong>
-          </span>
-          <span className="preset-number" aria-hidden>
-            0{index + 1}
           </span>
           <span className="preset-state">
             {selected === kind ? (

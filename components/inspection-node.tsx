@@ -7,12 +7,14 @@ import { labels, type InspectNode } from '@/lib/inspection';
 export const NodeExecutionContext = createContext<{
   run: (id: string) => void;
   show: (id: string) => void;
+  shownNodeId: string | null;
   running: boolean;
   canRun: boolean;
   canRunReference: boolean;
 }>({
   run: () => {},
   show: () => {},
+  shownNodeId: null,
   running: false,
   canRun: false,
   canRunReference: false,
@@ -67,14 +69,15 @@ export default function InspectionNode({
           執行
         </button>
         <button
-          aria-label={`${labels[data.kind]}：顯示輸出`}
+          aria-label={`${labels[data.kind]}：${context.shownNodeId === id ? '收合' : '顯示'}輸出`}
+          aria-expanded={context.shownNodeId === id}
           onClick={(event) => {
             event.stopPropagation();
             context.show(id);
           }}
         >
           <Eye size={13} />
-          顯示
+          {context.shownNodeId === id ? '收合' : '顯示'}
         </button>
       </div>
       {data.kind !== 'result' && (

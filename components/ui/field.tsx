@@ -76,6 +76,7 @@ function Field({
 }: React.ComponentProps<'div'> & VariantProps<typeof fieldVariants>) {
   return (
     <div
+      // eslint-disable-next-line jsx-a11y/prefer-tag-over-role -- This single-field wrapper is distinct from the exported FieldSet primitive.
       role="group"
       data-slot="field"
       data-orientation={orientation}
