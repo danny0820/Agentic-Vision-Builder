@@ -12,6 +12,17 @@ import {
   DialogTitle,
   DialogDescription,
 } from '@/components/ui/dialog';
+import {
+  CheckSquare2,
+  Images,
+  LoaderCircle,
+  Play,
+  RotateCcw,
+  Save,
+  ShieldCheck,
+  SlidersHorizontal,
+  XCircle,
+} from 'lucide-react';
 import { api, type Job, type Project, type Result } from '@/lib/inspection';
 
 type Point = Result & { anomaly_score?: number };
@@ -44,6 +55,10 @@ export default function ThresholdTuner({
   const completed = job?.status === 'completed';
   const locked = busy || running;
   const available = project.images.filter((i) => i.id !== project.golden_id);
+  const selectableIds = available.slice(0, 64).map((image) => image.id);
+  const allSelected =
+    selectableIds.length > 0 &&
+    selectableIds.every((id) => selection.includes(id));
   const point = points.find((p) => p.image_id === selected) || points[0];
   const staleSelection =
     !!job &&
@@ -150,6 +165,7 @@ export default function ThresholdTuner({
   return (
     <>
       <button
+        type="button"
         className="primary"
         disabled={disabled}
         onClick={() => {
@@ -161,6 +177,7 @@ export default function ThresholdTuner({
           setOpen(true);
         }}
       >
+        <SlidersHorizontal size={17} aria-hidden="true" />
         選圖查看異常程度／調整 threshold
       </button>
       <Dialog
@@ -192,7 +209,49 @@ export default function ThresholdTuner({
                     placeholder="檔名"
                   />
                 </label>
-                <p>已選 {selection.length}／64 張 · Golden 已排除</p>
+                <div className="tuner-selection-summary">
+                  <div
+                    className="tuner-selection-count"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                  >
+                    <span className="tuner-selection-count-icon">
+                      <Images size={20} aria-hidden="true" />
+                    </span>
+                    <span>
+                      <small>已選圖片</small>
+                      <strong>
+                        {selection.length}
+                        <span>／64 張</span>
+                      </strong>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="secondary tuner-select-all"
+                    disabled={locked || selectableIds.length === 0}
+                    aria-pressed={allSelected}
+                    onClick={() =>
+                      setSelection(allSelected ? [] : selectableIds)
+                    }
+                  >
+                    {allSelected ? (
+                      <RotateCcw size={17} aria-hidden="true" />
+                    ) : (
+                      <CheckSquare2 size={17} aria-hidden="true" />
+                    )}
+                    {allSelected
+                      ? '取消全選'
+                      : available.length > 64
+                        ? '全選前 64 張'
+                        : '全選'}
+                  </button>
+                </div>
+                <div className="tuner-selection-note">
+                  <ShieldCheck size={15} aria-hidden="true" />
+                  Golden 參考圖已自動排除
+                </div>
                 <div className="tuner-assets">
                   {available
                     .filter((i) =>
@@ -227,21 +286,35 @@ export default function ThresholdTuner({
                     ))}
                 </div>
                 <button
+                  type="button"
+                  className="primary full"
                   disabled={locked || !selection.length}
                   onClick={() => void execute()}
                 >
+                  {running ? (
+                    <LoaderCircle
+                      className="button-spinner"
+                      size={17}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Play size={17} aria-hidden="true" />
+                  )}
                   {running
                     ? `產生中 ${job?.progress}／${job?.total}`
                     : '產生所選圖片的 anomaly map'}
                 </button>
                 {running && (
                   <button
+                    type="button"
+                    className="danger-quiet full"
                     onClick={() => {
                       void api<Job>(`/jobs/${job.id}/cancel`, 'POST')
                         .then(setJob)
                         .catch((e) => setError(String(e)));
                     }}
                   >
+                    <XCircle size={17} aria-hidden="true" />
                     取消執行
                   </button>
                 )}
@@ -304,13 +377,36 @@ export default function ThresholdTuner({
                   />
                 </label>
               </div>
-              <p aria-live="polite">
-                {loadingScores
-                  ? '正在計算每張圖片的異常程度…'
-                  : points.length
-                    ? `目前門檻：${points.length - ng} 張 OK · ${ng} 張 NG`
+              {points.length && !loadingScores ? (
+                <div
+                  className="tuner-result-summary"
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
+                  <div>
+                    <span>本次圖片</span>
+                    <strong>{points.length}</strong>
+                    <small>張</small>
+                  </div>
+                  <div className="OK">
+                    <span>判定正常</span>
+                    <strong>{points.length - ng}</strong>
+                    <small>張</small>
+                  </div>
+                  <div className="NG">
+                    <span>判定異常</span>
+                    <strong>{ng}</strong>
+                    <small>張</small>
+                  </div>
+                </div>
+              ) : (
+                <p className="tuner-empty-state" aria-live="polite">
+                  {loadingScores
+                    ? '正在計算每張圖片的異常程度…'
                     : '先在左側選擇圖片並產生 anomaly map。'}
-              </p>
+                </p>
+              )}
               <p className="muted">
                 每個點是一張圖片，越右越異常；虛線右側判為
                 NG。分數已套用最小面積條件，不是瑕疵機率。點選圓點或下方圖片可查看
@@ -383,6 +479,8 @@ export default function ThresholdTuner({
                 <div className="tuner-point-list">
                   {points.map((p) => (
                     <button
+                      type="button"
+                      className="secondary"
                       key={p.image_id}
                       aria-pressed={p.image_id === point?.image_id}
                       onClick={() => setSelected(p.image_id)}
@@ -429,10 +527,12 @@ export default function ThresholdTuner({
           <div className="tuner-footer">
             <span>調整滑桿只更新判定，不重跑 DINO。關閉視窗不會套用門檻。</span>
             <button
+              type="button"
               className="primary"
               disabled={!ready || locked}
               onClick={() => void saveThreshold()}
             >
+              <Save size={17} aria-hidden="true" />
               套用並保存 threshold
             </button>
           </div>

@@ -108,6 +108,10 @@ def test_full_calibration_test_and_invalidation(monkeypatch):
     p['workflow']=template('dinov3').model_dump()
     assert client.put('/api/projects/'+pid,json=p).status_code==200
     assert client.post(f'/api/projects/{pid}/run',json={'split':'test'}).status_code==422
+    spot=client.post(f'/api/projects/{pid}/run',
+                     json={'split':'test','image_ids':[p['images'][-1]['id']]})
+    assert spot.status_code==200,spot.text
+    assert wait_job(spot.json()['id'])['status']=='completed'
     job=run(pid);assert job['status']=='completed' and len(job['results'])==4
     body={'threshold':.12,'min_area':30}
     report=client.post(f'/api/jobs/{job["id"]}/evaluate',json=body)
@@ -120,6 +124,21 @@ def test_full_calibration_test_and_invalidation(monkeypatch):
     p=r.json();assert p['calibration']
     test=run(pid,'test');assert test['status']=='completed' and len(test['results'])==2
     assert client.post(f'/api/jobs/{test["id"]}/evaluate',json={'threshold':.3,'min_area':30}).status_code==422
+    fresh=np.zeros((320,480,3),np.uint8)+91
+    encoded=cv2.imencode('.png',fresh)[1].tobytes()
+    uploaded=client.post(f'/api/projects/{pid}/images?split=test',
+                         files={'file':('fresh-test.png',encoded,'image/png')})
+    assert uploaded.status_code==200,uploaded.text
+    fresh_id=uploaded.json()['id']
+    after_upload=client.get('/api/projects/'+pid).json()
+    fresh_asset=next(i for i in after_upload['images'] if i['id']==fresh_id)
+    assert fresh_asset['annotation']['split']=='test' and fresh_asset['annotation']['label']=='unknown'
+    assert after_upload['calibration']==p['calibration']
+    selected=client.post(f'/api/projects/{pid}/run',json={'split':'test','image_ids':[fresh_id]})
+    assert selected.status_code==200,selected.text
+    selected_job=wait_job(selected.json()['id'])
+    assert selected_job['status']=='completed' and selected_job['split']=='test'
+    assert [r['image_id'] for r in selected_job['results']]==[fresh_id]
     p=client.get('/api/projects/'+pid).json();p['roi']={'x':.2,'y':.2,'w':.5,'h':.5}
     updated=client.put('/api/projects/'+pid,json=p);assert updated.status_code==200
     assert updated.json()['calibration'] is None
@@ -252,13 +271,14 @@ def test_dataset_node_run_replays_connected_ancestors_with_shared_roi(target,kin
     removed=next(i['id'] for i in p['images'] if i['id']!=p['golden_id'])
     assert client.delete(f'/api/projects/{pid}/images/{removed}').status_code==200
     active=[i for i in p['images'] if i['id']!=removed]
+    query_images=[i for i in active if i['id']!=p['golden_id']]
     r=client.post(f'/api/projects/{pid}/run',json={'target_id':target,'all_images':True})
     assert r.status_code==200,r.text
     job=wait_job(r.json()['id'])
-    assert job['status']=='completed' and job['total']==len(active)
-    assert {r['image_id'] for r in job['results']}=={i['id'] for i in active}
+    assert job['status']=='completed' and job['total']==len(query_images)
+    assert {r['image_id'] for r in job['results']}=={i['id'] for i in query_images}
     assert all('error' not in r for r in job['results'])
-    for img in active:
+    for img in query_images:
         outputs=[o for o in job['node_outputs'] if o['image_id']==img['id']]
         assert [o['kind'] for o in outputs]==kinds
         original=cv2.imdecode(np.frombuffer(client.get(img['url']).content,np.uint8),cv2.IMREAD_COLOR)
@@ -275,7 +295,8 @@ def test_dataset_node_run_replays_connected_ancestors_with_shared_roi(target,kin
 def test_dataset_node_run_reference_and_request_validation():
     p=new_demo();pid=p['id'];p['workflow']=template('dinov3').model_dump()
     assert client.put('/api/projects/'+pid,json=p).status_code==200
-    for body in ({'all_images':True}, {'all_images':True,'target_id':'n1','image_id':p['golden_id']}):
+    for body in ({'all_images':True}, {'all_images':True,'target_id':'n1','image_id':p['golden_id']},
+                 {'target_id':'n1','image_id':p['golden_id']}):
         assert client.post(f'/api/projects/{pid}/run',json=body).status_code==422
     r=client.post(f'/api/projects/{pid}/run',json={'target_id':'reference','all_images':True})
     assert r.status_code==200,r.text

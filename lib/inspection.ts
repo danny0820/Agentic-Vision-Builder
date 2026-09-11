@@ -1,4 +1,13 @@
 import type { Node, Edge } from '@xyflow/react';
+
+export function decisionLabel(decision: string) {
+  if (decision === 'OK') return '正常';
+  if (decision === 'NG') return '異常';
+  if (decision === 'UNKNOWN') return '無法判定';
+  if (decision === 'UNSCORED') return '未評分';
+  return decision;
+}
+
 export type Kind =
   | 'input'
   | 'reference'

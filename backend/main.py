@@ -203,7 +203,7 @@ def save_project(pid, body:Project):
     return {'id':pid,**body.model_dump()}
 
 
-def add_image(pid,name,image,annotation=None):
+def add_image(pid,name,image,annotation=None,preserve_calibration=False):
     ok,encoded=cv2.imencode('.png',image)
     if not ok: raise ValueError('無法轉換圖片')
     data=encoded.tobytes(); sha=hashlib.sha256(data).hexdigest()
@@ -214,7 +214,11 @@ def add_image(pid,name,image,annotation=None):
     ann=annotation or Annotation()
     with db() as c:
         c.execute('INSERT INTO images VALUES(?,?,?,?,?,?,?,0)',(iid,pid,name,sha,image.shape[1],image.shape[0],ann.model_dump_json()))
-    invalidate_calibration(pid)
+    if preserve_calibration:
+        with lock:
+            project=load_project(pid);project.revision+=1
+            with db() as c:c.execute('UPDATE projects SET body=? WHERE id=?',(project.model_dump_json(),pid))
+    else:invalidate_calibration(pid)
     return iid
 
 
@@ -226,7 +230,7 @@ def invalidate_calibration(pid):
 
 
 @app.post('/api/projects/{pid}/images')
-async def upload(pid,file:UploadFile=File(...)):
+async def upload(pid,file:UploadFile=File(...),split:Literal['calibration','test']='calibration'):
     load_project(pid)
     data=await file.read(12*1024*1024+1)
     if len(data)>12*1024*1024: raise HTTPException(413,'圖片上限 12 MB')
@@ -236,7 +240,9 @@ async def upload(pid,file:UploadFile=File(...)):
         image=cv2.cvtColor(np.asarray(ImageOps.exif_transpose(source).convert('RGB')),cv2.COLOR_RGB2BGR)
     except (UnidentifiedImageError,OSError,Image.DecompressionBombError) as e:
         raise ValueError('請上傳有效的 PNG、JPEG 或 WebP 圖片') from e
-    iid=add_image(pid,Path(file.filename or 'image').name[:150],image)
+    annotation=Annotation(split=split)
+    iid=add_image(pid,Path(file.filename or 'image').name[:150],image,annotation,
+                  preserve_calibration=split=='test')
     return {'id':iid}
 
 
@@ -374,15 +380,20 @@ def start_run(pid,body:RunRequest):
     if not body.target_id and body.image_ids is None and method=='dinov3' and body.split=='test' and not calibration_valid(project): raise ValueError('請先以校準集試跑並保存門檻，再評估獨立測試集')
     reference_only = len(order) == 1 and order[0].data.kind == 'reference'
     preview_id = project.golden_id if reference_only else body.image_id
+    if body.target_id and not reference_only and preview_id == project.golden_id:
+        raise ValueError('Golden 僅供正常參考圖節點使用，請選擇待測圖片')
     dataset_preview = body.all_images and not reference_only
     images=[i for i in list_images(pid) if i['id']==preview_id] if body.target_id else [i for i in list_images(pid) if i['annotation']['split']==body.split]
-    if dataset_preview:images=list_images(pid)
+    if dataset_preview:
+        images=[i for i in list_images(pid) if i['id']!=project.golden_id]
     if body.image_ids is not None:
         if len(set(body.image_ids))!=len(body.image_ids):raise ValueError('選取圖片不可重複')
         available={i['id']:i for i in list_images(pid)}
         if any(i not in available for i in body.image_ids):raise ValueError('選取圖片不存在或已移除')
         images=[available[i] for i in body.image_ids]
-    if not body.target_id and body.image_ids is None and body.split=='test' and project.calibration:
+        if body.split=='test' and any(i['annotation']['split']!='test' for i in images):
+            raise ValueError('目前門檻測試只能使用測試分組圖片')
+    if not body.target_id and body.split=='test' and project.calibration:
         used={a['id'] for a in project.calibration.get('answers',[])}
         with db() as c:
             for row in c.execute('SELECT body FROM jobs WHERE project_id=?',(pid,)).fetchall():
@@ -391,12 +402,16 @@ def start_run(pid,body:RunRequest):
                     used.update(r['image_id'] for r in previous['results'])
         if any(i['id'] in used for i in images):raise ValueError('測試集包含調整門檻時使用的圖片；請將調整樣本移至校準分組並重新校準')
     if body.target_id and not dataset_preview and not preview_id:raise ValueError('請先選擇節點試跑圖片')
-    if not images: raise ValueError('這個資料切分尚無圖片')
+    if not images:
+        if dataset_preview:
+            raise ValueError('尚無可執行的待測圖片；Golden 僅供正常參考圖節點使用')
+        raise ValueError('這個資料切分尚無圖片')
     if not body.target_id and golden and any(i['sha']==golden['sha'] for i in images): raise ValueError('Golden 不可混入校準或測試集')
     with db() as c:
         active=[json.loads(r['body']) for r in c.execute('SELECT body FROM jobs').fetchall()]
     if any(j['status'] in ('running','queued') for j in active): raise HTTPException(409,'已有工作執行中，請完成或取消後再試')
-    jid=uid(); job={'id':jid,'project_id':pid,'status':'queued','progress':0,'total':len(images),'split':'preview' if body.target_id else ('tuning' if body.image_ids is not None else body.split),
+    selected_test=body.image_ids is not None and body.split=='test'
+    jid=uid(); job={'id':jid,'project_id':pid,'status':'queued','progress':0,'total':len(images),'split':'preview' if body.target_id else ('test' if selected_test else ('tuning' if body.image_ids is not None else body.split)),
                     'fingerprint':current_fingerprint(project,body.target_id),'snapshot':project.model_dump(),'results':[], 'created':time.time(),
                     'method':method,'target_id':body.target_id,'node_outputs':[]}
     put_job(job); pool.submit(execute_job,jid,images)

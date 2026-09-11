@@ -29,6 +29,20 @@ assert.deepEqual(collect([newer, unrelated, older]), [
 assert.deepEqual(collect([older, newer, newer]), collect([older, newer]));
 assert.deepEqual(collect([older, newer], new Set(['b'])), [output('b', '/b')]);
 assert.deepEqual(collect([older, newer], new Set()), []);
+const withGolden = {
+  created: 4,
+  node_outputs: [output('golden', '/golden'), output('a', '/query')],
+};
+assert.deepEqual(
+  latestNodeOutputs(
+    [withGolden],
+    'crop',
+    'crop',
+    new Set(['golden', 'a']),
+    'golden',
+  ).map((e) => e.output),
+  [output('a', '/query')],
+);
 assert.deepEqual(
   collect([older, { created: 4, node_outputs: [] }]),
   older.node_outputs,
@@ -41,9 +55,13 @@ const references = [1, 2].map((created) => ({
   ],
 }));
 assert.deepEqual(
-  latestNodeOutputs(references, 'ref', 'reference', new Set(['golden'])).map(
-    (e) => e.output,
-  ),
+  latestNodeOutputs(
+    references,
+    'ref',
+    'reference',
+    new Set(['golden']),
+    'golden',
+  ).map((e) => e.output),
   [output('golden', '/reference-2', 'ref', 'reference')],
 );
 assert.deepEqual(

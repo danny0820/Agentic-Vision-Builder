@@ -6,6 +6,7 @@ export function latestNodeOutputs(
   nodeId: string,
   kind: Kind,
   activeImageIds: Set<string>,
+  goldenId?: string | null,
 ) {
   const latest = new Map<string, { output: NodeOutput; job: Job }>();
   for (const job of [...jobs].sort((a, b) => a.created - b.created)) {
@@ -18,6 +19,7 @@ export function latestNodeOutputs(
       if (
         output.id === nodeId &&
         output.kind === kind &&
+        (kind === 'reference' || sourceId !== goldenId) &&
         activeImageIds.has(sourceId)
       ) {
         latest.set(sourceId, {

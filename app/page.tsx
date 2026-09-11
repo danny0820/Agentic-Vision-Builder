@@ -31,10 +31,12 @@ import {
   Plus,
   Undo2,
   Download,
+  Upload,
   ScanLine,
   Sparkles,
   AlertTriangle,
   RefreshCw,
+  FolderOpen,
 } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Slider } from '@/components/ui/slider';
@@ -77,6 +79,7 @@ import InspectionNode, {
 } from '@/components/inspection-node';
 import {
   api,
+  decisionLabel,
   labels,
   nodeContracts,
   type Kind,
@@ -133,9 +136,8 @@ function Studio() {
   const [project, setProject] = useState<Project | null>(null);
   const [flow, setFlow] = useState<Flow>({ nodes: [], edges: [] });
   const [tab, setTab] = useState('flow');
-  const [batchPanel, setBatchPanel] = useState<'threshold' | 'result' | null>(
-    null,
-  );
+  const [batchPanel, setBatchPanel] = useState<'test' | 'result' | null>(null);
+  const [testUploadOpen, setTestUploadOpen] = useState(false);
   const [health, setHealth] = useState<{
     dinov3: ModelStatus;
     classifier: ModelStatus;
@@ -189,6 +191,8 @@ function Studio() {
   const [history, setHistory] = useState<Flow[]>([]);
   const uploadRef = useRef<HTMLInputElement>(null);
   const folderRef = useRef<HTMLInputElement>(null);
+  const thresholdTestRef = useRef<HTMLInputElement>(null);
+  const thresholdTestFolderRef = useRef<HTMLInputElement>(null);
   const executionLock = useRef(false);
   const [uploadProgress, setUploadProgress] = useState('');
   const importRef = useRef<HTMLInputElement>(null);
@@ -234,9 +238,13 @@ function Studio() {
   const currentPreviewSignature = project
     ? previewSignature(project, flow)
     : '';
+  const previewImages =
+    project && outputNode?.data.kind === 'reference'
+      ? project.images.filter((image) => image.id === project.golden_id)
+      : project?.images.filter((image) => image.id !== project.golden_id) || [];
   const previewEntries =
     project && outputNode?.data.kind === 'input'
-      ? project.images.map((image) => ({
+      ? previewImages.map((image) => ({
           output: {
             image_id: image.id,
             url: image.url,
@@ -251,6 +259,7 @@ function Studio() {
             outputNode.id,
             outputNode.data.kind,
             new Set(project.images.map((image) => image.id)),
+            project.golden_id,
           ).map(({ output, job: j }) => ({
             output,
             name:
@@ -410,7 +419,7 @@ function Studio() {
       nodes: f.nodes.map((n) => ({ ...n, selected: n.id === id })),
     }));
   }
-  function openBatchPanel(kind: 'threshold' | 'result') {
+  function openBatchPanel(kind: 'test' | 'result') {
     setError('');
     setMessage('');
     setBatchPanel(kind);
@@ -500,6 +509,73 @@ function Studio() {
         notify(
           `已匯入 ${ids.length} 張圖片${files.length > images.length ? `，略過 ${files.length - images.length} 個非支援檔案` : ''}`,
         );
+        if (failures.length) setError(failures.join('；'));
+      } finally {
+        setUploadProgress('');
+      }
+    });
+  }
+  async function uploadThresholdTests(files: File[]) {
+    if (!project || busy || running || !files.length) return;
+    const images = files.filter((file) =>
+      /\.(png|jpe?g|webp)$/i.test(file.name),
+    );
+    if (!images.length) {
+      setError('找不到支援的圖片，請選擇 PNG、JPEG 或 WebP。');
+      return;
+    }
+    await action(async () => {
+      try {
+        const saved = await save();
+        const ids: string[] = [];
+        const failures: string[] = [];
+        for (const [index, file] of images.entries()) {
+          setUploadProgress(
+            `上傳測試圖片 ${index + 1} / ${images.length}：${file.name}`,
+          );
+          try {
+            const form = new FormData();
+            form.append('file', file);
+            const added = await api<{ id: string }>(
+              `/projects/${saved.id}/images?split=test`,
+              'POST',
+              form,
+            );
+            ids.push(added.id);
+          } catch (err) {
+            failures.push(
+              `${file.name}：${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+        if (!ids.length)
+          throw new Error(failures.join('；') || '沒有成功上傳測試圖片');
+        await refreshDataset(saved.id);
+        const nextJob = await api<Job>(`/projects/${saved.id}/run`, 'POST', {
+          split: 'test',
+          image_ids: ids,
+        });
+        setJob(nextJob);
+        setProject((current) =>
+          current
+            ? {
+                ...current,
+                jobs: [
+                  nextJob,
+                  ...current.jobs.filter((old) => old.id !== nextJob.id),
+                ],
+              }
+            : current,
+        );
+        setThreshold(nextJob.snapshot.threshold);
+        setArea(nextJob.snapshot.min_area);
+        setEvaluation(null);
+        setResultImage('');
+        setFilter('all');
+        setSelectedImage(ids[0]);
+        setTestUploadOpen(false);
+        setBatchPanel('test');
+        notify(`已上傳 ${ids.length} 張新測試圖片，正使用目前門檻進行檢查。`);
         if (failures.length) setError(failures.join('；'));
       } finally {
         setUploadProgress('');
@@ -722,6 +798,8 @@ function Studio() {
   const filtered = results.filter(
     (r) =>
       filter === 'all' ||
+      (filter === 'normal' && r.decision === 'OK') ||
+      (filter === 'anomaly' && r.decision === 'NG') ||
       (filter === 'missed' && r.actual === 'NG' && r.decision === 'OK') ||
       (filter === 'false_positive' &&
         r.actual === 'OK' &&
@@ -754,6 +832,110 @@ function Studio() {
           void uploadImages(files);
         }}
       />
+      <input
+        hidden
+        ref={thresholdTestRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        multiple
+        onChange={(event) => {
+          const files = Array.from(event.target.files || []);
+          event.target.value = '';
+          void uploadThresholdTests(files);
+        }}
+      />
+      <input
+        hidden
+        ref={thresholdTestFolderRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        multiple
+        {...{ webkitdirectory: '', directory: '' }}
+        onChange={(event) => {
+          const files = Array.from(event.target.files || []);
+          event.target.value = '';
+          void uploadThresholdTests(files);
+        }}
+      />
+      <Dialog
+        open={testUploadOpen}
+        onOpenChange={(open) => {
+          if (!busy && !running) setTestUploadOpen(open);
+        }}
+      >
+        <DialogContent
+          className="test-upload-dialog"
+          showCloseButton={!busy && !running}
+        >
+          <div className="test-upload-heading">
+            <span className="test-upload-heading-icon">
+              <Upload size={22} aria-hidden="true" />
+            </span>
+            <div>
+              <DialogTitle>上傳新測試圖片</DialogTitle>
+              <DialogDescription>
+                選擇圖片後，立即使用目前保存的門檻進行檢查。
+              </DialogDescription>
+            </div>
+          </div>
+          <div className="test-upload-lock-note">
+            <span>測試設定已鎖定</span>
+            <strong>threshold {project?.threshold.toFixed(4)}</strong>
+            <strong>最小異常面積 {project?.min_area} px</strong>
+          </div>
+          {error && (
+            <p role="alert" className="tuner-error">
+              {error}
+            </p>
+          )}
+          <div className="test-upload-actions">
+            <StudioButton
+              type="button"
+              className="secondary test-upload-option"
+              disabled={busy || running}
+              onClick={() => {
+                setError('');
+                thresholdTestRef.current?.click();
+              }}
+            >
+              <span className="test-upload-option-icon">
+                <Images size={22} aria-hidden="true" />
+              </span>
+              <span className="test-upload-option-copy">
+                <strong>選擇圖片</strong>
+                <small>選擇單張或多張圖片</small>
+              </span>
+            </StudioButton>
+            <StudioButton
+              type="button"
+              className="secondary test-upload-option"
+              disabled={busy || running}
+              onClick={() => {
+                setError('');
+                thresholdTestFolderRef.current?.click();
+              }}
+            >
+              <span className="test-upload-option-icon">
+                <FolderOpen size={22} aria-hidden="true" />
+              </span>
+              <span className="test-upload-option-copy">
+                <strong>選擇資料夾</strong>
+                <small>一次匯入資料夾內的圖片</small>
+              </span>
+            </StudioButton>
+          </div>
+          {uploadProgress ? (
+            <output aria-live="polite" className="test-upload-progress">
+              {uploadProgress}
+            </output>
+          ) : (
+            <p className="test-upload-help">
+              支援 PNG、JPEG、WebP，每張圖片上限 12
+              MB。新圖片只用於測試，不會參與門檻調整。
+            </p>
+          )}
+        </DialogContent>
+      </Dialog>
       <header className="topbar">
         <div className="brand">
           <ScanLine /> InspectFlow <span>AI</span>
@@ -1314,9 +1496,15 @@ function Studio() {
                         <>
                           <StudioButton
                             className="secondary full"
-                            onClick={() => openBatchPanel('threshold')}
+                            disabled={busy || running}
+                            onClick={() => {
+                              setError('');
+                              setUploadProgress('');
+                              setTestUploadOpen(true);
+                            }}
                           >
-                            校準集試跑與門檻校準
+                            <Upload size={16} />
+                            上傳新測試圖片並檢查
                           </StudioButton>
                           <ThresholdTuner
                             key={project.id}
@@ -1326,8 +1514,10 @@ function Studio() {
                             onSaved={accept}
                           />
                           <p className="muted">
-                            目前 threshold：{project.threshold.toFixed(4)} ·
-                            最小異常面積：{project.min_area} px
+                            使用已保存設定：threshold{' '}
+                            {project.threshold.toFixed(4)} · 最小異常面積{' '}
+                            {project.min_area}{' '}
+                            px。新圖片只用於測試，不參與門檻調整。
                           </p>
                         </>
                       ) : node.data.kind === 'result' ? (
@@ -1521,12 +1711,14 @@ function Studio() {
           >
             <DialogContent className="batch-node-dialog">
               <DialogTitle>
-                {batchPanel === 'threshold'
-                  ? '異常門檻節點 · 批次校準'
+                {batchPanel === 'test'
+                  ? 'DINOv3 異常門檻 · 新圖片測試'
                   : '結果顯示節點 · 批次試跑與結果'}
               </DialogTitle>
               <DialogDescription>
-                在流程內完成批次試跑、校準與結果檢查。關閉視窗後工作會繼續執行，可從節點再次開啟。
+                {batchPanel === 'test'
+                  ? '使用已保存的門檻檢查這次新上傳的圖片；測試資料不會用來調整門檻。'
+                  : '在流程內完成批次試跑、校準與結果檢查。關閉視窗後工作會繼續執行，可從節點再次開啟。'}
               </DialogDescription>
               {error && (
                 <p role="alert" className="notice">
@@ -1540,49 +1732,74 @@ function Studio() {
               )}
               <ResizableWorkspace className="results-layout">
                 <aside className="panel calibration">
-                  <PanelResizeHandle side="left" label="門檻校準" />
+                  <PanelResizeHandle
+                    side="left"
+                    label={batchPanel === 'test' ? '測試設定' : '門檻校準'}
+                  />
                   <CollapsibleSection
-                    title={calibrationMode ? '門檻校準' : '流程試跑與結果'}
+                    title={
+                      batchPanel === 'test'
+                        ? '目前門檻測試'
+                        : calibrationMode
+                          ? '門檻校準'
+                          : '流程試跑與結果'
+                    }
                   >
                     <p>
-                      {calibrationMode
-                        ? '門檻越低越敏感。請同時檢查誤判與漏檢，再保存設定。'
-                        : '此流程不使用 DINOv3 異常门檻。分類與偵測請在專用節點設定類別、信心及判定規則。'}
+                      {batchPanel === 'test'
+                        ? '本次圖片只用來確認目前判定是否符合預期，不會重新校準或改動門檻。未提供人工答案時，請逐張查看正常／異常結果。'
+                        : calibrationMode
+                          ? '門檻越低越敏感。請同時檢查誤判與漏檢，再保存設定。'
+                          : '此流程不使用 DINOv3 異常门檻。分類與偵測請在專用節點設定類別、信心及判定規則。'}
                       {dirty ? ' 專案有未儲存變更，請先儲存並重新試跑。' : ''}
                     </p>
-                    <div className="toolbar vertical">
-                      <StudioButton
-                        className="primary"
-                        disabled={
-                          busy ||
-                          running ||
-                          hasAnnotationDrafts ||
-                          !project.images.some(
-                            (i) => i.annotation.split === 'calibration',
-                          )
-                        }
-                        onClick={() => run('calibration')}
-                      >
-                        <Play size={16} />
-                        試跑校準集
-                      </StudioButton>
-                      <StudioButton
-                        className="secondary"
-                        disabled={
-                          busy ||
-                          running ||
-                          hasAnnotationDrafts ||
-                          !project.images.some(
-                            (i) => i.annotation.split === 'test',
-                          ) ||
-                          (flowMethod === 'dinov3' && !project.calibration)
-                        }
-                        onClick={() => run('test')}
-                      >
-                        評估獨立測試集
-                      </StudioButton>
-                    </div>
-                    {project.jobs.length > 0 && (
+                    {batchPanel === 'test' && (
+                      <dl className="test-threshold-summary">
+                        <div>
+                          <dt>Threshold</dt>
+                          <dd>{threshold.toFixed(4)}</dd>
+                        </div>
+                        <div>
+                          <dt>最小異常面積</dt>
+                          <dd>{area} px</dd>
+                        </div>
+                      </dl>
+                    )}
+                    {batchPanel !== 'test' && (
+                      <div className="toolbar vertical">
+                        <StudioButton
+                          className="primary"
+                          disabled={
+                            busy ||
+                            running ||
+                            hasAnnotationDrafts ||
+                            !project.images.some(
+                              (i) => i.annotation.split === 'calibration',
+                            )
+                          }
+                          onClick={() => run('calibration')}
+                        >
+                          <Play size={16} />
+                          試跑校準集
+                        </StudioButton>
+                        <StudioButton
+                          className="secondary"
+                          disabled={
+                            busy ||
+                            running ||
+                            hasAnnotationDrafts ||
+                            !project.images.some(
+                              (i) => i.annotation.split === 'test',
+                            ) ||
+                            (flowMethod === 'dinov3' && !project.calibration)
+                          }
+                          onClick={() => run('test')}
+                        >
+                          評估獨立測試集
+                        </StudioButton>
+                      </div>
+                    )}
+                    {batchPanel !== 'test' && project.jobs.length > 0 && (
                       <label htmlFor="job-history">
                         歷史工作
                         <Choice
@@ -1622,16 +1839,18 @@ function Studio() {
                         本次方法：
                         {labels[job.method as Kind] || job.method}
                         <br />
-                        {job.split === 'test'
-                          ? '獨立測試，門檻鎖定'
-                          : job.split === 'tuning'
-                            ? '手動挑選的門檻調整樣本，非獨立測試'
-                            : calibrationMode
-                              ? '校準資料，可調異常門檻'
-                              : '驗證資料，使用節點判定規則'}
+                        {batchPanel === 'test'
+                          ? '新上傳圖片測試，門檻鎖定'
+                          : job.split === 'test'
+                            ? '獨立測試，門檻鎖定'
+                            : job.split === 'tuning'
+                              ? '手動挑選的門檻調整樣本，非獨立測試'
+                              : calibrationMode
+                                ? '校準資料，可調異常門檻'
+                                : '驗證資料，使用節點判定規則'}
                       </p>
                     )}
-                    {calibrationMode && (
+                    {calibrationMode && batchPanel !== 'test' && (
                       <>
                         <label>
                           差異門檻 <b>{threshold.toFixed(3)}</b>
@@ -1757,28 +1976,66 @@ function Studio() {
                   )}
                   {report && (
                     <div className="metrics">
-                      <div>
-                        <span>正常品誤判</span>
-                        <strong>
-                          {report.counts.false_positive}
-                          <small> / {report.counts.normal}</small>
-                        </strong>
-                      </div>
-                      <div>
-                        <span>瑕疵品漏檢</span>
-                        <strong>
-                          {report.counts.missed}
-                          <small> / {report.counts.defect}</small>
-                        </strong>
-                      </div>
-                      <div>
-                        <span>無法判定</span>
-                        <strong>{report.counts.unknown}</strong>
-                      </div>
-                      <div>
-                        <span>未標答案</span>
-                        <strong>{report.counts.unlabeled}</strong>
-                      </div>
+                      {batchPanel === 'test' ? (
+                        <>
+                          <div>
+                            <span>本次測試</span>
+                            <strong>{results.length}</strong>
+                          </div>
+                          <div>
+                            <span>判定正常</span>
+                            <strong>
+                              {
+                                results.filter((r) => r.decision === 'OK')
+                                  .length
+                              }
+                            </strong>
+                          </div>
+                          <div>
+                            <span>判定異常</span>
+                            <strong>
+                              {
+                                results.filter((r) => r.decision === 'NG')
+                                  .length
+                              }
+                            </strong>
+                          </div>
+                          <div>
+                            <span>無法判定</span>
+                            <strong>
+                              {
+                                results.filter((r) => r.decision === 'UNKNOWN')
+                                  .length
+                              }
+                            </strong>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div>
+                            <span>正常品誤判</span>
+                            <strong>
+                              {report.counts.false_positive}
+                              <small> / {report.counts.normal}</small>
+                            </strong>
+                          </div>
+                          <div>
+                            <span>瑕疵品漏檢</span>
+                            <strong>
+                              {report.counts.missed}
+                              <small> / {report.counts.defect}</small>
+                            </strong>
+                          </div>
+                          <div>
+                            <span>無法判定</span>
+                            <strong>{report.counts.unknown}</strong>
+                          </div>
+                          <div>
+                            <span>未標答案</span>
+                            <strong>{report.counts.unlabeled}</strong>
+                          </div>
+                        </>
+                      )}
                     </div>
                   )}
                   {job && (
@@ -1789,15 +2046,27 @@ function Studio() {
                           label="結果篩選"
                           value={filter}
                           onChange={setFilter}
-                          options={[
-                            { value: 'all', label: '全部結果' },
-                            {
-                              value: 'false_positive',
-                              label: '只看正常品誤判',
-                            },
-                            { value: 'missed', label: '只看瑕疵漏檢' },
-                            { value: 'unknown', label: '無法判定' },
-                          ]}
+                          options={
+                            batchPanel === 'test'
+                              ? [
+                                  { value: 'all', label: '全部結果' },
+                                  { value: 'normal', label: '只看正常' },
+                                  { value: 'anomaly', label: '只看異常' },
+                                  { value: 'unknown', label: '無法判定' },
+                                ]
+                              : [
+                                  { value: 'all', label: '全部結果' },
+                                  {
+                                    value: 'false_positive',
+                                    label: '只看正常品誤判',
+                                  },
+                                  {
+                                    value: 'missed',
+                                    label: '只看瑕疵漏檢',
+                                  },
+                                  { value: 'unknown', label: '無法判定' },
+                                ]
+                          }
                         />
                       </div>
                       <CollapsibleSection title={'檢查圖片'}>
@@ -1814,9 +2083,13 @@ function Studio() {
                                 alt={r.name}
                               />
                               <span className={`verdict ${r.decision}`}>
-                                {r.decision}
+                                {decisionLabel(r.decision)}
                               </span>
-                              <small>答案 {r.actual}</small>
+                              <small>
+                                {batchPanel === 'test'
+                                  ? '待人工確認'
+                                  : `答案 ${r.actual}`}
+                              </small>
                             </StudioButton>
                           ))}
                         </div>
@@ -1854,19 +2127,7 @@ function Studio() {
                             </div>
                           ) : (
                             <>
-                              <div className="comparison">
-                                <figure>
-                                  {/* eslint-disable-next-line next/no-img-element -- Local inspection results preserve original image pixels. */}
-                                  <img
-                                    src={`/api/projects/${project.id}/images/${job.snapshot.golden_id || result.image_id}/file`}
-                                    alt="此次試跑使用的 Golden"
-                                  />
-                                  <figcaption>
-                                    {job.snapshot.golden_id
-                                      ? 'Golden · 本次工作參考品'
-                                      : '原始輸入影像'}
-                                  </figcaption>
-                                </figure>
+                              <div className="comparison result-comparison">
                                 <figure>
                                   {/* eslint-disable-next-line next/no-img-element -- Local inspection results preserve original image pixels. */}
                                   <img
@@ -1881,6 +2142,15 @@ function Studio() {
                                     }
                                     alt="目前檢測結果"
                                   />
+                                  {(result.decision === 'OK' ||
+                                    result.decision === 'NG') && (
+                                    <output
+                                      className={`result-image-status ${result.decision}`}
+                                      aria-label={`檢測結果：${decisionLabel(result.decision)}`}
+                                    >
+                                      {decisionLabel(result.decision)}
+                                    </output>
+                                  )}
                                   <figcaption>
                                     {view === 'original'
                                       ? '原圖'
@@ -1910,7 +2180,8 @@ function Studio() {
                                 {result.anomaly_pixels !== undefined && (
                                   <>異常面積 {result.anomaly_pixels} px · </>
                                 )}
-                                判定 {result.decision} · 原始試跑 {result.ms} ms
+                                判定 {decisionLabel(result.decision)} · 原始試跑{' '}
+                                {result.ms} ms
                               </p>
                               {result.detections && (
                                 <p>

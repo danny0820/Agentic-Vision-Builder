@@ -73,7 +73,7 @@ export default function NodeOperationDialog(props: Props) {
           : '尚未框選定位模板'
         : node.data.kind === 'input'
           ? `資料集共 ${project.images.length} 張圖片`
-          : ['reference', 'dinov3', 'pixel_compare'].includes(node.data.kind)
+          : node.data.kind === 'reference'
             ? `參考圖：${project.images.find((i) => i.id === project.golden_id)?.name || '尚未選擇'}`
             : '在操作視窗中設定此節點的參數。';
   return (
@@ -101,7 +101,7 @@ export default function NodeOperationDialog(props: Props) {
           {node.data.kind === 'crop'
             ? '選擇圖片，在大圖上拖曳框選檢查範圍。ROI 會以相同比例套用到流程中的圖片。'
             : node.data.kind === 'align'
-              ? '在正常參考圖上框選清晰、穩定的定位特徵。此定位只校正平移，不處理旋轉或透視。'
+              ? '在待測圖上框選與正常參考圖位置相同的穩定特徵。此定位只校正平移，不處理旋轉或透視。'
               : '完成設定後按「套用並保存」。取消或關閉視窗會捨棄本次設定變更。'}
         </DialogDescription>
         {open && (
@@ -139,14 +139,17 @@ function OperationForm({
 }) {
   const kind = node.data.kind;
   const spatial = kind === 'crop' || kind === 'align';
-  const usesGolden = ['reference', 'align', 'dinov3', 'pixel_compare'].includes(
-    kind,
+  const usesGolden = kind === 'reference';
+  const previewImages = project.images.filter(
+    (image) => image.id !== project.golden_id,
   );
   const [data, setData] = useState(() => ({ ...node.data }));
   const [goldenId, setGoldenId] = useState(project.golden_id || '');
   const [imageId, setImageId] = useState(
-    kind === 'crop'
-      ? project.golden_id || selectedImage || project.images[0]?.id || ''
+    spatial
+      ? previewImages.some((image) => image.id === selectedImage)
+        ? selectedImage
+        : previewImages[0]?.id || ''
       : selectedImage,
   );
   const [rect, setRect] = useState<Rect | null>(
@@ -272,26 +275,21 @@ function OperationForm({
       {spatial ? (
         <ResizableWorkspace className="operation-region-layout">
           <section className="operation-canvas" aria-label="區域框選工作區">
-            {kind === 'align' ? (
-              referencePicker
-            ) : (
-              <label>
-                框選用圖片
-                <select
-                  value={imageId}
-                  disabled={locked}
-                  onChange={(e) => setImageId(e.target.value)}
-                >
-                  <option value="">請選擇圖片</option>
-                  {project.images.map((i) => (
-                    <option value={i.id} key={i.id}>
-                      {i.name}
-                      {i.id === project.golden_id ? ' · Golden' : ''}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
+            <label>
+              {kind === 'align' ? '定位預覽圖片' : '框選用圖片'}
+              <select
+                value={imageId}
+                disabled={locked}
+                onChange={(e) => setImageId(e.target.value)}
+              >
+                <option value="">請選擇待測圖片</option>
+                {previewImages.map((i) => (
+                  <option value={i.id} key={i.id}>
+                    {i.name}
+                  </option>
+                ))}
+              </select>
+            </label>
             {image ? (
               <fieldset disabled={locked} className="operation-editor">
                 <RegionEditor
@@ -307,7 +305,7 @@ function OperationForm({
             ) : (
               <div className="operation-empty">
                 {kind === 'align'
-                  ? '請先選擇正常參考圖，再框選定位模板。若沒有可選圖片，請到資料與標註將正常圖片標為 OK／正常參考。'
+                  ? '請先從影像輸入節點加入待測圖片，再框選與正常參考圖相同位置的定位模板。'
                   : '尚無可框選圖片。請先從影像輸入節點上傳圖片。'}
               </div>
             )}

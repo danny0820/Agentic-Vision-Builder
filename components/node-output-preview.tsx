@@ -1,9 +1,15 @@
 'use client';
 import { useState } from 'react';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
-import { labels, type Kind, type NodeOutput } from '@/lib/inspection';
+import {
+  decisionLabel,
+  labels,
+  type Kind,
+  type NodeOutput,
+} from '@/lib/inspection';
 
-type PreviewImage = Pick<NodeOutput, 'image_id' | 'url' | 'kind'>;
+type PreviewImage = Pick<NodeOutput, 'image_id' | 'url' | 'kind'> &
+  Partial<Pick<NodeOutput, 'payload'>>;
 
 export default function NodeOutputPreview({
   kind,
@@ -49,10 +55,10 @@ export default function NodeOutputPreview({
         ) : (
           <output className="node-output-empty">
             {kind === 'input'
-              ? '尚未上傳圖片'
+              ? '尚無待測圖片'
               : running
                 ? '等待此節點輸出圖片…'
-                : '此節點尚無輸出圖片'}
+                : '此節點尚無待測圖輸出'}
           </output>
         )}
       </div>
@@ -93,16 +99,33 @@ export default function NodeOutputPreview({
 
 function OutputImage({ output }: { output: PreviewImage }) {
   const [failed, setFailed] = useState(false);
+  const decision = output.payload?.decision;
+  const status =
+    output.kind === 'result' && decision === 'OK'
+      ? { label: decisionLabel(decision), tone: 'OK' }
+      : output.kind === 'result' && decision === 'NG'
+        ? { label: decisionLabel(decision), tone: 'NG' }
+        : null;
   return failed ? (
     <output className="node-output-empty">無法載入這張輸出圖片</output>
   ) : (
-    // Input displays dataset originals; other nodes display generated outputs.
-    // eslint-disable-next-line next/no-img-element
-    <img
-      src={output.url}
-      alt={`${labels[output.kind]}實際輸出`}
-      draggable={false}
-      onError={() => setFailed(true)}
-    />
+    <>
+      {/* Input displays dataset originals; other nodes display generated outputs. */}
+      {/* eslint-disable-next-line next/no-img-element */}
+      <img
+        src={output.url}
+        alt={`${labels[output.kind]}實際輸出`}
+        draggable={false}
+        onError={() => setFailed(true)}
+      />
+      {status && (
+        <output
+          className={`result-image-status ${status.tone}`}
+          aria-label={`檢測結果：${status.label}`}
+        >
+          {status.label}
+        </output>
+      )}
+    </>
   );
 }
