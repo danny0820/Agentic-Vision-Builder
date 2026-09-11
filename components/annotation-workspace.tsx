@@ -65,7 +65,8 @@ const handles: ResizeHandle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 const splits = {
   reference: '正常參考',
   train: '訓練資料',
-  calibration: '校準／驗證',
+  validation: '模型驗證',
+  calibration: '品質校準',
   test: '獨立測試',
 };
 
@@ -77,7 +78,13 @@ export default function AnnotationWorkspace(props: Props) {
   const asset = project.images.find((i) => i.id === selectedId);
   const annotation = asset ? drafts[asset.id] || asset.annotation : undefined;
   const [tool, setTool] = useState<'select' | 'box'>('box');
-  const [mode, setMode] = useState<'yolo' | 'review'>('yolo');
+  const [mode, setMode] = useState<'yolo' | 'review' | 'classification'>(
+    project.method === 'classifier'
+      ? 'classification'
+      : project.method === 'patchcore'
+        ? 'review'
+        : 'yolo',
+  );
   const [selected, setSelected] = useState(-1);
   const [label, setLabel] = useState('刮痕');
   const [zoom, setZoom] = useState<number | null>(null);
@@ -319,12 +326,14 @@ export default function AnnotationWorkspace(props: Props) {
       <header className="panel label-heading">
         <div>
           <h2>資料與標註</h2>
-          <p className="muted">上傳資料集，選擇物件框選或整張圖片品質審核。</p>
+          <p className="muted">
+            類別、物件標註與品質答案各自保存；訓練、驗證、校準及測試資料分開使用。
+          </p>
         </div>
         <Tabs
           value={mode}
           onValueChange={(value) => {
-            setMode(value as 'yolo' | 'review');
+            setMode(value as 'yolo' | 'review' | 'classification');
             setGesture(null);
             setPreview(null);
             setSelected(-1);
@@ -339,6 +348,9 @@ export default function AnnotationWorkspace(props: Props) {
           }}
         >
           <TabsList aria-label="標註模式">
+            <TabsTrigger value="classification" disabled={busy}>
+              整圖分類標註
+            </TabsTrigger>
             <TabsTrigger value="yolo" disabled={busy}>
               YOLO 物件標註
             </TabsTrigger>
@@ -422,13 +434,15 @@ export default function AnnotationWorkspace(props: Props) {
                     <span>
                       <strong>{i.name}</strong>
                       <small>
-                        {mode === 'yolo'
-                          ? `${ann.boxes.length} 框`
-                          : ann.label === 'OK'
-                            ? '正常'
-                            : ann.label === 'NG'
-                              ? '異常'
-                              : '待審核'}
+                        {mode === 'classification'
+                          ? ann.classification_label || '待標類別'
+                          : mode === 'yolo'
+                            ? `${ann.boxes.length} 框`
+                            : ann.label === 'OK'
+                              ? '正常'
+                              : ann.label === 'NG'
+                                ? '異常'
+                                : '待審核'}
                         {pending ? ' · 未儲存' : ''}
                       </small>
                     </span>
@@ -683,9 +697,11 @@ export default function AnnotationWorkspace(props: Props) {
             <p className="muted">
               {mode === 'yolo'
                 ? '拖曳新增框；選取框可移動、縮放。B 畫框 · V 選取 · Delete 刪除 · Ctrl+Z 復原 · Ctrl+S 儲存。'
-                : '點選「正常」或「異常」會自動儲存並跳到下一張待審圖片。可從左側選圖修改判定。'}
+                : mode === 'classification'
+                  ? '輸入整圖分類類別，按「儲存並下一張」繼續。分類類別與品質答案各自保存。'
+                  : '點選「正常」或「異常」會自動儲存並跳到下一張待審圖片。可從左側選圖修改判定。'}
             </p>
-            {mode === 'yolo' && (
+            {
               <div className="label-savebar">
                 <button
                   className="primary save-action"
@@ -710,7 +726,7 @@ export default function AnnotationWorkspace(props: Props) {
                   切換圖片／頁籤會保留草稿，關閉頁面前請儲存。
                 </span>
               </div>
-            )}
+            }
           </>
         ) : (
           <div className="empty-state">
@@ -727,10 +743,104 @@ export default function AnnotationWorkspace(props: Props) {
       <aside className="panel label-properties">
         <PanelResizeHandle side="right" label="標註設定" />
         <CollapsibleSection
-          title={mode === 'yolo' ? '物件類別與標註' : '整張圖片品質'}
+          title={
+            mode === 'yolo'
+              ? '物件類別與標註'
+              : mode === 'classification'
+                ? '整圖分類標籤'
+                : '整張圖片品質'
+          }
         >
           {asset && annotation ? (
             <>
+              <label htmlFor="annotation-shared-split">
+                資料切分
+                <Choice
+                  id="annotation-shared-split"
+                  label="資料切分"
+                  value={annotation.split}
+                  disabled={busy || asset.id === project.golden_id}
+                  onChange={(value) =>
+                    commit({
+                      ...annotation,
+                      split: value as Annotation['split'],
+                    })
+                  }
+                  options={Object.entries(splits).map(([value, label]) => ({
+                    value,
+                    label,
+                  }))}
+                />
+              </label>
+              <label>
+                零件／批次群組
+                <input
+                  value={annotation.group}
+                  maxLength={100}
+                  disabled={busy}
+                  onChange={(e) =>
+                    commit({ ...annotation, group: e.target.value })
+                  }
+                  placeholder="同一零件使用同一群組"
+                />
+              </label>
+              {mode === 'classification' && (
+                <>
+                  <label>
+                    整張圖片的分類類別
+                    <input
+                      value={annotation.classification_label || ''}
+                      maxLength={80}
+                      disabled={busy}
+                      list="whole-image-classes"
+                      placeholder="例如：正常、刮傷、髒污"
+                      onChange={(e) =>
+                        commit({
+                          ...annotation,
+                          classification_label: e.target.value || null,
+                        })
+                      }
+                    />
+                  </label>
+                  <datalist id="whole-image-classes">
+                    {[
+                      ...new Set(
+                        project.images
+                          .map(
+                            (i) =>
+                              (drafts[i.id] || i.annotation)
+                                .classification_label,
+                          )
+                          .filter(Boolean),
+                      ),
+                    ].map((c) => (
+                      <option key={c} value={c!}>
+                        {c}
+                      </option>
+                    ))}
+                  </datalist>
+                  <p className="muted">
+                    這個類別用於訓練分類模型。OK／NG
+                    是獨立的品質答案，請到品質審核頁設定。
+                  </p>
+                </>
+              )}
+              {mode === 'yolo' && (
+                <label className="operation-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={annotation.detection_reviewed || false}
+                    disabled={busy}
+                    onChange={(e) =>
+                      commit({
+                        ...annotation,
+                        detection_reviewed: e.target.checked,
+                      })
+                    }
+                  />
+                  已完成物件框審核（無物件也需勾選）
+                </label>
+              )}
               {mode === 'review' && (
                 <>
                   <output className="review-progress" aria-live="polite">
@@ -831,38 +941,6 @@ export default function AnnotationWorkspace(props: Props) {
                       此圖已被流程指定為正常參考；更改切分前，請先在流程解除參考設定並儲存。
                     </p>
                   )}
-                  <label htmlFor="annotation-data-split">
-                    資料切分
-                    <Choice
-                      id="annotation-data-split"
-                      label="資料切分"
-                      value={annotation.split}
-                      disabled={busy || asset.id === project.golden_id}
-                      onChange={(value) =>
-                        commit({
-                          ...annotation,
-                          split: value as Annotation['split'],
-                        })
-                      }
-                      options={Object.entries(splits).map(([value, label]) => ({
-                        value,
-                        label,
-                      }))}
-                    />
-                  </label>
-                  <label>
-                    零件／批次群組
-                    <input
-                      value={annotation.group}
-                      maxLength={100}
-                      disabled={busy}
-                      onChange={(e) =>
-                        commit({ ...annotation, group: e.target.value })
-                      }
-                      placeholder="同一零件使用同一群組"
-                    />
-                  </label>
-
                   <CollapsibleSection
                     title={`標註清單 · ${annotation.boxes.length}`}
                   >

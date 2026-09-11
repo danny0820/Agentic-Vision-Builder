@@ -11,6 +11,7 @@ export const NodeExecutionContext = createContext<{
   running: boolean;
   canRun: boolean;
   canRunReference: boolean;
+  mode: 'train' | 'inference';
 }>({
   run: () => {},
   show: () => {},
@@ -18,6 +19,7 @@ export const NodeExecutionContext = createContext<{
   running: false,
   canRun: false,
   canRunReference: false,
+  mode: 'inference',
 });
 export default function InspectionNode({
   id,
@@ -25,25 +27,27 @@ export default function InspectionNode({
   selected,
 }: NodeProps<InspectNode>) {
   const context = useContext(NodeExecutionContext);
-  const color =
-    data.kind === 'dinov3'
-      ? 'violet'
-      : data.kind === 'threshold'
-        ? 'amber'
-        : 'teal';
+  const color = ['patchcore', 'feature_extract', 'memory_bank'].includes(
+    data.kind,
+  )
+    ? 'violet'
+    : data.kind === 'threshold'
+      ? 'amber'
+      : 'teal';
   return (
     <div
       className={`inspection-node executable ${color} ${selected ? 'selected' : ''}`}
     >
-      {!['input', 'reference'].includes(data.kind) && (
-        <Handle type="target" position={Position.Left} />
-      )}
-      {data.kind === 'dinov3' && (
+      {!['input', 'reference', 'train_input'].includes(data.kind) &&
+        !(data.kind === 'memory_bank' && context.mode === 'inference') && (
+          <Handle type="target" position={Position.Left} />
+        )}
+      {data.kind === 'patchcore' && (
         <Handle
-          id="reference"
+          id="memory"
           type="target"
           position={Position.Top}
-          aria-label="正常參考圖輸入"
+          aria-label="Memory Bank 輸入"
         />
       )}
       <div className="node-heading">
@@ -80,7 +84,7 @@ export default function InspectionNode({
           {context.shownNodeId === id ? '收合' : '顯示'}
         </button>
       </div>
-      {data.kind !== 'result' && (
+      {!['result', 'publish'].includes(data.kind) && (
         <Handle type="source" position={Position.Right} />
       )}
     </div>

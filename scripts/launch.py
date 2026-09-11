@@ -19,7 +19,7 @@ if (project/'.env').exists():
     for line in (project/'.env').read_text(encoding='utf-8').splitlines():
         if not line.strip() or line.lstrip().startswith('#') or '=' not in line:continue
         key,value=line.split('=',1)
-        if key.strip() in ('DINO_MODEL_PATH','DETECTOR_MODEL_PATH','CLASSIFIER_MODEL_PATH','OLLAMA_MODEL','OLLAMA_URL','INSPECTFLOW_DATA'):
+        if key.strip() in ('PATCHCORE_MODEL_PATH','DETECTOR_MODEL_PATH','CLASSIFIER_MODEL_PATH','OLLAMA_MODEL','OLLAMA_URL','INSPECTFLOW_DATA'):
             env[key.strip()]=value.strip().strip('"').strip("'")
 node=shutil.which('node')
 if not node:

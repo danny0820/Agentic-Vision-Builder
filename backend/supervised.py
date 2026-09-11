@@ -1,54 +1,104 @@
-"""Optional, local-only Ultralytics inference. No training and no weight downloads."""
-from pathlib import Path
-import os
+"""Optional local Ultralytics inference using immutable version checkpoints."""
+
 import hashlib
+import os
+from pathlib import Path
+import threading
 
-MODELS={}
+import cv2
 
+from .training_data import resize_roi
 
-def model_signature(kind):
-    value=os.getenv('DETECTOR_MODEL_PATH' if kind=='detector' else 'CLASSIFIER_MODEL_PATH','')
-    p=Path(value)
-    return hashlib.sha256(repr((value,p.stat().st_size,p.stat().st_mtime_ns) if value and p.is_file() else value).encode()).hexdigest()
-
-
-def load_model(kind):
-    from .vision import NotReady
-    key='DETECTOR_MODEL_PATH' if kind=='detector' else 'CLASSIFIER_MODEL_PATH'
-    path=os.getenv(key,'')
-    if not path or not Path(path).is_file():raise NotReady(f'尚未設定 {key}。請提供已訓練、可信任的本機模型檔案；不會自動下載通用模型')
-    try:from ultralytics import YOLO
-    except ImportError as e:raise NotReady('請安裝 requirements-supervised.txt 啟用分類／偵測推論') from e
-    signature=model_signature(kind)
-    if kind not in MODELS or MODELS[kind][0]!=signature:
-        model=YOLO(path)
-        if model.task!=('detect' if kind=='detector' else 'classify'):raise NotReady('模型工作類型不符，請使用對應的偵測或分類模型')
-        MODELS[kind]=(signature,model)
-    return MODELS[kind][1]
+MODELS = {}
+MODEL_LOCK = threading.RLock()
 
 
-def status(kind):
+def _model_path(kind, model_path=None):
+    if kind not in ('classifier', 'detector'):
+        raise ValueError('模型工作類型不符')
     key = 'DETECTOR_MODEL_PATH' if kind == 'detector' else 'CLASSIFIER_MODEL_PATH'
-    path = Path(os.getenv(key, ''))
-    loaded = kind in MODELS and MODELS[kind][0] == model_signature(kind)
-    model = MODELS[kind][1] if loaded else None
-    names = getattr(model, 'names', {})
-    classes = list(names.values()) if isinstance(names, dict) else list(names)
-    demo = path.name in ('yolo11n.pt', 'yolo11n-cls.pt')
-    return {'configured': path.is_file(), 'loaded': loaded, 'classes': classes,
-            'model': path.name if path.is_file() else '', 'demo': demo,
-            'message': '已驗證可載入' if loaded else ('已設定；請驗證模型' if path.is_file() else f'尚未設定 {key}')}
+    value = str(model_path) if model_path is not None else os.getenv(key, '')
+    return key, value, Path(value)
 
 
-def predict(kind,image,size):
+def model_signature(kind, model_path=None):
+    _, value, path = _model_path(kind, model_path)
+    digest = hashlib.sha256()
+    digest.update(value.encode())
+    if value and path.is_file():
+        with path.open('rb') as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                digest.update(chunk)
+    return digest.hexdigest()
+
+
+def load_model(kind, model_path=None, device='cpu'):
     from .vision import NotReady
-    model = load_model(kind)
-    result=model.predict(source=image,imgsz=size,conf=.001,verbose=False,save=False,device='cpu')[0]
-    if kind=='classifier':
-        if result.probs is None:raise NotReady('分類模型未回傳類別機率')
-        probs=result.probs.data.cpu().numpy()
-        return {'classes':[{'name':str(result.names[i]),'confidence':float(p)} for i,p in enumerate(probs)]}
-    if result.boxes is None:raise NotReady('偵測模型未回傳方框資料')
-    return {'detections':[{'bbox':[float(v) for v in box.xyxy[0].cpu().numpy()],
-                           'name':str(result.names[int(box.cls.item())]),'confidence':float(box.conf.item())}
-                          for box in result.boxes]}
+    key, value, path = _model_path(kind, model_path)
+    if not value or not path.is_file():
+        raise NotReady(f'尚未設定 {key}。請提供已訓練、可信任的本機模型檔案；不會自動下載通用模型')
+    try:
+        from ultralytics import YOLO
+    except ImportError as exc:
+        raise NotReady('請安裝 requirements-supervised.txt 啟用分類／偵測訓練與推論') from exc
+    signature = model_signature(kind, model_path)
+    cache_key = (kind, str(path.resolve()), str(device))
+    with MODEL_LOCK:
+        if cache_key not in MODELS or MODELS[cache_key][0] != signature:
+            try:
+                model = YOLO(value)
+            except Exception as exc:
+                raise NotReady(f'無法載入本機模型：{exc}') from exc
+            if model.task != ('detect' if kind == 'detector' else 'classify'):
+                raise NotReady('模型工作類型不符，請使用對應的偵測或分類模型')
+            MODELS[cache_key] = (signature, model)
+        return MODELS[cache_key][1]
+
+
+def status(kind, model_path=None, device='cpu'):
+    key, value, path = _model_path(kind, model_path)
+    cache_key = (kind, str(path.resolve()), str(device))
+    loaded = cache_key in MODELS and MODELS[cache_key][0] == model_signature(kind, model_path)
+    model = MODELS[cache_key][1] if loaded else None
+    names = getattr(model, 'names', {})
+    classes = [str(names[k]) for k in sorted(names)] if isinstance(names, dict) else list(names)
+    configured = bool(value) and path.is_file()
+    return {
+        'configured': configured, 'loaded': loaded, 'classes': classes,
+        'model': path.name if configured else '',
+        'demo': path.name in ('yolo11n.pt', 'yolo11n-cls.pt'),
+        'message': '已驗證可載入' if loaded else ('已設定；請驗證模型' if configured else f'尚未設定 {key}'),
+    }
+
+
+def predict(kind, image, size, model_path=None, device='cpu', iou=.7):
+    from .vision import NotReady
+    # Preserve the legacy adapter entry point for old read-only result workflows.
+    model = load_model(kind) if model_path is None and device == 'cpu' else load_model(kind, model_path, device)
+    height, width = image.shape[:2]
+    prepared = resize_roi(image, size)
+    source = prepared
+    if kind == 'classifier' and model_path is not None:
+        # Tensor input bypasses Ultralytics' RandomResizedCrop/CenterCrop and
+        # checkpoint-specific transforms. It matches exported full-ROI training.
+        import torch
+        rgb = cv2.cvtColor(prepared, cv2.COLOR_BGR2RGB)
+        source = torch.from_numpy(rgb.transpose(2, 0, 1).copy()).float().div_(255).unsqueeze(0)
+    options = {'iou': iou} if kind == 'detector' else {}
+    with MODEL_LOCK:  # Ultralytics reuses mutable predictor state.
+        result = model.predict(source=source, imgsz=size, conf=.001, verbose=False, save=False, device=device, **options)[0]
+    if kind == 'classifier':
+        if result.probs is None:
+            raise NotReady('分類模型未回傳類別機率')
+        probs = result.probs.data.cpu().numpy()
+        return {'classes': [{'name': str(result.names[i]), 'confidence': float(p)} for i, p in enumerate(probs)]}
+    if result.boxes is None:
+        raise NotReady('偵測模型未回傳方框資料')
+    detections = []
+    for box in result.boxes:
+        x1, y1, x2, y2 = (float(v) for v in box.xyxy[0].cpu().numpy())
+        detections.append({
+            'bbox': [x1 * width / size, y1 * height / size, x2 * width / size, y2 * height / size],
+            'name': str(result.names[int(box.cls.item())]), 'confidence': float(box.conf.item()),
+        })
+    return {'detections': detections}

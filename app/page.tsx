@@ -1,10 +1,7 @@
 'use client';
+/* eslint-disable next/no-img-element -- Local dataset and inference images retain original pixels. */
 import '../instrumentation-client';
-import ResizableWorkspace, {
-  PanelResizeHandle,
-} from '@/components/resizable-workspace';
-import CollapsibleSection from '@/components/collapsible-section';
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -13,18 +10,18 @@ import {
   MiniMap,
   NodeToolbar,
   Position,
-  addEdge,
   applyNodeChanges,
   applyEdgeChanges,
+  addEdge,
   useReactFlow,
   type NodeChange,
   type EdgeChange,
   type Connection,
+  type Viewport,
 } from '@xyflow/react';
 import {
   Workflow,
   Images,
-  SlidersHorizontal,
   Settings2,
   Play,
   Save,
@@ -33,38 +30,21 @@ import {
   Download,
   Upload,
   ScanLine,
-  Sparkles,
-  AlertTriangle,
   RefreshCw,
-  FolderOpen,
+  Trash2,
+  LockKeyhole,
+  ArrowRight,
+  XCircle,
+  Sparkles,
 } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Slider } from '@/components/ui/slider';
-import { Progress } from '@/components/ui/progress';
 import {
   Dialog,
   DialogContent,
   DialogTitle,
   DialogDescription,
 } from '@/components/ui/dialog';
-import {
-  Table,
-  TableHeader,
-  TableRow,
-  TableHead,
-  TableBody,
-  TableCell,
-} from '@/components/ui/table';
-import {
-  AlertDialog,
-  AlertDialogContent,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogCancel,
-  AlertDialogAction,
-} from '@/components/ui/alert-dialog';
+import { Progress } from '@/components/ui/progress';
 import StudioButton from '@/components/studio-button';
 import WorkflowPresets from '@/components/workflow-presets';
 import NodeIcon from '@/components/node-icon';
@@ -72,304 +52,262 @@ import { Choice } from '@/components/inspection-controls';
 import NodeOperationDialog from '@/components/node-operation-dialog';
 import AnnotationWorkspace from '@/components/annotation-workspace';
 import NodeOutputPreview from '@/components/node-output-preview';
-import { latestNodeOutputs } from '@/lib/node-preview-history';
-import ThresholdTuner from '@/components/threshold-tuner';
 import InspectionNode, {
   NodeExecutionContext,
 } from '@/components/inspection-node';
+import TrainingPanel from '@/components/training-panel';
+import InspectionReport from '@/components/inspection-report';
+import CollapsibleSection from '@/components/collapsible-section';
+import ResizableWorkspace, {
+  PanelResizeHandle,
+} from '@/components/resizable-workspace';
+import { latestNodeOutputs } from '@/lib/node-preview-history';
 import {
   api,
-  decisionLabel,
   labels,
   nodeContracts,
+  decisionLabel,
+  defaultTraining,
+  methods,
+  type Project,
+  type Method,
+  type WorkspaceMode,
+  type Workspace,
+  type Flow,
   type Kind,
   type InspectNode,
-  type Flow,
-  type Project,
   type Asset,
   type Annotation,
   type Job,
+  type TrainingArtifact,
+  type InspectionVersion,
   type Plan,
-  type Report,
 } from '@/lib/inspection';
 import '@xyflow/react/dist/style.css';
-
-// Node execution and preview controls share the editor state through context.
 const nodeTypes = { inspection: InspectionNode };
-const methodOptions = [
-  { value: 'auto', label: '根據需求選擇' },
-  { value: 'dinov3', label: 'DINOv3 異常比對' },
-  { value: 'pixel_compare', label: '像素差異（非 AI）' },
-  { value: 'detector', label: '物件偵測流程' },
-  { value: 'classifier', label: '分類流程' },
-];
 type ModelStatus = {
   configured: boolean;
   loaded: boolean;
   message: string;
-  classes?: string[];
   model?: string;
+  classes?: string[];
   demo?: boolean;
 };
-type PreviewHistory = { projectId: string; jobs: Job[] };
-function mergePreviewHistory(
-  previous: PreviewHistory | null,
-  projectId: string,
-  jobs: Job[],
-): PreviewHistory {
-  const merged = new Map(
-    (previous?.projectId === projectId ? previous.jobs : []).map((j) => [
-      j.id,
-      j,
-    ]),
-  );
-  for (const job of jobs) {
-    if (job.split === 'preview') merged.set(job.id, job);
-  }
+type Health = Partial<Record<Method, ModelStatus>>;
+const active = (job: Job | null | undefined) =>
+  !!job && ['queued', 'running'].includes(job.status);
+const time = (stamp: number) => new Date(stamp * 1000).toLocaleString();
+function workspaceOf(p: Project, workflow = p.workflow): Workspace {
   return {
-    projectId,
-    jobs: [...merged.values()].sort((a, b) => a.created - b.created),
+    workflow,
+    roi: p.roi,
+    template_roi: p.template_roi,
+    golden_id: p.golden_id,
+    threshold: p.threshold,
+    pixel_threshold: p.pixel_threshold ?? p.threshold,
+    min_area: p.min_area,
+    training: { ...defaultTraining, ...p.training },
   };
+}
+function normalize(p: Project): Project {
+  return {
+    ...p,
+    method: p.method || 'patchcore',
+    mode: p.mode || 'train',
+    training: { ...defaultTraining, ...p.training },
+    workspaces: p.workspaces || {},
+    active_versions: p.active_versions || {},
+    pixel_threshold: p.pixel_threshold ?? p.threshold,
+    jobs: p.jobs || [],
+    images: p.images || [],
+  };
+}
+function signature(p: Project, f: Flow) {
+  return JSON.stringify({
+    method: p.method,
+    mode: p.mode,
+    version: p.active_versions?.[p.method],
+    roi: p.roi,
+    golden: p.golden_id,
+    template: p.template_roi,
+    threshold: p.threshold,
+    pixel: p.pixel_threshold,
+    area: p.min_area,
+    nodes: f.nodes.map((n) => ({ id: n.id, data: n.data })),
+    edges: f.edges.map((e) => [e.source, e.target, e.targetHandle]),
+  });
 }
 function Studio() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [project, setProject] = useState<Project | null>(null);
   const [flow, setFlow] = useState<Flow>({ nodes: [], edges: [] });
+  const [health, setHealth] = useState<Health | null>(null);
   const [tab, setTab] = useState('flow');
-  const [batchPanel, setBatchPanel] = useState<'test' | 'result' | null>(null);
-  const [testUploadOpen, setTestUploadOpen] = useState(false);
-  const [health, setHealth] = useState<{
-    dinov3: ModelStatus;
-    classifier: ModelStatus;
-    detector: ModelStatus;
-    agent: { mode: string; message: string };
-  } | null>(null);
   const [busy, setBusy] = useState(true);
-  const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
   const [dirty, setDirty] = useState(false);
-  const [name, setName] = useState('');
-  const [showCreate, setShowCreate] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
-  const [outputNodeId, setOutputNodeId] = useState<string | null>(null);
-  const [previewHistory, setPreviewHistory] = useState<PreviewHistory | null>(
-    null,
-  );
+  const [shown, setShown] = useState<string | null>(null);
   const [selectedImage, setSelectedImage] = useState('');
-  const [annotationImage, setAnnotationImage] = useState('');
-  const [savedGoldenId, setSavedGoldenId] = useState<string | null>(null);
   const [annotationDrafts, setAnnotationDrafts] = useState<
     Record<string, Annotation>
   >({});
-  const hasAnnotationDrafts = Object.keys(annotationDrafts).length > 0;
-  const [remove, setRemove] = useState<Asset | null>(null);
-  const [prompt, setPrompt] = useState(
-    '檢查金屬表面刮痕，我有一張正常品照片，希望看見異常位置。',
-  );
-  const [method, setMethod] = useState('auto');
-  const [plan, setPlan] = useState<Plan | null>(null);
   const [job, setJob] = useState<Job | null>(null);
-  const [previewJob, setPreviewJob] = useState<Job | null>(null);
-  const [evaluation, setEvaluation] = useState<{
-    key: string;
-    report: Report | null;
-    error?: string;
-  } | null>(null);
-  const [threshold, setThreshold] = useState(0.1);
-  const [area, setArea] = useState(30);
-  const evaluationKey = JSON.stringify([
-    job?.id,
-    job?.status,
-    threshold,
-    area,
-    project?.revision,
-  ]);
-  const report = evaluation?.key === evaluationKey ? evaluation.report : null;
-  const [filter, setFilter] = useState('all');
+  const [artifacts, setArtifacts] = useState<TrainingArtifact[]>([]);
+  const [versions, setVersions] = useState<InspectionVersion[]>([]);
+  const [history, setHistory] = useState<Record<string, Flow[]>>({});
+  const [viewports, setViewports] = useState<Record<string, Viewport>>({});
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [remove, setRemove] = useState<Asset | null>(null);
+  const [uploadProgress, setUploadProgress] = useState('');
   const [resultImage, setResultImage] = useState('');
-  const [view, setView] = useState('overlay');
-  const [history, setHistory] = useState<Flow[]>([]);
+  const [resultFilter, setResultFilter] = useState('all');
+  const [resultView, setResultView] = useState('overlay');
+  const [planPrompt, setPlanPrompt] = useState(
+    '檢查工件外觀，建立訓練流程並以獨立資料校準與測試。',
+  );
+  const [plan, setPlan] = useState<Plan | null>(null);
+  const [resultsOpen, setResultsOpen] = useState(false);
   const uploadRef = useRef<HTMLInputElement>(null);
   const folderRef = useRef<HTMLInputElement>(null);
-  const thresholdTestRef = useRef<HTMLInputElement>(null);
-  const thresholdTestFolderRef = useRef<HTMLInputElement>(null);
-  const executionLock = useRef(false);
-  const [uploadProgress, setUploadProgress] = useState('');
   const importRef = useRef<HTMLInputElement>(null);
-  const {
-    screenToFlowPosition,
-    fitView,
-    zoomTo,
-    getInternalNode,
-    getZoom,
-    setCenter,
-  } = useReactFlow();
-  const node = flow.nodes.find((n) => n.id === selected);
-  const outputNode = flow.nodes.find((n) => n.id === outputNodeId);
-  const previewRunning =
-    !!previewJob && ['queued', 'running'].includes(previewJob.status);
-  const running =
-    job?.status === 'queued' || job?.status === 'running' || previewRunning;
-  const flowMethod = flow.nodes.find((n) =>
-    ['dinov3', 'pixel_compare', 'classifier', 'detector'].includes(n.data.kind),
-  )?.data.kind;
-  const calibrationMode = (job?.method || flowMethod) === 'dinov3';
-  function previewSignature(p: Project, f: Flow) {
-    return JSON.stringify({
-      golden: p.golden_id,
-      roi: p.roi,
-      template: p.template_roi,
-      threshold: p.threshold,
-      area: p.min_area,
-      nodes: f.nodes.map((n) => ({
-        id: n.id,
-        kind: n.data.kind,
-        size: n.data.size ?? 256,
-        match: n.data.match_threshold ?? 0.7,
-        confidence: n.data.confidence ?? 0.25,
-        classes: n.data.class_names ?? [],
-        normal: n.data.normal_classes ?? ['OK', 'normal'],
-        count: n.data.expected_count ?? -1,
-        decisionEnabled: n.data.decision_enabled ?? true,
-      })),
-      edges: f.edges.map((e) => ({ source: e.source, target: e.target })),
-    });
-  }
-  const currentPreviewSignature = project
-    ? previewSignature(project, flow)
+  const actionLock = useRef(false);
+  const { fitView } = useReactFlow();
+  const running = active(job),
+    locked = busy || running,
+    isTrain = project?.mode === 'train',
+    editable = isTrain && !locked;
+  const workspaceKey = project
+    ? `${project.id}:${project.method}:${project.mode}`
     : '';
-  const previewImages =
-    project && outputNode?.data.kind === 'reference'
-      ? project.images.filter((image) => image.id === project.golden_id)
-      : project?.images.filter((image) => image.id !== project.golden_id) || [];
-  const previewEntries =
-    project && outputNode?.data.kind === 'input'
-      ? previewImages.map((image) => ({
-          output: {
-            image_id: image.id,
-            url: image.url,
-            kind: 'input' as const,
-          },
-          name: image.name,
-          stale: false,
-        }))
-      : project && outputNode && previewHistory?.projectId === project.id
-        ? latestNodeOutputs(
-            previewHistory.jobs,
-            outputNode.id,
-            outputNode.data.kind,
-            new Set(project.images.map((image) => image.id)),
-            project.golden_id,
-          ).map(({ output, job: j }) => ({
-            output,
-            name:
-              project.images.find((i) => i.id === output.image_id)?.name ||
-              j.results.find((r) => r.image_id === output.image_id)?.name ||
-              output.image_id,
-            stale:
-              currentPreviewSignature !==
-              previewSignature(j.snapshot, j.snapshot.workflow),
-          }))
-        : [];
-  const updatePreviewJob = useCallback((projectId: string, next: Job) => {
-    setPreviewJob(next);
-    setPreviewHistory((previous) =>
-      mergePreviewHistory(previous, projectId, [next]),
+  const node = flow.nodes.find((n) => n.id === selected),
+    outputNode = flow.nodes.find((n) => n.id === shown);
+  const version = versions.find(
+    (v) => v.id === project?.active_versions[project.method],
+  );
+  const hasDrafts = !!project?.images.some((i) => !!annotationDrafts[i.id]);
+  const projectRef = useRef(project);
+  useEffect(() => {
+    projectRef.current = project;
+  }, [project]);
+  const accept = useCallback((value: Project) => {
+    const next = normalize(value);
+    setProject(next);
+    setFlow(next.workflow);
+    setDirty(false);
+  }, []);
+  const rememberJob = useCallback((next: Job) => {
+    setJob(next);
+    setProject((p) =>
+      p ? { ...p, jobs: [next, ...p.jobs.filter((j) => j.id !== next.id)] } : p,
     );
   }, []);
-  const notify = (text: string) => {
-    setMessage(text);
-    setError('');
-  };
   async function action(fn: () => Promise<void>) {
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     setError('');
+    setMessage('');
     try {
       await fn();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
+      actionLock.current = false;
       setBusy(false);
     }
   }
-  const accept = useCallback((p: Project) => {
-    setPreviewHistory((previous) =>
-      mergePreviewHistory(previous, p.id, p.jobs || []),
-    );
-    p = { ...p, jobs: (p.jobs || []).filter((j) => j.split !== 'preview') };
-    setProject(p);
-    setSavedGoldenId(p.golden_id);
-    setFlow(p.workflow);
-    setDirty(false);
-    setThreshold(p.threshold);
-    setArea(p.min_area);
+  const refreshResources = useCallback(async (pid?: string) => {
+    const id = pid || projectRef.current?.id;
+    if (!id) return;
+    const [a, v] = await Promise.all([
+      api<TrainingArtifact[]>(`/projects/${id}/artifacts`),
+      api<InspectionVersion[]>(`/projects/${id}/versions`),
+    ]);
+    if (projectRef.current?.id === id) {
+      setArtifacts(a);
+      setVersions(v);
+    }
   }, []);
-  async function refresh(pid: string) {
-    const p = await api<Project>('/projects/' + pid);
-    accept(p);
-    setProjects(await api<Project[]>('/projects'));
-    return p;
-  }
   async function refreshDataset(pid: string) {
-    const p = await api<Project>('/projects/' + pid);
-    setSavedGoldenId(p.golden_id);
-    // Dataset writes must not save or replace the workflow/configuration draft.
-    setProject((current) =>
-      current?.id === pid
+    const remote = normalize(await api<Project>(`/projects/${pid}`));
+    setProject((p) =>
+      p?.id === pid
         ? {
-            ...current,
-            images: p.images,
-            golden_id: p.images.some((image) => image.id === current.golden_id)
-              ? current.golden_id
+            ...p,
+            images: remote.images,
+            revision: remote.revision,
+            calibration: remote.calibration,
+            jobs: remote.jobs,
+            golden_id: remote.images.some((i) => i.id === p.golden_id)
+              ? p.golden_id
               : null,
-            revision: p.revision,
-            calibration: p.calibration,
           }
-        : current,
+        : p,
     );
-    return p;
+    await refreshResources(pid);
+    return remote;
+  }
+  async function persist(value: Project, workflow = flow) {
+    const snapshot = workspaceOf(value, workflow);
+    const saved = await api<Project>(`/projects/${value.id}`, 'PUT', {
+      ...value,
+      ...snapshot,
+      workspaces: {
+        ...value.workspaces,
+        [`${value.method}:${value.mode}`]: snapshot,
+      },
+    });
+    const next = normalize({ ...value, ...saved });
+    accept(next);
+    return next;
+  }
+  async function save() {
+    if (!project) throw Error('請先建立專案');
+    return persist(project);
   }
   async function openProject(pid: string) {
-    await action(async () => {
-      const p = await refresh(pid);
-      setSelectedImage(p.images[0]?.id || '');
-      setAnnotationImage(p.images[0]?.id || '');
-      setSelected(null);
-      setOutputNodeId(null);
-      setJob(p.jobs.find((j) => j.split !== 'preview') || null);
-      setEvaluation(null);
-      setPlan(null);
-      setPreviewJob(null);
-      setHistory([]);
-      setTimeout(
-        () => fitView({ minZoom: 0.65, maxZoom: 1, padding: 0.16 }),
-        100,
-      );
-    });
+    if (project && dirty) await save();
+    const next = normalize(await api<Project>(`/projects/${pid}`));
+    accept(next);
+    projectRef.current = next;
+    setSelected(null);
+    setShown(null);
+    setSelectedImage(next.images[0]?.id || '');
+    setJob(next.jobs.find((j) => active(j)) || next.jobs[0] || null);
+    setArtifacts([]);
+    setVersions([]);
+    setPlan(null);
+    await refreshResources(pid);
   }
   useEffect(() => {
     const controller = new AbortController();
-    async function load() {
+    void (async () => {
       try {
         const [h, ps] = await Promise.all([
-          api<typeof health>('/health', 'GET', undefined, controller.signal),
+          api<Health>('/health', 'GET', undefined, controller.signal),
           api<Project[]>('/projects', 'GET', undefined, controller.signal),
         ]);
         if (controller.signal.aborted) return;
         setHealth(h);
         setProjects(ps);
         if (ps.length) {
-          const p = await api<Project>(
-            '/projects/' + ps[0].id,
-            'GET',
-            undefined,
-            controller.signal,
+          const next = normalize(
+            await api<Project>(
+              `/projects/${ps[0].id}`,
+              'GET',
+              undefined,
+              controller.signal,
+            ),
           );
           if (controller.signal.aborted) return;
-          accept(p);
-          setSelectedImage(p.images[0]?.id || '');
-          setAnnotationImage(p.images[0]?.id || '');
-          setJob(p.jobs.find((j) => j.split !== 'preview') || null);
+          accept(next);
+          projectRef.current = next;
+          setSelectedImage(next.images[0]?.id || '');
+          setJob(next.jobs.find((j) => active(j)) || next.jobs[0] || null);
+          await refreshResources(next.id);
         }
       } catch (e) {
         if (!controller.signal.aborted)
@@ -377,2028 +315,1587 @@ function Studio() {
       } finally {
         if (!controller.signal.aborted) setBusy(false);
       }
-    }
-    void load();
+    })();
     return () => controller.abort();
-  }, [accept]);
+  }, [accept, refreshResources]);
   useEffect(() => {
-    if (!dirty && !hasAnnotationDrafts) return;
-    const warn = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-    };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty, hasAnnotationDrafts]);
-  const save = async () => {
-    if (!project) throw Error('請先新增專案');
-    const p = await api<Project>('/projects/' + project.id, 'PUT', {
-      ...project,
-      workflow: flow,
-    });
-    const merged = { ...project, ...p };
-    setProject(merged);
-    setSavedGoldenId(merged.golden_id);
-    setDirty(false);
-    return merged;
-  };
-  const snapshot = useCallback(() => {
-    setHistory((previous) => [...previous.slice(-19), structuredClone(flow)]);
-  }, [flow]);
-  const updateFlow = useCallback(
-    (f: Flow) => {
-      snapshot();
-      setFlow(f);
-      setDirty(true);
-    },
-    [snapshot],
-  );
-  function selectNode(id: string) {
-    setSelected(id);
-    setFlow((f) => ({
-      ...f,
-      nodes: f.nodes.map((n) => ({ ...n, selected: n.id === id })),
-    }));
-  }
-  function openBatchPanel(kind: 'test' | 'result') {
-    setError('');
-    setMessage('');
-    setBatchPanel(kind);
-  }
-  function nodeChanges(changes: NodeChange<InspectNode>[]) {
-    const selection = changes.find((c) => c.type === 'select' && c.selected);
-    if (selection?.type === 'select') setSelected(selection.id);
-    if (changes.some((c) => c.type === 'remove')) snapshot();
-    setFlow((f) => ({ ...f, nodes: applyNodeChanges(changes, f.nodes) }));
-    if (changes.some((c) => c.type !== 'select' && c.type !== 'dimensions'))
-      setDirty(true);
-  }
-  function edgeChanges(changes: EdgeChange[]) {
-    if (changes.some((c) => c.type === 'remove')) snapshot();
-    setFlow((f) => ({ ...f, edges: applyEdgeChanges(changes, f.edges) }));
-    if (changes.some((c) => c.type !== 'select')) setDirty(true);
-  }
-  function addNode(
-    kind: Kind,
-    position = {
-      x: 80 + flow.nodes.length * 25,
-      y: 70 + flow.nodes.length * 40,
-    },
-  ) {
-    updateFlow({
-      ...flow,
-      nodes: [
-        ...flow.nodes,
-        {
-          id: crypto.randomUUID(),
-          type: 'inspection',
-          position,
-          data: { kind, label: labels[kind], size: 256, match_threshold: 0.7 },
-        },
-      ],
-    });
-  }
-  async function generate() {
-    if (!project) return;
-    await action(async () => {
-      await save();
-      const p = await api<Plan>('/projects/' + project.id + '/plan', 'POST', {
-        prompt,
-        method,
-      });
-      setPlan(p);
-      notify('建議流程已產生。套用後仍可拖拉修改。');
-    });
-  }
-  async function uploadImages(files: File[]) {
-    if (!project || busy || running || !files.length) return;
-    const images = files.filter((file) =>
-      /\.(png|jpe?g|webp)$/i.test(file.name),
-    );
-    if (!images.length) {
-      setError('找不到支援的圖片，請選擇 PNG、JPEG 或 WebP。');
-      return;
-    }
-    await action(async () => {
-      try {
-        const ids: string[] = [];
-        const failures: string[] = [];
-        for (const [index, file] of images.entries()) {
-          setUploadProgress(
-            `匯入 ${index + 1} / ${images.length}：${file.name}`,
-          );
-          try {
-            const form = new FormData();
-            form.append('file', file);
-            const added = await api<{ id: string }>(
-              '/projects/' + project.id + '/images',
-              'POST',
-              form,
-            );
-            ids.push(added.id);
-          } catch (err) {
-            failures.push(
-              `${file.name}：${err instanceof Error ? err.message : String(err)}`,
-            );
-          }
-        }
-        await refreshDataset(project.id);
-        if (ids.length) {
-          if (tab === 'data') setAnnotationImage(ids[0]);
-          else setSelectedImage(ids[0]);
-        }
-        notify(
-          `已匯入 ${ids.length} 張圖片${files.length > images.length ? `，略過 ${files.length - images.length} 個非支援檔案` : ''}`,
-        );
-        if (failures.length) setError(failures.join('；'));
-      } finally {
-        setUploadProgress('');
-      }
-    });
-  }
-  async function uploadThresholdTests(files: File[]) {
-    if (!project || busy || running || !files.length) return;
-    const images = files.filter((file) =>
-      /\.(png|jpe?g|webp)$/i.test(file.name),
-    );
-    if (!images.length) {
-      setError('找不到支援的圖片，請選擇 PNG、JPEG 或 WebP。');
-      return;
-    }
-    await action(async () => {
-      try {
-        const saved = await save();
-        const ids: string[] = [];
-        const failures: string[] = [];
-        for (const [index, file] of images.entries()) {
-          setUploadProgress(
-            `上傳測試圖片 ${index + 1} / ${images.length}：${file.name}`,
-          );
-          try {
-            const form = new FormData();
-            form.append('file', file);
-            const added = await api<{ id: string }>(
-              `/projects/${saved.id}/images?split=test`,
-              'POST',
-              form,
-            );
-            ids.push(added.id);
-          } catch (err) {
-            failures.push(
-              `${file.name}：${err instanceof Error ? err.message : String(err)}`,
-            );
-          }
-        }
-        if (!ids.length)
-          throw new Error(failures.join('；') || '沒有成功上傳測試圖片');
-        await refreshDataset(saved.id);
-        const nextJob = await api<Job>(`/projects/${saved.id}/run`, 'POST', {
-          split: 'test',
-          image_ids: ids,
-        });
-        setJob(nextJob);
-        setProject((current) =>
-          current
-            ? {
-                ...current,
-                jobs: [
-                  nextJob,
-                  ...current.jobs.filter((old) => old.id !== nextJob.id),
-                ],
-              }
-            : current,
-        );
-        setThreshold(nextJob.snapshot.threshold);
-        setArea(nextJob.snapshot.min_area);
-        setEvaluation(null);
-        setResultImage('');
-        setFilter('all');
-        setSelectedImage(ids[0]);
-        setTestUploadOpen(false);
-        setBatchPanel('test');
-        notify(`已上傳 ${ids.length} 張新測試圖片，正使用目前門檻進行檢查。`);
-        if (failures.length) setError(failures.join('；'));
-      } finally {
-        setUploadProgress('');
-      }
-    });
-  }
-  async function runUntil(target_id: string) {
-    selectNode(target_id);
-    if (!project || busy || running || executionLock.current) return;
-    if (
-      !project.images.length &&
-      flow.nodes.find((n) => n.id === target_id)?.data.kind !== 'reference'
-    ) {
-      if (flow.nodes.find((n) => n.id === target_id)?.data.kind === 'input')
-        uploadRef.current?.click();
-      else setError('請先在影像輸入節點上傳圖片或資料夾，再按「執行」。');
-      return;
-    }
-    executionLock.current = true;
-    try {
-      await action(async () => {
-        await save();
-        const j = await api<Job>('/projects/' + project.id + '/run', 'POST', {
-          target_id,
-          all_images: true,
-        });
-        updatePreviewJob(project.id, j);
-        setOutputNodeId(target_id);
-        notify(
-          flow.nodes.find((n) => n.id === target_id)?.data.kind === 'reference'
-            ? '正在準備正常參考 ROI，不執行待測路徑或模型。'
-            : `正在對 ${j.total} 張圖片逐張執行上游至指定節點，輸出將逐步出現。`,
-        );
-      });
-    } finally {
-      executionLock.current = false;
-    }
-  }
-  const previewJobId = previewJob?.id;
-  const previewProjectId = project?.id;
-  useEffect(() => {
-    if (!previewJobId || !previewRunning || !previewProjectId) return;
-    let disposed = false;
-    const timer = setInterval(() => {
-      void api<Job>('/jobs/' + previewJobId)
-        .then((j) => {
-          if (disposed) return;
-          updatePreviewJob(previewProjectId, j);
-          if (j.status === 'failed') setError(j.error || '節點執行失敗');
-          const failed = j.results.find((r) => r.error);
-          if (failed) setError(failed.error || '節點執行失敗');
-        })
-        .catch((e) => {
-          if (!disposed) setError(e.message);
-        });
-    }, 400);
-    return () => {
-      disposed = true;
-      clearInterval(timer);
-    };
-  }, [previewJobId, previewRunning, previewProjectId, updatePreviewJob]);
-  async function run(split = 'calibration') {
-    if (hasAnnotationDrafts) {
-      setError('請先保存標註草稿，再進行批次評估。');
-      return;
-    }
-    if (!project) return;
-    await action(async () => {
-      await save();
-      const j = await api<Job>('/projects/' + project.id + '/run', 'POST', {
-        split,
-      });
-      setJob(j);
-      setProject((p) =>
-        p ? { ...p, jobs: [j, ...p.jobs.filter((old) => old.id !== j.id)] } : p,
-      );
-      setThreshold(j.snapshot.threshold);
-      setArea(j.snapshot.min_area);
-      setEvaluation(null);
-      notify('正在執行。每張圖片會保留判定或具體失敗原因。');
-    });
-  }
+    if (!dirty && !hasDrafts) return;
+    const listener = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', listener);
+    return () => window.removeEventListener('beforeunload', listener);
+  }, [dirty, hasDrafts]);
   const jobId = job?.id;
-  const batchRunning = job?.status === 'queued' || job?.status === 'running';
   useEffect(() => {
-    if (!jobId || !batchRunning) return;
+    if (!jobId || !running) return;
     let disposed = false;
     const timer = setInterval(() => {
-      void api<Job>('/jobs/' + jobId)
-        .then((j) => {
+      void api<Job>(`/jobs/${jobId}`)
+        .then(async (next) => {
           if (disposed) return;
-          setJob(j);
-          if (!['queued', 'running'].includes(j.status))
-            setProject((p) =>
-              p
-                ? {
-                    ...p,
-                    jobs: [j, ...p.jobs.filter((old) => old.id !== j.id)],
-                  }
-                : p,
-            );
-          if (j.status === 'failed') setError(j.error || '執行失敗');
+          rememberJob(next);
+          if (next.error) setError(next.error);
+          if (!active(next)) await refreshResources();
         })
         .catch((e) => {
           if (!disposed) setError(String(e));
         });
-    }, 700);
+    }, 800);
     return () => {
       disposed = true;
       clearInterval(timer);
     };
-  }, [jobId, batchRunning]);
-  useEffect(() => {
-    if (!job || job.status !== 'completed') return;
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      void api<Report>(
-        '/jobs/' + job.id + '/evaluate',
-        'POST',
-        { threshold, min_area: area },
-        controller.signal,
-      )
-        .then((r) => {
-          if (controller.signal.aborted) return;
-          setEvaluation({ key: evaluationKey, report: r });
-          setResultImage((current) =>
-            r.results.some((i) => i.image_id === current)
-              ? current
-              : r.results[0]?.image_id || '',
-          );
-        })
-        .catch((e) => {
-          if (!controller.signal.aborted) {
-            const message = e instanceof Error ? e.message : String(e);
-            setEvaluation({ key: evaluationKey, report: null, error: message });
-            setError(message);
-          }
-        });
-    }, 200);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [job, threshold, area, evaluationKey]);
-  // Progressive WebMCP: same project/flow state as the visible editor, no hidden persistence.
-  useEffect(() => {
-    type Context = {
-      registerTool: (tool: object, options: { signal: AbortSignal }) => unknown;
-    };
-    const context = (document as Document & { modelContext?: Context })
-      .modelContext;
-    if (!context) return;
-    const lifecycle = new AbortController();
-    const tools = [
-      {
-        name: 'inspectflow_read_project',
-        description: 'Read the current project and its draft workflow.',
-        inputSchema: {
-          type: 'object',
-          properties: {},
-          additionalProperties: false,
+  }, [jobId, running, rememberJob, refreshResources]);
+  async function switchWorkspace(method: Method, mode: WorkspaceMode) {
+    if (!project || (project.method === method && project.mode === mode))
+      return;
+    const saved = await save();
+    let nextWorkspace = saved.workspaces[`${method}:${mode}`];
+    if (!nextWorkspace)
+      nextWorkspace = {
+        ...workspaceOf(saved),
+        workflow: await api<Flow>(`/templates/${method}?mode=${mode}`),
+        golden_id: null,
+        template_roi: null,
+        threshold: 1,
+        pixel_threshold: 1,
+        training: {
+          ...defaultTraining,
+          size:
+            method === 'classifier' ? 224 : method === 'detector' ? 640 : 256,
         },
-        annotations: { readOnlyHint: true },
-        execute: () => ({ project: project?.name, workflow: flow, dirty }),
-      },
-      {
-        name: 'inspectflow_stage_template',
-        description:
-          'Stage an editable inspection template in the visible canvas. Does not save or run it.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            method: {
-              type: 'string',
-              enum: ['dinov3', 'pixel_compare', 'detector', 'classifier'],
+      };
+    await persist(
+      { ...saved, ...nextWorkspace, method, mode },
+      nextWorkspace.workflow,
+    );
+    setSelected(null);
+    setShown(null);
+    setPlan(null);
+    setJob(
+      saved.jobs.find(
+        (j) =>
+          j.method === method &&
+          (mode === 'train'
+            ? j.kind === 'training' || j.kind === 'calibration'
+            : j.kind === 'inference'),
+      ) || null,
+    );
+    if (!viewports[`${project.id}:${method}:${mode}`])
+      setTimeout(() => void fitView({ padding: 0.2, maxZoom: 1 }), 50);
+  }
+  function changeFlow(next: Flow) {
+    if (!editable) return;
+    setHistory((h) => ({
+      ...h,
+      [workspaceKey]: [
+        ...(h[workspaceKey] || []).slice(-19),
+        structuredClone(flow),
+      ],
+    }));
+    setFlow(next);
+    setDirty(true);
+  }
+  function nodesChanged(changes: NodeChange<InspectNode>[]) {
+    const selection = changes.find((c) => c.type === 'select' && c.selected);
+    if (selection?.type === 'select') setSelected(selection.id);
+    const allowed = changes.filter(
+      (c) => editable || c.type === 'dimensions' || c.type === 'select',
+    );
+    setFlow((f) => ({ ...f, nodes: applyNodeChanges(allowed, f.nodes) }));
+    if (allowed.some((c) => c.type !== 'select' && c.type !== 'dimensions'))
+      setDirty(true);
+  }
+  function edgesChanged(changes: EdgeChange[]) {
+    const allowed = changes.filter((c) => editable || c.type === 'select');
+    setFlow((f) => ({ ...f, edges: applyEdgeChanges(allowed, f.edges) }));
+    if (allowed.some((c) => c.type !== 'select')) setDirty(true);
+  }
+  async function setAlignment(enabled: boolean) {
+    if (!project || !editable) return;
+    const source = flow.nodes.find((n) => n.data.kind === 'train_input');
+    if (!source) throw Error('請先建立訓練資料節點');
+    if (enabled) {
+      const first = flow.edges.find((e) => e.source === source.id);
+      if (!first) throw Error('請先連接訓練資料至下游節點');
+      const id = crypto.randomUUID();
+      changeFlow({
+        nodes: [
+          ...flow.nodes,
+          {
+            id,
+            type: 'inspection',
+            position: {
+              x: source.position.x + 200,
+              y: source.position.y - 170,
             },
+            data: { kind: 'align', label: labels.align, match_threshold: 0.7 },
           },
-          required: ['method'],
-          additionalProperties: false,
-        },
-        annotations: { readOnlyHint: false },
-        execute: async (input: unknown) => {
-          const m = (input as { method?: string })?.method;
-          if (
-            !project ||
-            !m ||
-            !methodOptions.some((o) => o.value === m && m !== 'auto')
-          )
-            throw Error('Invalid project or method');
-          const p = await api<Plan>(
-            '/projects/' + project.id + '/plan',
-            'POST',
-            { prompt: '建立指定模板', method: m },
-          );
-          updateFlow(p.workflow);
-          setTab('flow');
-          return { staged: true, saved: false };
-        },
-      },
-    ];
-    for (const tool of tools) {
-      try {
-        Promise.resolve(
-          context.registerTool(tool, { signal: lifecycle.signal }),
-        ).catch(() => {});
-      } catch {}
+        ],
+        edges: [
+          ...flow.edges.filter((e) => e.id !== first.id),
+          { id: `a-${id}`, source: source.id, target: id },
+          { ...first, source: id },
+        ],
+      });
+      setSelected(id);
+    } else {
+      const alignment = flow.nodes.find((n) => n.data.kind === 'align');
+      if (!alignment) return;
+      const before = flow.edges.find((e) => e.target === alignment.id),
+        after = flow.edges.find((e) => e.source === alignment.id);
+      changeFlow({
+        nodes: flow.nodes.filter((n) => n.id !== alignment.id),
+        edges: [
+          ...flow.edges.filter(
+            (e) => e.source !== alignment.id && e.target !== alignment.id,
+          ),
+          ...(before && after ? [{ ...before, target: after.target }] : []),
+        ],
+      });
     }
-    return () => lifecycle.abort();
-  }, [project, flow, dirty, updateFlow]);
-  // A completed job's original verdicts do not reflect newly edited thresholds.
-  const results =
-    report?.results ??
-    (job?.status === 'completed' ? [] : (job?.results ?? []));
-  const evaluationMessage =
-    job?.status === 'completed' && !report
-      ? (evaluation?.key === evaluationKey && evaluation.error) ||
-        '正在依目前設定重新計算結果…'
-      : '';
-  const result = results.find((r) => r.image_id === resultImage);
-  const filtered = results.filter(
-    (r) =>
-      filter === 'all' ||
-      (filter === 'normal' && r.decision === 'OK') ||
-      (filter === 'anomaly' && r.decision === 'NG') ||
-      (filter === 'missed' && r.actual === 'NG' && r.decision === 'OK') ||
-      (filter === 'false_positive' &&
-        r.actual === 'OK' &&
-        r.decision === 'NG') ||
-      (filter === 'unknown' && r.decision === 'UNKNOWN'),
-  );
+  }
+  async function runUntil(id: string) {
+    if (!project) return;
+    const target = flow.nodes.find((n) => n.id === id);
+    setSelected(id);
+    if (!target) return;
+    if (isTrain && ['validation', 'publish'].includes(target.data.kind)) {
+      document
+        .querySelector('.training-panel')
+        ?.scrollIntoView({ block: 'nearest' });
+      setMessage('請在右側「品質規則與校準」或「保存檢測版本」完成此階段。');
+      return;
+    }
+    await action(async () => {
+      const saved = await save();
+      if (
+        isTrain &&
+        [
+          'feature_extract',
+          'coreset',
+          'memory_bank',
+          'train_classifier',
+          'train_detector',
+        ].includes(target.data.kind)
+      ) {
+        if (hasDrafts) throw Error('請先保存標註草稿');
+        rememberJob(
+          await api<Job>(`/projects/${saved.id}/train`, 'POST', {
+            method: saved.method,
+            config: saved.training,
+          }),
+        );
+        setMessage('已啟動完整訓練工作；訓練節點共用同一份資料快照。');
+      } else {
+        rememberJob(
+          await api<Job>(`/projects/${saved.id}/run`, 'POST', {
+            target_id: id,
+            all_images: true,
+            version_id: saved.active_versions[saved.method],
+          }),
+        );
+        setShown(id);
+      }
+    });
+  }
+  async function runInference(split?: 'test') {
+    if (!project) return;
+    await action(async () => {
+      if (hasDrafts) throw Error('請先保存標註草稿，再評估測試集');
+      const saved = await save();
+      if (!version?.valid) throw Error('請先選用有效的檢測版本');
+      rememberJob(
+        await api<Job>(`/projects/${saved.id}/run`, 'POST', {
+          version_id: version.id,
+          ...(split
+            ? { split }
+            : { image_ids: selectedImage ? [selectedImage] : [] }),
+        }),
+      );
+      setResultsOpen(true);
+    });
+  }
+  async function upload(files: File[]) {
+    if (!project || !files.length) return;
+    await action(async () => {
+      const supported = files.filter((f) =>
+        /\.(png|jpe?g|webp)$/i.test(f.name),
+      );
+      if (!supported.length) throw Error('請選擇 PNG、JPEG 或 WebP 圖片');
+      const failures: string[] = [],
+        ids: string[] = [];
+      try {
+        for (const [index, file] of supported.entries()) {
+          setUploadProgress(
+            `匯入 ${index + 1} / ${supported.length}：${file.name}`,
+          );
+          const form = new FormData();
+          form.append('file', file);
+          try {
+            ids.push(
+              (
+                await api<{ id: string }>(
+                  `/projects/${project.id}/images?split=${isTrain ? 'train' : 'test'}`,
+                  'POST',
+                  form,
+                )
+              ).id,
+            );
+          } catch (e) {
+            failures.push(`${file.name}：${String(e)}`);
+          }
+        }
+        await refreshDataset(project.id);
+        if (ids.length) setSelectedImage(ids[0]);
+        setMessage(
+          `已匯入 ${ids.length} 張圖片，請在資料與標註設定類別、品質答案與資料切分。`,
+        );
+        if (failures.length) setError(failures.join('；'));
+      } finally {
+        setUploadProgress('');
+      }
+    });
+  }
+  const methodArtifacts = artifacts.filter((a) => a.method === project?.method),
+    methodVersions = versions.filter((v) => v.method === project?.method),
+    methodJobs = project?.jobs.filter((j) => j.method === project.method) || [];
+  const outputEntries =
+    project && outputNode
+      ? ['input', 'train_input'].includes(outputNode.data.kind)
+        ? project.images
+            .filter((i) =>
+              outputNode.data.kind === 'input'
+                ? i.id !== project.golden_id
+                : i.annotation.split === 'train',
+            )
+            .map((i) => ({
+              output: {
+                image_id: i.id,
+                url: i.url,
+                kind: outputNode.data.kind,
+              },
+              name: i.name,
+              stale: false,
+            }))
+        : latestNodeOutputs(
+            project.jobs.filter(
+              (j) =>
+                j.method === project.method &&
+                (!j.snapshot?.mode || j.snapshot.mode === project.mode),
+            ),
+            outputNode.id,
+            outputNode.data.kind,
+            new Set(project.images.map((i) => i.id)),
+            project.golden_id,
+          ).map(({ output, job: j }) => ({
+            output,
+            name:
+              project.images.find((i) => i.id === output.image_id)?.name ||
+              output.image_id,
+            stale:
+              !j.snapshot ||
+              signature(project, flow) !==
+                signature(j.snapshot, j.snapshot.workflow),
+          }))
+      : [];
+  const results = job?.results || [],
+    visibleResults = results.filter(
+      (r) =>
+        resultFilter === 'all' ||
+        r.decision === resultFilter ||
+        (resultFilter === 'error' && r.error),
+    );
+  const result =
+    visibleResults.find((r) => r.image_id === resultImage) || visibleResults[0];
+  const palette: Kind[] = isTrain
+    ? [
+        'train_input',
+        'align',
+        'crop',
+        'preprocess',
+        ...(project?.method === 'patchcore'
+          ? (['feature_extract', 'coreset', 'memory_bank'] as Kind[])
+          : ([
+              project?.method === 'classifier'
+                ? 'train_classifier'
+                : 'train_detector',
+            ] as Kind[])),
+        'validation',
+        'publish',
+      ]
+    : flow.nodes.map((n) => n.data.kind);
   return (
     <main className="studio">
-      <input
-        hidden
-        ref={uploadRef}
-        type="file"
-        accept="image/png,image/jpeg,image/webp"
-        multiple
-        onChange={(event) => {
-          const files = Array.from(event.target.files || []);
-          event.target.value = '';
-          void uploadImages(files);
-        }}
-      />
-      <input
-        hidden
-        ref={folderRef}
-        type="file"
-        multiple
-        {...{ webkitdirectory: '', directory: '' }}
-        onChange={(event) => {
-          const files = Array.from(event.target.files || []);
-          event.target.value = '';
-          void uploadImages(files);
-        }}
-      />
-      <input
-        hidden
-        ref={thresholdTestRef}
-        type="file"
-        accept="image/png,image/jpeg,image/webp"
-        multiple
-        onChange={(event) => {
-          const files = Array.from(event.target.files || []);
-          event.target.value = '';
-          void uploadThresholdTests(files);
-        }}
-      />
-      <input
-        hidden
-        ref={thresholdTestFolderRef}
-        type="file"
-        accept="image/png,image/jpeg,image/webp"
-        multiple
-        {...{ webkitdirectory: '', directory: '' }}
-        onChange={(event) => {
-          const files = Array.from(event.target.files || []);
-          event.target.value = '';
-          void uploadThresholdTests(files);
-        }}
-      />
-      <Dialog
-        open={testUploadOpen}
-        onOpenChange={(open) => {
-          if (!busy && !running) setTestUploadOpen(open);
-        }}
-      >
-        <DialogContent
-          className="test-upload-dialog"
-          showCloseButton={!busy && !running}
-        >
-          <div className="test-upload-heading">
-            <span className="test-upload-heading-icon">
-              <Upload size={22} aria-hidden="true" />
-            </span>
-            <div>
-              <DialogTitle>上傳新測試圖片</DialogTitle>
-              <DialogDescription>
-                選擇圖片後，立即使用目前保存的門檻進行檢查。
-              </DialogDescription>
-            </div>
-          </div>
-          <div className="test-upload-lock-note">
-            <span>測試設定已鎖定</span>
-            <strong>threshold {project?.threshold.toFixed(4)}</strong>
-            <strong>最小異常面積 {project?.min_area} px</strong>
-          </div>
-          {error && (
-            <p role="alert" className="tuner-error">
-              {error}
-            </p>
-          )}
-          <div className="test-upload-actions">
-            <StudioButton
-              type="button"
-              className="secondary test-upload-option"
-              disabled={busy || running}
-              onClick={() => {
-                setError('');
-                thresholdTestRef.current?.click();
-              }}
-            >
-              <span className="test-upload-option-icon">
-                <Images size={22} aria-hidden="true" />
-              </span>
-              <span className="test-upload-option-copy">
-                <strong>選擇圖片</strong>
-                <small>選擇單張或多張圖片</small>
-              </span>
-            </StudioButton>
-            <StudioButton
-              type="button"
-              className="secondary test-upload-option"
-              disabled={busy || running}
-              onClick={() => {
-                setError('');
-                thresholdTestFolderRef.current?.click();
-              }}
-            >
-              <span className="test-upload-option-icon">
-                <FolderOpen size={22} aria-hidden="true" />
-              </span>
-              <span className="test-upload-option-copy">
-                <strong>選擇資料夾</strong>
-                <small>一次匯入資料夾內的圖片</small>
-              </span>
-            </StudioButton>
-          </div>
-          {uploadProgress ? (
-            <output aria-live="polite" className="test-upload-progress">
-              {uploadProgress}
-            </output>
-          ) : (
-            <p className="test-upload-help">
-              支援 PNG、JPEG、WebP，每張圖片上限 12
-              MB。新圖片只用於測試，不會參與門檻調整。
-            </p>
-          )}
-        </DialogContent>
-      </Dialog>
       <header className="topbar">
         <div className="brand">
-          <ScanLine /> InspectFlow <span>AI</span>
+          <ScanLine />
+          InspectFlow AI<span>LOCAL</span>
         </div>
         <div className="top-status">
           <i className={health ? 'online' : ''} />
-          {health ? '本機服務已連線' : '等待本機服務'}
-          <span className="local-badge">本機工作站</span>
+          {health ? '本機服務已連線' : '尚未連線'}
         </div>
       </header>
       <div className="workspace-title">
         <div className="project-selector">
-          {projects.length > 0 ? (
-            <>
-              <label htmlFor="active-project">專案</label>
-              <Choice
-                id="active-project"
-                label="切換專案"
-                value={project?.id || ''}
-                disabled={busy || dirty || hasAnnotationDrafts}
-                onChange={openProject}
-                options={projects.map((p) => ({ value: p.id, label: p.name }))}
-              />
-            </>
-          ) : (
-            <h1>建立你的第一個檢測專案</h1>
-          )}
-        </div>
-        <div className="toolbar">
-          {dirty && <span className="unsaved">流程未儲存</span>}
-          {hasAnnotationDrafts && (
-            <StudioButton className="unsaved" onClick={() => setTab('data')}>
-              標註草稿 {Object.keys(annotationDrafts).length} 張
-            </StudioButton>
-          )}
+          <label htmlFor="current-project">專案</label>
+          <Choice
+            id="current-project"
+            label="切換專案"
+            value={project?.id || ''}
+            disabled={locked}
+            onChange={(id) => void action(() => openProject(id))}
+            options={[
+              { value: '', label: '選擇或建立專案' },
+              ...projects.map((p) => ({ value: p.id, label: p.name })),
+            ]}
+          />
           <StudioButton
             className="secondary"
-            onClick={() => setShowCreate(!showCreate)}
-            disabled={dirty || busy || hasAnnotationDrafts}
+            disabled={locked}
+            onClick={() => setCreateOpen(true)}
           >
             <Plus size={16} />
-            新增專案
+            新增
           </StudioButton>
-          {project && (
-            <StudioButton
-              className="primary save-action"
-              busy={busy}
-              disabled={busy}
-              onClick={() =>
-                action(async () => {
-                  await save();
-                  notify('專案與流程已儲存');
-                })
-              }
-            >
-              <Save size={16} />
-              儲存專案
-            </StudioButton>
-          )}
+        </div>
+        <div className="toolbar">
+          <span className="muted">{dirty ? '草稿尚未儲存' : '草稿已儲存'}</span>
+          <StudioButton
+            className="primary save-action"
+            disabled={locked || !project}
+            onClick={() =>
+              void action(async () => {
+                await save();
+                setMessage('流程草稿已儲存');
+              })
+            }
+          >
+            <Save size={16} />
+            儲存草稿
+          </StudioButton>
         </div>
       </div>
-      {(showCreate || !project) && (
-        <form
-          className="create-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void action(async () => {
-              const p = await api<Project>('/projects', 'POST', {
-                name: name.trim() || '我的檢測專案',
+      <div className="lifecycle-feedback" aria-live="polite">
+        {error && (
+          <p className="notice error" role="alert">
+            {error}
+          </p>
+        )}
+        {message && <output className="notice">{message}</output>}
+        {uploadProgress && <output>{uploadProgress}</output>}
+      </div>
+      <input
+        hidden
+        type="file"
+        ref={uploadRef}
+        multiple
+        accept="image/png,image/jpeg,image/webp"
+        onChange={(e) => {
+          void upload(Array.from(e.target.files || []));
+          e.target.value = '';
+        }}
+      />
+      <input
+        hidden
+        type="file"
+        ref={folderRef}
+        multiple
+        {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+        onChange={(e) => {
+          void upload(Array.from(e.target.files || []));
+          e.target.value = '';
+        }}
+      />
+      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <DialogContent>
+          <DialogTitle>建立檢測專案</DialogTitle>
+          <DialogDescription>
+            每個專案保留三種方法各自的 Train／Inference 流程與版本。
+          </DialogDescription>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void action(async () => {
+                const p = normalize(
+                  await api<Project>('/projects', 'POST', {
+                    name: newName.trim(),
+                  }),
+                );
+                setProjects(await api<Project[]>('/projects'));
+                accept(p);
+                projectRef.current = p;
+                setJob(null);
+                setSelectedImage('');
+                setArtifacts([]);
+                setVersions([]);
+                setCreateOpen(false);
+                setNewName('');
               });
-              accept(p);
-              setProjects(await api<Project[]>('/projects'));
-              setShowCreate(false);
-              setName('');
-              setJob(null);
-              setSelectedImage('');
-              setAnnotationImage('');
-              setPlan(null);
-              setEvaluation(null);
-              setHistory([]);
-            });
-          }}
-        >
-          <label>
-            專案名稱
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="例如：金屬零件表面檢查"
-              maxLength={100}
-            />
-          </label>
-          <StudioButton className="primary" disabled={busy}>
-            建立空白專案
-          </StudioButton>
-        </form>
-      )}
-      {error && (
-        <div className="feedback error" role="alert">
-          <AlertTriangle size={17} />
-          <span>{error}</span>
-          <StudioButton
-            aria-label="關閉訊息"
-            onClick={() => {
-              setError('');
-              setMessage('');
             }}
           >
-            ×
+            <label>
+              專案名稱
+              <input
+                value={newName}
+                maxLength={100}
+                onChange={(e) => setNewName(e.target.value)}
+              />
+            </label>
+            <StudioButton
+              type="submit"
+              className="primary full"
+              disabled={busy || !newName.trim()}
+            >
+              建立專案
+            </StudioButton>
+          </form>
+        </DialogContent>
+      </Dialog>
+      {!project ? (
+        <section className="empty-state panel lifecycle-empty">
+          <Workflow size={40} />
+          <h1>建立你的檢測流程</h1>
+          <p>
+            從 PatchCore、影像分類或物件偵測開始，訓練並保存版本後即可執行檢測。
+          </p>
+          <StudioButton
+            className="primary"
+            disabled={busy}
+            onClick={() => setCreateOpen(true)}
+          >
+            建立第一個專案
           </StudioButton>
-        </div>
-      )}
-      {project && (
+        </section>
+      ) : (
         <>
           <Tabs
             value={tab}
-            onValueChange={(v) => setTab(String(v))}
-            className="navigation"
-            data-tab={tab}
+            onValueChange={setTab}
+            className="lifecycle-navigation"
           >
-            <TabsList variant="line">
+            <TabsList aria-label="主要工作區">
               <TabsTrigger value="flow">
-                <Workflow />
+                <Workflow size={16} />
                 流程建置
               </TabsTrigger>
               <TabsTrigger value="data">
-                <Images />
-                資料與標註 <span>{project.images.length}</span>
+                <Images size={16} />
+                資料與標註{hasDrafts ? ' · 未儲存' : ''}
               </TabsTrigger>
               <TabsTrigger value="settings">
-                <Settings2 />
+                <Settings2 size={16} />
                 模型與設定
               </TabsTrigger>
-              <span className="navigation-glider" aria-hidden="true" />
             </TabsList>
           </Tabs>
           {tab === 'flow' && (
-            <ResizableWorkspace className="work-grid">
-              <WorkflowPresets
-                selected={flowMethod}
-                disabled={busy || running}
-                onSelect={(kind) =>
-                  action(async () => {
-                    updateFlow(await api<Flow>('/templates/' + kind));
-                    setSelected(null);
-                    setTimeout(
-                      () =>
-                        fitView({ minZoom: 0.65, maxZoom: 1, padding: 0.16 }),
-                      100,
-                    );
-                    notify('已套用流程範本');
-                  })
-                }
-              />
-              <aside className="panel palette">
-                <PanelResizeHandle side="left" label="節點工具" />
-                <CollapsibleSection title={'節點工具'}>
-                  <div className="palette-items">
-                    {(Object.keys(labels) as Kind[]).map((k) => (
-                      <StudioButton
-                        draggable
-                        onDragStart={(e) =>
-                          e.dataTransfer.setData('inspectflow/kind', k)
-                        }
-                        className={`palette-item ${k === 'dinov3' ? 'dino' : ''}`}
-                        key={k}
-                        onClick={() => addNode(k)}
-                      >
-                        <NodeIcon kind={k} size={16} />
-                        <span>{labels[k]}</span>
-                        <Plus size={14} aria-hidden />
-                      </StudioButton>
-                    ))}
-                  </div>
-                  {!project.images.length && (
-                    <StudioButton
-                      className="secondary full"
-                      disabled={busy || running}
-                      onClick={() =>
-                        void action(async () => {
-                          await save();
-                          const p = await api<Project>(
-                            '/projects/' + project.id + '/demo',
-                            'POST',
-                          );
-                          accept(p);
-                          setSelectedImage(p.golden_id || '');
-                          setAnnotationImage(p.images[0]?.id || '');
-                          notify('已載入合成練習資料，使用像素差異（非 AI）。');
-                        })
-                      }
-                    >
-                      載入合成練習流程
-                    </StudioButton>
-                  )}
-                </CollapsibleSection>
-              </aside>
-              <section className="flow-center">
-                {flowMethod === 'dinov3' && (
-                  <details className="panel flow-guide">
-                    <summary>
-                      正常參考設定
-                      <span>
-                        {project.golden_id ? '已選取參考圖' : '待選取參考圖'}
-                      </span>
-                    </summary>
-                    <p className="muted">
-                      待測圖 → 定位／ROI → DINOv3 差異圖 → threshold／面積 →
-                      結果。正常參考圖從另一個來源輸入 DINOv3。
-                    </p>
-                    <div className="toolbar">
-                      {!flow.nodes.some((n) => n.data.kind === 'reference') && (
-                        <StudioButton
-                          className="primary"
-                          disabled={busy || running}
-                          onClick={() => {
-                            const model = flow.nodes.find(
-                              (n) => n.data.kind === 'dinov3',
-                            );
-                            if (!model) return;
-                            const id = crypto.randomUUID();
-                            updateFlow({
-                              nodes: [
-                                ...flow.nodes,
-                                {
-                                  id,
-                                  type: 'inspection',
-                                  position: {
-                                    x: model.position.x - 310,
-                                    y: model.position.y - 200,
-                                  },
-                                  data: {
-                                    kind: 'reference',
-                                    label: labels.reference,
-                                  },
-                                },
-                              ],
-                              edges: [
-                                ...flow.edges,
-                                {
-                                  id: crypto.randomUUID(),
-                                  source: id,
-                                  target: model.id,
-                                  targetHandle: 'reference',
-                                },
-                              ],
-                            });
-                            selectNode(id);
-                            setTimeout(
-                              () =>
-                                fitView({
-                                  minZoom: 0.65,
-                                  maxZoom: 1,
-                                  padding: 0.16,
-                                }),
-                              100,
-                            );
-                          }}
-                        >
-                          補上正常參考節點
-                        </StudioButton>
-                      )}
-                    </div>
-                    <p className="muted">
-                      {project.golden_id
-                        ? '✓ 已選正常參考'
-                        : '待完成：選擇正常 Golden'}{' '}
-                      ·{' '}
-                      {health?.dinov3.configured
-                        ? '已設定模型檔案'
-                        : '待完成：安裝 DINOv3 權重'}{' '}
-                      ·{' '}
-                      {project.calibration
-                        ? '已有校準紀錄'
-                        : '正式測試前需完成門檻校準'}
-                    </p>
-                  </details>
-                )}
-                <div className="canvas-toolbar">
-                  <div>
-                    <Workflow size={17} />
-                    流程畫布
-                    <span className="canvas-count">
-                      {flow.nodes.length} 個節點
-                    </span>
-                  </div>
-                  <div className="toolbar">
-                    <StudioButton
-                      className="text-button"
-                      aria-label="縮放至實際大小"
-                      onClick={() => zoomTo(1)}
-                    >
-                      100%
-                    </StudioButton>
-                    <StudioButton
-                      className="text-button"
-                      onClick={() => fitView({ padding: 0.16 })}
-                    >
-                      全覽
-                    </StudioButton>
-
-                    <StudioButton
-                      className="text-button"
-                      disabled={!history.length}
-                      onClick={() => {
-                        const f = history.at(-1);
-                        setHistory((previous) => previous.slice(0, -1));
-                        if (f) {
-                          setFlow(f);
-                          setDirty(true);
-                        }
-                      }}
-                    >
-                      <Undo2 size={15} />
-                      復原
-                    </StudioButton>
-                    <StudioButton
-                      className="secondary"
-                      onClick={() =>
-                        action(async () => {
-                          const r = await api<{ executable: boolean }>(
-                            '/validate',
-                            'POST',
-                            flow,
-                          );
-                          notify(
-                            r.executable
-                              ? '連線與資料型態正確，可以準備資料試跑'
-                              : '流程結構正確；請另確認本機模型已設定',
-                          );
-                        })
-                      }
-                    >
-                      檢查流程
-                    </StudioButton>
-                  </div>
-                </div>
-                <div
-                  className="canvas-panel"
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = 'move';
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    const k = e.dataTransfer.getData(
-                      'inspectflow/kind',
-                    ) as Kind;
-                    if (k in labels)
-                      addNode(
-                        k,
-                        screenToFlowPosition({ x: e.clientX, y: e.clientY }),
-                      );
-                  }}
-                >
-                  <NodeExecutionContext.Provider
-                    value={{
-                      run: runUntil,
-                      running: busy || running,
-                      shownNodeId: outputNodeId,
-                      show: (id) => {
-                        selectNode(id);
-                        setOutputNodeId((current) =>
-                          current === id ? null : id,
-                        );
-                        if (outputNodeId === id) return;
-                        const target = getInternalNode(id);
-                        if (target) {
-                          const zoom = getZoom();
-                          // Keep the node and its 248px preview (12px gap) in view.
-                          void setCenter(
-                            target.internals.positionAbsolute.x +
-                              (target.measured.width || 240) / 2 +
-                              130 / zoom,
-                            target.internals.positionAbsolute.y +
-                              (target.measured.height || 140) / 2,
-                            { zoom, duration: 180 },
-                          );
-                        }
-                      },
-                      canRun: project.images.length > 0,
-                      canRunReference: !!project.golden_id,
-                    }}
+            <>
+              <div className="lifecycle-methods">
+                <WorkflowPresets
+                  selected={project.method}
+                  disabled={locked}
+                  onSelect={(method) =>
+                    void action(() => switchWorkspace(method, project.mode))
+                  }
+                />
+              </div>
+              <section className="mode-bar" aria-label="流程模式">
+                <div>
+                  <Tabs
+                    value={project.mode}
+                    onValueChange={(mode) =>
+                      void action(() =>
+                        switchWorkspace(project.method, mode as WorkspaceMode),
+                      )
+                    }
                   >
-                    <ReactFlow
-                      colorMode="dark"
-                      fitViewOptions={{
-                        padding: 0.16,
-                        minZoom: 0.65,
-                        maxZoom: 1,
-                      }}
-                      nodes={flow.nodes}
-                      edges={flow.edges}
-                      nodeTypes={nodeTypes}
-                      onNodesChange={nodeChanges}
-                      onEdgesChange={edgeChanges}
-                      onNodeDragStart={snapshot}
-                      isValidConnection={(c) => {
-                        const source = flow.nodes.find(
-                          (n) => n.id === c.source,
-                        );
-                        const target = flow.nodes.find(
-                          (n) => n.id === c.target,
-                        );
-                        if (
-                          !source ||
-                          !target ||
-                          source.id === target.id ||
-                          flow.edges.some((e) => e.source === source.id)
-                        )
-                          return false;
-                        if (source.data.kind === 'reference')
-                          return (
-                            target.data.kind === 'dinov3' &&
-                            c.targetHandle === 'reference' &&
-                            !flow.edges.some(
-                              (e) =>
-                                e.target === target.id &&
-                                flow.nodes.find((n) => n.id === e.source)?.data
-                                  .kind === 'reference',
-                            )
-                          );
-                        if (
-                          c.targetHandle === 'reference' ||
-                          ['input', 'reference'].includes(target.data.kind)
-                        )
-                          return false;
-                        if (
-                          flow.edges.some(
-                            (e) =>
-                              e.target === target.id &&
-                              flow.nodes.find((n) => n.id === e.source)?.data
-                                .kind !== 'reference',
-                          )
-                        )
-                          return false;
-                        const pending = [target.id];
-                        const seen = new Set<string>();
-                        while (pending.length) {
-                          const id = pending.pop()!;
-                          if (id === source.id) return false;
-                          if (seen.has(id)) continue;
-                          seen.add(id);
-                          pending.push(
-                            ...flow.edges
-                              .filter((e) => e.source === id)
-                              .map((e) => e.target),
-                          );
-                        }
-                        return true;
-                      }}
-                      onConnect={(c: Connection) =>
-                        updateFlow({ ...flow, edges: addEdge(c, flow.edges) })
-                      }
-                      onNodeClick={(_, n) => selectNode(n.id)}
-                      onPaneClick={() => setSelected(null)}
-                      fitView
-                      minZoom={0.3}
-                      maxZoom={1.8}
-                      deleteKeyCode={['Backspace', 'Delete']}
-                    >
-                      <Background gap={22} color="var(--border)" />
-                      <Controls />
-                      <MiniMap nodeColor="var(--champagne)" pannable zoomable />
-                      {outputNode && (
-                        <NodeToolbar
-                          nodeId={outputNode.id}
-                          isVisible
-                          position={Position.Right}
-                          offset={12}
-                          style={{ zIndex: 20 }}
-                        >
-                          <NodeOutputPreview
-                            key={`${project.id}:${outputNode.id}`}
-                            kind={outputNode.data.kind}
-                            entries={previewEntries}
-                            initialImageId={
-                              outputNode.data.kind === 'input'
-                                ? selectedImage
-                                : undefined
-                            }
-                            running={
-                              previewRunning &&
-                              previewJob?.target_id === outputNode.id
-                            }
-                            onClose={() => setOutputNodeId(null)}
-                          />
-                        </NodeToolbar>
-                      )}
-                    </ReactFlow>
-                  </NodeExecutionContext.Provider>
+                    <TabsList aria-label="切換 Train 或 Inference">
+                      <TabsTrigger value="train" disabled={locked}>
+                        Train 訓練
+                      </TabsTrigger>
+                      <TabsTrigger value="inference" disabled={locked}>
+                        Inference 檢測
+                      </TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+                  <p className="muted">
+                    {isTrain
+                      ? '建立訓練流程 → 校準品質規則 → 保存可重現的檢測版本'
+                      : '選用已完成的檢測版本，依固定設定執行新圖片或獨立測試集'}
+                  </p>
+                </div>
+                <div className="toolbar">
+                  <StudioButton
+                    className="secondary"
+                    disabled={locked}
+                    onClick={() => uploadRef.current?.click()}
+                  >
+                    <Upload size={16} />
+                    上傳圖片
+                  </StudioButton>
+                  <StudioButton
+                    className="secondary"
+                    disabled={locked}
+                    onClick={() => folderRef.current?.click()}
+                  >
+                    上傳資料夾
+                  </StudioButton>
                 </div>
               </section>
-              <aside className="panel node-inspector" aria-label="節點設定">
-                <PanelResizeHandle side="right" label="節點設定" />
-                <CollapsibleSection title={'節點設定'}>
-                  {previewRunning && (
-                    <div className="node-run-status">
-                      <output aria-live="polite">
-                        節點執行中 · 已完成{' '}
-                        {previewJob?.node_outputs?.length || 0} 個節點
-                      </output>
+              {project.migration_required && (
+                <p className="notice lifecycle-feedback">
+                  舊異常流程已轉為 PatchCore
+                  訓練草稿。請重新建庫與校準，歷史結果仍保留。
+                </p>
+              )}
+              {job && (
+                <section
+                  className="job-progress panel"
+                  aria-label="工作進度"
+                  aria-busy={running}
+                >
+                  <div className="section-row">
+                    <div>
+                      <strong>
+                        {job.kind === 'training'
+                          ? '訓練工作'
+                          : job.kind === 'calibration'
+                            ? '校準工作'
+                            : '檢測工作'}{' '}
+                        · {job.stage || job.status}
+                      </strong>
+                      <p className="muted">
+                        {job.progress} / {job.total} · {job.id.slice(0, 8)}
+                        {job.version_id &&
+                          ` · 版本 ${job.version_id.slice(0, 8)}`}
+                      </p>
+                    </div>
+                    <div className="toolbar">
+                      {running && (
+                        <StudioButton
+                          className="danger-quiet"
+                          disabled={busy || job.cancel_requested}
+                          onClick={() =>
+                            void action(async () =>
+                              rememberJob(
+                                await api<Job>(
+                                  `/jobs/${job.id}/cancel`,
+                                  'POST',
+                                ),
+                              ),
+                            )
+                          }
+                        >
+                          <XCircle size={15} />
+                          {job.cancel_requested ? '正在取消' : '取消工作'}
+                        </StudioButton>
+                      )}
+                      <StudioButton
+                        className="secondary"
+                        onClick={() => setResultsOpen(true)}
+                      >
+                        工作與結果
+                      </StudioButton>
+                    </div>
+                  </div>
+                  <Progress
+                    value={job.total ? (job.progress / job.total) * 100 : 0}
+                    aria-label="工作完成比例"
+                  />
+                  {job.error && (
+                    <p role="alert" className="notice error">
+                      {job.error}
+                    </p>
+                  )}
+                </section>
+              )}
+              <ResizableWorkspace className="lifecycle-workspace">
+                <aside className="panel lifecycle-palette">
+                  <PanelResizeHandle side="left" label="節點清單" />
+                  <h2>{isTrain ? '訓練節點' : '版本流程節點'}</h2>
+                  <p className="muted">
+                    {isTrain
+                      ? '點選節點設定；可拖曳節點與重新接線。'
+                      : '核心設定已固定於檢測版本。'}
+                  </p>
+                  <div className="palette-items">
+                    {palette.map((kind) => {
+                      const item = flow.nodes.find((n) => n.data.kind === kind);
+                      return (
+                        <StudioButton
+                          key={kind}
+                          className="palette-item"
+                          aria-pressed={selected === item?.id}
+                          disabled={!item && !editable}
+                          onClick={() => {
+                            if (item) setSelected(item.id);
+                            else if (kind === 'align')
+                              void action(() => setAlignment(true));
+                            else
+                              changeFlow({
+                                ...flow,
+                                nodes: [
+                                  ...flow.nodes,
+                                  {
+                                    id: crypto.randomUUID(),
+                                    type: 'inspection',
+                                    position: { x: 100, y: 40 },
+                                    data: { kind, label: labels[kind] },
+                                  },
+                                ],
+                              });
+                          }}
+                        >
+                          <NodeIcon kind={kind} />
+                          <span>{labels[kind]}</span>
+                          {!item && <Plus size={13} />}
+                        </StudioButton>
+                      );
+                    })}
+                  </div>
+                  {isTrain && (
+                    <>
+                      <label className="operation-checkbox">
+                        <input
+                          type="checkbox"
+                          checked={flow.nodes.some(
+                            (n) => n.data.kind === 'align',
+                          )}
+                          disabled={!editable}
+                          onChange={(e) => {
+                            const enabled = e.target.checked;
+                            void action(() => setAlignment(enabled));
+                          }}
+                        />
+                        使用模板定位
+                      </label>
                       <StudioButton
                         className="secondary full"
-                        disabled={busy}
+                        disabled={!editable}
                         onClick={() =>
-                          action(async () => {
-                            if (!previewJob) return;
-                            updatePreviewJob(
-                              project.id,
-                              await api<Job>(
-                                '/jobs/' + previewJob.id + '/cancel',
-                                'POST',
+                          void action(async () => {
+                            changeFlow(
+                              await api<Flow>(
+                                `/templates/${project.method}?mode=train`,
                               ),
+                            );
+                            setMessage(
+                              '已載入預設訓練流程，可復原回上一份草稿',
                             );
                           })
                         }
                       >
-                        取消節點試跑
+                        重設目前流程
+                      </StudioButton>
+                    </>
+                  )}
+                </aside>
+                <section className="panel lifecycle-canvas">
+                  <div className="canvas-toolbar">
+                    <strong>
+                      {methods.find((m) => m.value === project.method)?.label} ·{' '}
+                      {isTrain ? 'Train' : 'Inference'}
+                    </strong>
+                    <div className="toolbar">
+                      <StudioButton
+                        className="secondary"
+                        disabled={!editable || !history[workspaceKey]?.length}
+                        aria-label="復原流程變更"
+                        onClick={() => {
+                          const stack = history[workspaceKey];
+                          if (stack?.length) {
+                            setFlow(stack[stack.length - 1]);
+                            setHistory((h) => ({
+                              ...h,
+                              [workspaceKey]: stack.slice(0, -1),
+                            }));
+                            setDirty(true);
+                          }
+                        }}
+                      >
+                        <Undo2 size={15} />
+                      </StudioButton>
+                      <StudioButton
+                        className="secondary"
+                        onClick={() =>
+                          void fitView({ padding: 0.2, maxZoom: 1 })
+                        }
+                      >
+                        適合畫布
+                      </StudioButton>
+                      <StudioButton
+                        className="secondary"
+                        disabled={locked}
+                        onClick={() =>
+                          void action(async () => {
+                            await api('/validate', 'POST', { workflow: flow });
+                            setMessage('流程節點與接線通過驗證');
+                          })
+                        }
+                      >
+                        檢查接線
                       </StudioButton>
                     </div>
+                  </div>
+                  <div className="lifecycle-flow-surface">
+                    <NodeExecutionContext.Provider
+                      value={{
+                        run: (id) => void runUntil(id),
+                        show: (id) => {
+                          setShown((old) => (old === id ? null : id));
+                          setSelected(id);
+                        },
+                        shownNodeId: shown,
+                        running: locked,
+                        canRun: !!project.images.length,
+                        canRunReference: !!project.golden_id,
+                        mode: project.mode,
+                      }}
+                    >
+                      <ReactFlow
+                        key={`${project.id}:${project.method}:${project.mode}`}
+                        nodes={flow.nodes}
+                        edges={flow.edges}
+                        nodeTypes={nodeTypes}
+                        onNodesChange={nodesChanged}
+                        onEdgesChange={edgesChanged}
+                        onConnect={(connection: Connection) =>
+                          changeFlow({
+                            ...flow,
+                            edges: addEdge(connection, flow.edges),
+                          })
+                        }
+                        onNodeClick={(_, item) => setSelected(item.id)}
+                        nodesDraggable={!!editable}
+                        nodesConnectable={!!editable}
+                        deleteKeyCode={
+                          editable ? ['Backspace', 'Delete'] : null
+                        }
+                        fitView={!viewports[workspaceKey]}
+                        defaultViewport={viewports[workspaceKey]}
+                        onMoveEnd={(_, viewport) =>
+                          setViewports((previous) => ({
+                            ...previous,
+                            [workspaceKey]: viewport,
+                          }))
+                        }
+                        fitViewOptions={{ padding: 0.18, maxZoom: 0.8 }}
+                        minZoom={0.15}
+                        maxZoom={1.5}
+                        defaultEdgeOptions={{ type: 'smoothstep' }}
+                      >
+                        <Background gap={24} />
+                        <Controls showInteractive={false} />
+                        <MiniMap pannable zoomable />
+                        {outputNode && (
+                          <NodeToolbar
+                            nodeId={outputNode.id}
+                            isVisible
+                            position={Position.Bottom}
+                            offset={16}
+                          >
+                            {isTrain &&
+                            ![
+                              'train_input',
+                              'align',
+                              'crop',
+                              'preprocess',
+                            ].includes(outputNode.data.kind) ? (
+                              <section
+                                className="node-output-preview nodrag nopan nowheel"
+                                aria-label={`${labels[outputNode.data.kind]}產物資訊`}
+                              >
+                                <div className="node-output-header">
+                                  <strong>
+                                    {labels[outputNode.data.kind]}
+                                  </strong>
+                                  <button
+                                    type="button"
+                                    aria-label="收合產物資訊"
+                                    onClick={() => setShown(null)}
+                                  >
+                                    <XCircle size={16} />
+                                  </button>
+                                </div>
+                                <div className="node-resource-preview">
+                                  <p>
+                                    {running
+                                      ? `工作進度：${job?.stage || job?.status} · ${job?.progress}/${job?.total}`
+                                      : '最近完成的產物／已保存設定'}
+                                  </p>
+                                  <pre className="metadata-json">
+                                    {JSON.stringify(
+                                      outputNode.data.kind === 'validation'
+                                        ? project.calibration?.report || {
+                                            status: '尚未完成校準',
+                                          }
+                                        : outputNode.data.kind === 'publish'
+                                          ? methodVersions.map((v) => ({
+                                              id: v.id,
+                                              name: v.name,
+                                              valid: v.valid,
+                                            }))
+                                          : methodArtifacts[0]?.metadata || {
+                                              status: '尚無已完成訓練產物',
+                                            },
+                                      null,
+                                      2,
+                                    )}
+                                  </pre>
+                                </div>
+                              </section>
+                            ) : (
+                              <NodeOutputPreview
+                                key={`${outputNode.id}:${project.mode}`}
+                                kind={outputNode.data.kind}
+                                entries={outputEntries}
+                                running={running}
+                                initialImageId={selectedImage}
+                                onClose={() => setShown(null)}
+                              />
+                            )}
+                          </NodeToolbar>
+                        )}
+                      </ReactFlow>
+                    </NodeExecutionContext.Provider>
+                  </div>
+                  {!isTrain && (
+                    <p className="version-lock-note">
+                      <LockKeyhole size={15} />
+                      {version
+                        ? `「${version.name}」的模型、ROI、前處理與判定規則已固定`
+                        : '請在右側選擇有效檢測版本'}
+                    </p>
                   )}
-                  {node && (
-                    <div className="node-settings" key={node.id}>
-                      <h2>{labels[node.data.kind]}</h2>
-                      <details className="node-specification">
-                        <summary>節點規格</summary>
+                </section>
+                <aside className="panel lifecycle-inspector">
+                  <PanelResizeHandle side="right" label="節點與訓練設定" />
+                  {!isTrain && (
+                    <CollapsibleSection title="檢測版本">
+                      <label htmlFor="inference-version">
+                        已完成版本
+                        <Choice
+                          id="inference-version"
+                          label="選用檢測版本"
+                          value={version?.id || ''}
+                          disabled={locked}
+                          onChange={(id) =>
+                            void action(async () => {
+                              const next = await api<Project>(
+                                `/projects/${project.id}/versions/${id}/activate`,
+                                'POST',
+                              );
+                              accept({ ...project, ...next });
+                              setSelected(null);
+                              setShown(null);
+                              setMessage('已載入檢測版本與完整流程設定');
+                            })
+                          }
+                          options={[
+                            {
+                              value: '',
+                              label: methodVersions.length
+                                ? '請選擇版本'
+                                : '尚無完成版本',
+                            },
+                            ...methodVersions.map((v) => ({
+                              value: v.id,
+                              label: `${v.name}${v.valid ? '' : '（無效）'}`,
+                            })),
+                          ]}
+                        />
+                      </label>
+                      {version && (
                         <p className="muted">
-                          {nodeContracts[node.data.kind].description}
+                          {time(version.created)} ·{' '}
+                          {version.recognition_only
+                            ? '僅辨識 UNSCORED'
+                            : '品質判定'}
+                          {version.reason && ` · ${version.reason}`}
                         </p>
+                      )}
+                      {!version?.valid && (
+                        <p className="notice">
+                          {version?.reason ||
+                            '先到 Train 完成訓練與校準，並保存檢測版本。'}
+                        </p>
+                      )}
+                      <label htmlFor="inference-image">
+                        待測圖片
+                        <Choice
+                          id="inference-image"
+                          label="待測圖片"
+                          value={selectedImage}
+                          onChange={setSelectedImage}
+                          disabled={locked}
+                          options={[
+                            { value: '', label: '請選擇圖片' },
+                            ...project.images
+                              .filter((i) => i.id !== project.golden_id)
+                              .map((i) => ({ value: i.id, label: i.name })),
+                          ]}
+                        />
+                      </label>
+                      <StudioButton
+                        className="primary full"
+                        disabled={locked || !version?.valid || !selectedImage}
+                        onClick={() => void runInference()}
+                      >
+                        <Play size={16} />
+                        檢測目前圖片
+                      </StudioButton>
+                      <StudioButton
+                        className="secondary full"
+                        disabled={locked || !version?.valid || hasDrafts}
+                        onClick={() => void runInference('test')}
+                      >
+                        評估獨立測試集
+                      </StudioButton>
+                      <StudioButton
+                        className="secondary full"
+                        disabled={locked}
+                        onClick={() =>
+                          void action(async () => {
+                            const saved = await save(),
+                              recipe = version?.recipe;
+                            if (recipe) {
+                              const template = await api<Flow>(
+                                `/templates/${project.method}?mode=train${recipe.workflow.nodes.some((n) => n.data.kind === 'align') ? '&align=true' : ''}`,
+                              );
+                              const sourceWorkspace = {
+                                ...workspaceOf(recipe),
+                                workflow: template,
+                                training: {
+                                  ...defaultTraining,
+                                  ...version.config,
+                                },
+                              };
+                              await persist(
+                                {
+                                  ...saved,
+                                  ...sourceWorkspace,
+                                  mode: 'train',
+                                  workspaces: {
+                                    ...saved.workspaces,
+                                    [`${saved.method}:train`]: sourceWorkspace,
+                                  },
+                                },
+                                template,
+                              );
+                            } else
+                              await switchWorkspace(project.method, 'train');
+                            setSelected(null);
+                            setShown(null);
+                            setMessage(
+                              '已建立 Train 草稿，既有檢測版本保留不變。',
+                            );
+                          })
+                        }
+                      >
+                        <ArrowRight size={15} />
+                        {version
+                          ? '從此版本建立 Train 草稿'
+                          : '前往 Train 訓練'}
+                      </StudioButton>
+                    </CollapsibleSection>
+                  )}
+                  <CollapsibleSection
+                    title={node ? labels[node.data.kind] : '節點操作'}
+                  >
+                    {node ? (
+                      <>
+                        <p>{nodeContracts[node.data.kind].description}</p>
                         <dl className="node-contract">
                           <dt>輸入</dt>
                           <dd>{nodeContracts[node.data.kind].input}</dd>
                           <dt>輸出</dt>
                           <dd>{nodeContracts[node.data.kind].output}</dd>
-                          <dt>連接來源</dt>
-                          <dd>
-                            {flow.edges
-                              .filter((e) => e.target === node.id)
-                              .map((e) => {
-                                const source = flow.nodes.find(
-                                  (n) => n.id === e.source,
-                                );
-                                return source ? (
-                                  <StudioButton
-                                    className="text-button"
-                                    key={e.id}
-                                    onClick={() => selectNode(source.id)}
-                                  >
-                                    {labels[source.data.kind]}
-                                  </StudioButton>
-                                ) : null;
-                              })}
-                            {!flow.edges.some((e) => e.target === node.id) &&
-                              '資料來源節點'}
-                          </dd>
                         </dl>
-                      </details>
-                      {node.data.kind === 'threshold' ? (
-                        <>
-                          <StudioButton
-                            className="secondary full"
-                            disabled={busy || running}
-                            onClick={() => {
-                              setError('');
-                              setUploadProgress('');
-                              setTestUploadOpen(true);
-                            }}
-                          >
-                            <Upload size={16} />
-                            上傳新測試圖片並檢查
-                          </StudioButton>
-                          <ThresholdTuner
-                            key={project.id}
-                            project={project}
-                            disabled={busy || running || hasAnnotationDrafts}
-                            prepare={save}
-                            onSaved={accept}
-                          />
-                          <p className="muted">
-                            使用已保存設定：threshold{' '}
-                            {project.threshold.toFixed(4)} · 最小異常面積{' '}
-                            {project.min_area}{' '}
-                            px。新圖片只用於測試，不參與門檻調整。
-                          </p>
-                        </>
-                      ) : node.data.kind === 'result' ? (
-                        <StudioButton
-                          className="primary full"
-                          onClick={() => openBatchPanel('result')}
-                        >
-                          {job && ['queued', 'running'].includes(job.status)
-                            ? '查看批次試跑進度'
-                            : '批次試跑與檢查結果'}
-                        </StudioButton>
-                      ) : (
-                        <NodeOperationDialog
-                          key={node.id}
-                          project={project}
-                          node={node}
-                          selectedImage={selectedImage}
-                          disabled={busy || running}
-                          uploadProgress={uploadProgress}
-                          onUpload={() => uploadRef.current?.click()}
-                          onFolder={() => folderRef.current?.click()}
-                          onRemove={setRemove}
-                          onModelSettings={() => setTab('settings')}
-                          modelMessage={
-                            node.data.kind === 'dinov3'
-                              ? health?.dinov3.message
-                              : node.data.kind === 'detector' ||
-                                  node.data.kind === 'classifier'
-                                ? health?.[node.data.kind].message
-                                : undefined
-                          }
-                          onApply={async ({
-                            project: changes,
-                            data,
-                            selectedImage: nextImage,
-                          }) => {
-                            setBusy(true);
-                            try {
-                              const saved = await api<Project>(
-                                '/projects/' + project.id,
-                                'PUT',
-                                {
-                                  ...project,
-                                  ...changes,
-                                  workflow: {
-                                    ...flow,
-                                    nodes: flow.nodes.map((n) =>
-                                      n.id === node.id ? { ...n, data } : n,
-                                    ),
-                                  },
-                                },
-                              );
-                              accept({ ...project, ...saved });
-                              setSelectedImage(nextImage);
-                              notify(`${labels[node.data.kind]}設定已保存`);
-                            } finally {
-                              setBusy(false);
+                        {[
+                          'input',
+                          'train_input',
+                          'reference',
+                          'crop',
+                          'align',
+                          'preprocess',
+                          'detection_filter',
+                          'detection_decision',
+                          'classification_decision',
+                          'classifier',
+                          'detector',
+                        ].includes(node.data.kind) && (
+                          <NodeOperationDialog
+                            key={`${workspaceKey}:${node.id}`}
+                            project={{ ...project, workflow: flow }}
+                            node={node}
+                            selectedImage={selectedImage}
+                            disabled={
+                              locked || (!isTrain && node.data.kind !== 'input')
                             }
-                          }}
-                        />
-                      )}
-                    </div>
-                  )}
-
-                  {!node && (
-                    <p className="muted inspector-empty">選取節點以調整參數</p>
-                  )}
-                  <details className="assistant">
-                    <summary>流程助手</summary>
-                    <div className="assistant-heading">
-                      <Sparkles size={21} />
-                      <h2>流程助手</h2>
-                    </div>
-                    <span className="mode-badge">
-                      {health?.agent.mode === 'ollama'
-                        ? '本機語言模型'
-                        : '離線規則模式 · 非 LLM'}
-                    </span>
-
-                    <textarea
-                      aria-label="檢查需求"
-                      value={prompt}
-                      onChange={(e) => setPrompt(e.target.value)}
-                    />
-                    <label htmlFor="inspection-method">
-                      檢測方案
-                      <Choice
-                        id="inspection-method"
-                        label="檢測方案"
-                        value={method}
-                        onChange={setMethod}
-                        options={methodOptions}
-                      />
-                    </label>
-                    <StudioButton
-                      className="primary full"
-                      disabled={busy || !prompt.trim()}
-                      onClick={generate}
-                    >
-                      <Sparkles size={16} />
-                      {busy ? '處理中…' : '分析並建立建議'}
-                    </StudioButton>
-                    {plan && (
-                      <div className="plan-result">
-                        <h3>建議流程</h3>
-                        <div className="plan-chain">
-                          {plan.workflow.nodes.map((n) => (
-                            <span key={n.id}>{labels[n.data.kind]}</span>
-                          ))}
+                            uploadProgress={uploadProgress}
+                            modelMessage={health?.[project.method]?.message}
+                            onUpload={() => uploadRef.current?.click()}
+                            onFolder={() => folderRef.current?.click()}
+                            onRemove={setRemove}
+                            onModelSettings={() => setTab('settings')}
+                            onApply={async (changes) => {
+                              let training = project.training;
+                              if (
+                                node.data.kind === 'preprocess' &&
+                                changes.data.size
+                              )
+                                training = {
+                                  ...training,
+                                  size: changes.data.size,
+                                };
+                              const nextFlow = {
+                                ...flow,
+                                nodes: flow.nodes.map((n) =>
+                                  n.id === node.id
+                                    ? { ...n, data: changes.data }
+                                    : n,
+                                ),
+                              };
+                              await persist(
+                                { ...project, ...changes.project, training },
+                                nextFlow,
+                              );
+                              setSelectedImage(changes.selectedImage);
+                              setMessage('節點設定已保存');
+                            }}
+                          />
+                        )}
+                        <div className="toolbar">
+                          <StudioButton
+                            className="secondary"
+                            disabled={locked}
+                            onClick={() => void runUntil(node.id)}
+                          >
+                            <Play size={15} />
+                            執行至此
+                          </StudioButton>
+                          <StudioButton
+                            className="secondary"
+                            onClick={() => setShown(node.id)}
+                          >
+                            顯示輸出
+                          </StudioButton>
+                          {isTrain && (
+                            <StudioButton
+                              className="danger-quiet"
+                              disabled={!editable}
+                              aria-label="移除此節點"
+                              onClick={() => {
+                                changeFlow({
+                                  nodes: flow.nodes.filter(
+                                    (n) => n.id !== node.id,
+                                  ),
+                                  edges: flow.edges.filter(
+                                    (e) =>
+                                      e.source !== node.id &&
+                                      e.target !== node.id,
+                                  ),
+                                });
+                                setSelected(null);
+                              }}
+                            >
+                              <Trash2 size={15} />
+                            </StudioButton>
+                          )}
                         </div>
-                        <p>{plan.explanation}</p>
-                        {plan.observations.map((o) => (
-                          <p key={o}>{o}</p>
-                        ))}
-                        <StudioButton
-                          className="secondary full"
-                          onClick={() => {
-                            updateFlow(plan.workflow);
-                            setTimeout(() => fitView(), 50);
-                            notify('建議已套用為草稿。檢查後儲存並試跑。');
-                          }}
-                        >
-                          套用到畫布
-                        </StudioButton>
-                        <h3>下一步</h3>
-                        <ol>
-                          {plan.todos.map((t) => (
-                            <li key={t}>{t}</li>
-                          ))}
-                        </ol>
-                      </div>
+                        {!isTrain && (
+                          <p className="muted">
+                            ROI、模型與規則由檢測版本提供，需修改時請建立 Train
+                            草稿。
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <p>點選畫布或左側清單的節點，查看輸入、輸出及設定。</p>
                     )}
-                  </details>
-                </CollapsibleSection>
-              </aside>
-            </ResizableWorkspace>
+                  </CollapsibleSection>
+                  {isTrain && (
+                    <TrainingPanel
+                      key={`${project.id}:${project.method}`}
+                      project={{ ...project, workflow: flow }}
+                      artifacts={methodArtifacts}
+                      job={job}
+                      disabled={locked}
+                      hasDrafts={hasDrafts}
+                      prepare={save}
+                      onConfig={(training) => {
+                        setProject({ ...project, training });
+                        setFlow({
+                          ...flow,
+                          nodes: flow.nodes.map((n) =>
+                            n.data.kind === 'preprocess'
+                              ? {
+                                  ...n,
+                                  data: { ...n.data, size: training.size },
+                                }
+                              : n,
+                          ),
+                        });
+                        setDirty(true);
+                      }}
+                      onProject={(next) => accept({ ...project, ...next })}
+                      onJob={rememberJob}
+                      onBusyChange={(value) => {
+                        setBusy(value);
+                        actionLock.current = value;
+                      }}
+                      onRefresh={() => refreshResources()}
+                      onData={() => setTab('data')}
+                      onInference={() =>
+                        void action(() =>
+                          switchWorkspace(project.method, 'inference'),
+                        )
+                      }
+                    />
+                  )}
+                </aside>
+              </ResizableWorkspace>
+            </>
           )}
           {tab === 'data' && (
             <AnnotationWorkspace
-              key={project.id}
-              project={{ ...project, golden_id: savedGoldenId }}
-              selectedId={annotationImage}
-              onSelect={setAnnotationImage}
+              key={project.id + project.method}
+              project={project}
+              selectedId={selectedImage}
+              onSelect={setSelectedImage}
               drafts={annotationDrafts}
-              onChange={(id, ann) =>
-                setAnnotationDrafts((previous) => {
-                  const next = { ...previous };
+              onChange={(id, annotation) =>
+                setAnnotationDrafts((drafts) => {
+                  const next = { ...drafts };
                   if (
-                    JSON.stringify(ann) ===
                     JSON.stringify(
                       project.images.find((i) => i.id === id)?.annotation,
-                    )
+                    ) === JSON.stringify(annotation)
                   )
                     delete next[id];
-                  else next[id] = ann;
+                  else next[id] = annotation;
                   return next;
                 })
               }
-              onSave={async (id, ann) => {
+              onSave={async (id, annotation) => {
                 let saved = false;
                 await action(async () => {
                   await api(
-                    '/projects/' + project.id + '/images/' + id,
+                    `/projects/${project.id}/images/${id}`,
                     'PUT',
-                    ann,
+                    annotation,
                   );
                   await refreshDataset(project.id);
-                  setAnnotationDrafts((previous) => {
-                    const next = { ...previous };
-                    if (JSON.stringify(next[id]) === JSON.stringify(ann))
+                  setAnnotationDrafts((drafts) => {
+                    const next = { ...drafts };
+                    if (JSON.stringify(next[id]) === JSON.stringify(annotation))
                       delete next[id];
                     return next;
                   });
-                  notify('標註已儲存；如有既有校準，請重新確認門檻。');
                   saved = true;
+                  setMessage('標註已保存');
                 });
                 return saved;
               }}
               onRemove={setRemove}
               onUpload={() => uploadRef.current?.click()}
               onFolder={() => folderRef.current?.click()}
-              busy={busy || running}
+              busy={locked}
               uploadProgress={uploadProgress}
             />
           )}
-          <Dialog
-            open={batchPanel !== null && tab === 'flow'}
-            onOpenChange={(open) => {
-              if (!open) setBatchPanel(null);
-            }}
-          >
-            <DialogContent className="batch-node-dialog">
-              <DialogTitle>
-                {batchPanel === 'test'
-                  ? 'DINOv3 異常門檻 · 新圖片測試'
-                  : '結果顯示節點 · 批次試跑與結果'}
-              </DialogTitle>
-              <DialogDescription>
-                {batchPanel === 'test'
-                  ? '使用已保存的門檻檢查這次新上傳的圖片；測試資料不會用來調整門檻。'
-                  : '在流程內完成批次試跑、校準與結果檢查。關閉視窗後工作會繼續執行，可從節點再次開啟。'}
-              </DialogDescription>
-              {error && (
-                <p role="alert" className="notice">
-                  {error}
-                </p>
-              )}
-              {!error && message && (
-                <output className="notice" aria-live="polite">
-                  {message}
-                </output>
-              )}
-              <ResizableWorkspace className="results-layout">
-                <aside className="panel calibration">
-                  <PanelResizeHandle
-                    side="left"
-                    label={batchPanel === 'test' ? '測試設定' : '門檻校準'}
-                  />
-                  <CollapsibleSection
-                    title={
-                      batchPanel === 'test'
-                        ? '目前門檻測試'
-                        : calibrationMode
-                          ? '門檻校準'
-                          : '流程試跑與結果'
-                    }
-                  >
-                    <p>
-                      {batchPanel === 'test'
-                        ? '本次圖片只用來確認目前判定是否符合預期，不會重新校準或改動門檻。未提供人工答案時，請逐張查看正常／異常結果。'
-                        : calibrationMode
-                          ? '門檻越低越敏感。請同時檢查誤判與漏檢，再保存設定。'
-                          : '此流程不使用 DINOv3 異常门檻。分類與偵測請在專用節點設定類別、信心及判定規則。'}
-                      {dirty ? ' 專案有未儲存變更，請先儲存並重新試跑。' : ''}
-                    </p>
-                    {batchPanel === 'test' && (
-                      <dl className="test-threshold-summary">
-                        <div>
-                          <dt>Threshold</dt>
-                          <dd>{threshold.toFixed(4)}</dd>
-                        </div>
-                        <div>
-                          <dt>最小異常面積</dt>
-                          <dd>{area} px</dd>
-                        </div>
-                      </dl>
-                    )}
-                    {batchPanel !== 'test' && (
-                      <div className="toolbar vertical">
-                        <StudioButton
-                          className="primary"
-                          disabled={
-                            busy ||
-                            running ||
-                            hasAnnotationDrafts ||
-                            !project.images.some(
-                              (i) => i.annotation.split === 'calibration',
-                            )
-                          }
-                          onClick={() => run('calibration')}
-                        >
-                          <Play size={16} />
-                          試跑校準集
-                        </StudioButton>
-                        <StudioButton
-                          className="secondary"
-                          disabled={
-                            busy ||
-                            running ||
-                            hasAnnotationDrafts ||
-                            !project.images.some(
-                              (i) => i.annotation.split === 'test',
-                            ) ||
-                            (flowMethod === 'dinov3' && !project.calibration)
-                          }
-                          onClick={() => run('test')}
-                        >
-                          評估獨立測試集
-                        </StudioButton>
-                      </div>
-                    )}
-                    {batchPanel !== 'test' && project.jobs.length > 0 && (
-                      <label htmlFor="job-history">
-                        歷史工作
-                        <Choice
-                          id="job-history"
-                          label="歷史工作"
-                          value={job?.id || ''}
-                          options={project.jobs.map((j) => ({
-                            value: j.id,
-                            label: `${j.split === 'test' ? '測試' : j.split === 'tuning' ? '調整樣本' : '校準'} · ${new Date(j.created * 1000).toLocaleTimeString()} · ${j.status}`,
-                          }))}
-                          onChange={(id) => {
-                            const j = project.jobs.find((j) => j.id === id);
-                            if (j) {
-                              setJob(j);
-                              setProject((p) =>
-                                p
-                                  ? {
-                                      ...p,
-                                      jobs: [
-                                        j,
-                                        ...p.jobs.filter(
-                                          (old) => old.id !== j.id,
-                                        ),
-                                      ],
-                                    }
-                                  : p,
-                              );
-                              setThreshold(j.snapshot.threshold);
-                              setArea(j.snapshot.min_area);
-                            }
-                          }}
-                        />
-                      </label>
-                    )}
-                    {job && (
-                      <p className="method-note">
-                        本次方法：
-                        {labels[job.method as Kind] || job.method}
-                        <br />
-                        {batchPanel === 'test'
-                          ? '新上傳圖片測試，門檻鎖定'
-                          : job.split === 'test'
-                            ? '獨立測試，門檻鎖定'
-                            : job.split === 'tuning'
-                              ? '手動挑選的門檻調整樣本，非獨立測試'
-                              : calibrationMode
-                                ? '校準資料，可調異常門檻'
-                                : '驗證資料，使用節點判定規則'}
-                      </p>
-                    )}
-                    {calibrationMode && batchPanel !== 'test' && (
-                      <>
-                        <label>
-                          差異門檻 <b>{threshold.toFixed(3)}</b>
-                          <Slider
-                            aria-label="差異門檻"
-                            value={[threshold]}
-                            min={0}
-                            max={1}
-                            step={0.001}
-                            disabled={job?.split === 'test' || !report}
-                            onValueChange={(v) =>
-                              setThreshold(Array.isArray(v) ? v[0] : v)
-                            }
-                          />
-                          <input
-                            aria-label="差異門檻數值"
-                            type="number"
-                            min="0"
-                            max="1"
-                            step="0.001"
-                            value={threshold}
-                            disabled={job?.split === 'test'}
-                            onChange={(e) =>
-                              setThreshold(
-                                Math.min(
-                                  1,
-                                  Math.max(0, Number(e.target.value)),
-                                ),
-                              )
-                            }
-                          />
-                        </label>
-                        <label>
-                          最小異常連通區（ROI 像素）
-                          <input
-                            type="number"
-                            min="1"
-                            max="10000000"
-                            value={area}
-                            disabled={job?.split === 'test'}
-                            onChange={(e) =>
-                              setArea(
-                                Math.max(
-                                  1,
-                                  Math.min(10000000, Number(e.target.value)),
-                                ),
-                              )
-                            }
-                          />
-                        </label>
-                        <StudioButton
-                          className="primary save-action full"
-                          disabled={
-                            busy ||
-                            dirty ||
-                            hasAnnotationDrafts ||
-                            !report ||
-                            job?.split !== 'calibration'
-                          }
-                          onClick={() =>
-                            action(async () => {
-                              if (!job) return;
-                              const p = await api<Project>(
-                                '/jobs/' + job.id + '/calibrate',
-                                'POST',
-                                { threshold, min_area: area },
-                              );
-                              accept(p);
-                              notify(
-                                '門檻與校準摘要已保存。現在可評估獨立測試集。',
-                              );
-                            })
-                          }
-                        >
-                          <Save size={16} />
-                          確認並保存校準
-                        </StudioButton>
-                        <p className="muted">
-                          差異分數不是瑕疵機率。熱圖固定 0–1
-                          色階；滑動門檻只重新計算區域，不重新跑 DINOv3。
-                        </p>
-                        <div className="legend">
-                          <span>差異小 0</span>
-                          <i />
-                          <span>1 差異大</span>
-                        </div>
-                      </>
-                    )}
-                  </CollapsibleSection>
-                </aside>
-                <section className="results-main">
-                  {job && ['queued', 'running'].includes(job.status) && (
-                    <div className="panel">
-                      <div className="section-row">
-                        <h2>
-                          正在檢查 {job!.progress} / {job!.total}
-                        </h2>
-                        <StudioButton
-                          className="secondary"
-                          onClick={() =>
-                            action(async () => {
-                              setJob(
-                                await api<Job>(
-                                  '/jobs/' + job!.id + '/cancel',
-                                  'POST',
-                                ),
-                              );
-                              notify('已要求取消，將於目前圖片完成後停止');
-                            })
-                          }
-                        >
-                          取消工作
-                        </StudioButton>
-                      </div>
-                      <Progress value={(job!.progress / job!.total) * 100} />
-                    </div>
-                  )}
-                  {job?.status === 'failed' && (
-                    <div className="notice">試跑未完成：{job.error}</div>
-                  )}
-                  {evaluationMessage && (
-                    <p aria-live="polite">{evaluationMessage}</p>
-                  )}
-                  {report && (
-                    <div className="metrics">
-                      {batchPanel === 'test' ? (
-                        <>
-                          <div>
-                            <span>本次測試</span>
-                            <strong>{results.length}</strong>
-                          </div>
-                          <div>
-                            <span>判定正常</span>
-                            <strong>
-                              {
-                                results.filter((r) => r.decision === 'OK')
-                                  .length
-                              }
-                            </strong>
-                          </div>
-                          <div>
-                            <span>判定異常</span>
-                            <strong>
-                              {
-                                results.filter((r) => r.decision === 'NG')
-                                  .length
-                              }
-                            </strong>
-                          </div>
-                          <div>
-                            <span>無法判定</span>
-                            <strong>
-                              {
-                                results.filter((r) => r.decision === 'UNKNOWN')
-                                  .length
-                              }
-                            </strong>
-                          </div>
-                        </>
-                      ) : (
-                        <>
-                          <div>
-                            <span>正常品誤判</span>
-                            <strong>
-                              {report.counts.false_positive}
-                              <small> / {report.counts.normal}</small>
-                            </strong>
-                          </div>
-                          <div>
-                            <span>瑕疵品漏檢</span>
-                            <strong>
-                              {report.counts.missed}
-                              <small> / {report.counts.defect}</small>
-                            </strong>
-                          </div>
-                          <div>
-                            <span>無法判定</span>
-                            <strong>{report.counts.unknown}</strong>
-                          </div>
-                          <div>
-                            <span>未標答案</span>
-                            <strong>{report.counts.unlabeled}</strong>
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  )}
-                  {job && (
-                    <div className="panel result-detail">
-                      <div className="section-row">
-                        <h2>逐張檢查結果</h2>
-                        <Choice
-                          label="結果篩選"
-                          value={filter}
-                          onChange={setFilter}
-                          options={
-                            batchPanel === 'test'
-                              ? [
-                                  { value: 'all', label: '全部結果' },
-                                  { value: 'normal', label: '只看正常' },
-                                  { value: 'anomaly', label: '只看異常' },
-                                  { value: 'unknown', label: '無法判定' },
-                                ]
-                              : [
-                                  { value: 'all', label: '全部結果' },
-                                  {
-                                    value: 'false_positive',
-                                    label: '只看正常品誤判',
-                                  },
-                                  {
-                                    value: 'missed',
-                                    label: '只看瑕疵漏檢',
-                                  },
-                                  { value: 'unknown', label: '無法判定' },
-                                ]
-                          }
-                        />
-                      </div>
-                      <CollapsibleSection title={'檢查圖片'}>
-                        <div className="result-thumbs">
-                          {filtered.map((r) => (
-                            <StudioButton
-                              key={r.image_id}
-                              className={`result-thumb ${resultImage === r.image_id ? 'active' : ''}`}
-                              onClick={() => setResultImage(r.image_id)}
-                            >
-                              {/* eslint-disable-next-line next/no-img-element -- Local inspection results preserve original image pixels. */}
-                              <img
-                                src={`/api/projects/${project.id}/images/${r.image_id}/file`}
-                                alt={r.name}
-                              />
-                              <span className={`verdict ${r.decision}`}>
-                                {decisionLabel(r.decision)}
-                              </span>
-                              <small>
-                                {batchPanel === 'test'
-                                  ? '待人工確認'
-                                  : `答案 ${r.actual}`}
-                              </small>
-                            </StudioButton>
-                          ))}
-                        </div>
-                      </CollapsibleSection>
-                      {!filtered.length && !evaluationMessage && (
-                        <p>目前沒有符合篩選的圖片。</p>
-                      )}
-                      {result && (
-                        <>
-                          <div className="section-row">
-                            <h3>{result.name}</h3>
-                            <Choice
-                              label="結果影像模式"
-                              value={view}
-                              onChange={setView}
-                              options={[
-                                {
-                                  value: 'overlay',
-                                  label: calibrationMode
-                                    ? '差異疊圖＋區域'
-                                    : '模型／流程輸出',
-                                },
-                                ...(job.method === 'dinov3' ||
-                                job.method === 'pixel_compare'
-                                  ? [{ value: 'heat', label: '固定色階熱圖' }]
-                                  : []),
-                                { value: 'crop', label: '檢查區裁切' },
-                                { value: 'original', label: '原始影像' },
-                              ]}
-                            />
-                          </div>
-                          {result.error ? (
-                            <div className="notice">
-                              無法判定：{result.error}
-                            </div>
-                          ) : (
-                            <>
-                              <div className="comparison result-comparison">
-                                <figure>
-                                  {/* eslint-disable-next-line next/no-img-element -- Local inspection results preserve original image pixels. */}
-                                  <img
-                                    src={
-                                      view === 'original'
-                                        ? `/api/projects/${project.id}/images/${result.image_id}/file`
-                                        : view === 'overlay'
-                                          ? job.method === 'dinov3'
-                                            ? `/api/jobs/${job.id}/preview/${result.image_id}?threshold=${threshold}&min_area=${area}`
-                                            : result.overlay
-                                          : result[view as 'crop' | 'heat']
-                                    }
-                                    alt="目前檢測結果"
-                                  />
-                                  {(result.decision === 'OK' ||
-                                    result.decision === 'NG') && (
-                                    <output
-                                      className={`result-image-status ${result.decision}`}
-                                      aria-label={`檢測結果：${decisionLabel(result.decision)}`}
-                                    >
-                                      {decisionLabel(result.decision)}
-                                    </output>
-                                  )}
-                                  <figcaption>
-                                    {view === 'original'
-                                      ? '原圖'
-                                      : view === 'heat'
-                                        ? '原始分數固定色階'
-                                        : view === 'crop'
-                                          ? '對齊後檢查 ROI'
-                                          : calibrationMode
-                                            ? '目前門檻下的檢查 ROI'
-                                            : '專用判定輸出'}
-                                  </figcaption>
-                                </figure>
-                              </div>
-                              <p>
-                                {result.predicted_class && (
-                                  <>
-                                    分類 {result.predicted_class} · 信心{' '}
-                                    {((result.confidence || 0) * 100).toFixed(
-                                      1,
-                                    )}
-                                    % ·{' '}
-                                  </>
-                                )}
-                                {result.max_score !== undefined && (
-                                  <>最高差異 {result.max_score.toFixed(4)} · </>
-                                )}
-                                {result.anomaly_pixels !== undefined && (
-                                  <>異常面積 {result.anomaly_pixels} px · </>
-                                )}
-                                判定 {decisionLabel(result.decision)} · 原始試跑{' '}
-                                {result.ms} ms
-                              </p>
-                              {result.detections && (
-                                <p>
-                                  偵測 {result.detections.length} 個物件：
-                                  {result.detections
-                                    .map(
-                                      (d) =>
-                                        `${d.name} ${(d.confidence * 100).toFixed(1)}%`,
-                                    )
-                                    .join('、') || '沒有符合篩選條件的物件'}
-                                </p>
-                              )}
-                              <details>
-                                <summary>查看每個步驟的執行紀錄</summary>
-                                <Table>
-                                  <TableHeader>
-                                    <TableRow>
-                                      <TableHead>步驟</TableHead>
-                                      <TableHead>輸出尺寸</TableHead>
-                                      <TableHead>耗時</TableHead>
-                                    </TableRow>
-                                  </TableHeader>
-                                  <TableBody>
-                                    {result.traces?.map((t) => (
-                                      <TableRow key={t.id}>
-                                        <TableCell>{labels[t.kind]}</TableCell>
-                                        <TableCell>
-                                          {t.shape.join(' × ')}
-                                        </TableCell>
-                                        <TableCell>
-                                          {t.ms} ms
-                                          {t.match_score !== undefined
-                                            ? ` · 定位 ${t.match_score.toFixed(3)}`
-                                            : ''}
-                                        </TableCell>
-                                      </TableRow>
-                                    ))}
-                                  </TableBody>
-                                </Table>
-                              </details>
-                            </>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  )}
-                  {!job && (
-                    <div className="panel empty-state">
-                      <SlidersHorizontal size={40} />
-                      <h2>先執行一次批次試跑</h2>
-                      <p>
-                        DINOv3
-                        試跑保存原始差異圖，供人工校準。分類與偵測則依專用節點規則產生判定。
-                      </p>
-                    </div>
-                  )}
-                </section>
-              </ResizableWorkspace>
-            </DialogContent>
-          </Dialog>
           {tab === 'settings' && (
-            <ResizableWorkspace className="settings-layout">
-              <section className="panel resizable-side">
-                <PanelResizeHandle side="left" label="模型與執行環境" />
-                <CollapsibleSection title={'模型與執行環境'}>
-                  {(['dinov3', 'classifier', 'detector'] as const).map(
-                    (kind) => (
-                      <div key={kind} className="panel">
-                        <strong>{labels[kind]}</strong>
-                        <p>
-                          {health?.[kind]?.message || '未連線'}{' '}
-                          {health?.[kind]?.model}
-                        </p>
-                        {health?.[kind]?.demo && (
-                          <p className="notice">通用模型 · 非工件專用</p>
-                        )}
-                        <StudioButton
-                          className="secondary"
-                          disabled={busy || running}
-                          onClick={() =>
-                            action(async () => {
-                              await api('/models/' + kind + '/verify', 'POST');
-                              setHealth(await api('/health'));
-                              notify('模型已完成實際推論驗證');
-                            })
-                          }
-                        >
-                          驗證並載入模型
-                        </StudioButton>
-                        {!!health?.[kind]?.classes?.length && (
-                          <details>
-                            <summary>
-                              可辨識類別（{health[kind].classes!.length}）
-                            </summary>
-                            <p style={{ maxHeight: 200, overflow: 'auto' }}>
-                              {health[kind].classes!.join('、')}
-                            </p>
-                          </details>
-                        )}
-                      </div>
-                    ),
-                  )}
-                  <div className="status-item">
-                    <strong>流程助手</strong>
-                    <span>{health?.agent.message}</span>
-                  </div>
-
+            <section className="lifecycle-settings">
+              <div className="panel">
+                <h2>本機模型環境</h2>
+                {methods.map(({ value, label }) => (
+                  <section className="model-status" key={value}>
+                    <h3>{label}</h3>
+                    <p>{health?.[value]?.message || '未連線'}</p>
+                    <p className="muted">{health?.[value]?.model}</p>
+                    {health?.[value]?.demo && (
+                      <p className="notice">
+                        此為通用模型，需以工件資料訓練及驗證。
+                      </p>
+                    )}
+                    <StudioButton
+                      className="secondary"
+                      disabled={locked}
+                      onClick={() =>
+                        void action(async () => {
+                          await api(`/models/${value}/verify`, 'POST');
+                          setHealth(await api<Health>('/health'));
+                          setMessage('已完成實際模型載入與推論驗證');
+                        })
+                      }
+                    >
+                      驗證並載入
+                    </StudioButton>
+                    {health?.[value]?.classes?.length ? (
+                      <details>
+                        <summary>模型類別</summary>
+                        <p>{health[value]?.classes?.join('、')}</p>
+                      </details>
+                    ) : null}
+                  </section>
+                ))}
+                <StudioButton
+                  className="secondary"
+                  onClick={() =>
+                    void action(async () =>
+                      setHealth(await api<Health>('/health')),
+                    )
+                  }
+                >
+                  <RefreshCw size={15} />
+                  更新狀態
+                </StudioButton>
+              </div>
+              <div className="panel">
+                <h2>流程檔案</h2>
+                <p>
+                  目前 {project.method} · {project.mode}
+                  。匯入前會驗證節點順序；Train 可修改草稿。
+                </p>
+                <StudioButton
+                  className="secondary full"
+                  onClick={() => {
+                    const url = URL.createObjectURL(
+                      new Blob([JSON.stringify(flow, null, 2)], {
+                        type: 'application/json',
+                      }),
+                    );
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `${project.method}-${project.mode}-workflow.json`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                >
+                  <Download size={16} />
+                  匯出目前流程
+                </StudioButton>
+                <input
+                  type="file"
+                  hidden
+                  ref={importRef}
+                  accept="application/json"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file)
+                      void action(async () => {
+                        if (file.size > 200000)
+                          throw Error('流程檔上限 200 KB');
+                        const imported = JSON.parse(await file.text()) as Flow;
+                        await api('/validate', 'POST', { workflow: imported });
+                        changeFlow(imported);
+                        setMessage('流程已匯入目前 Train 草稿');
+                      });
+                  }}
+                />
+                <StudioButton
+                  className="secondary full"
+                  disabled={!editable}
+                  onClick={() => importRef.current?.click()}
+                >
+                  匯入 Train 流程
+                </StudioButton>
+                <details className="assistant">
+                  <summary>
+                    <Sparkles size={15} /> 流程助手
+                  </summary>
+                  <label>
+                    描述檢測需求
+                    <textarea
+                      value={planPrompt}
+                      onChange={(e) => setPlanPrompt(e.target.value)}
+                    />
+                  </label>
                   <StudioButton
                     className="secondary"
+                    disabled={!editable || !planPrompt.trim()}
                     onClick={() =>
-                      action(async () => {
-                        setHealth(await api('/health'));
-                        notify('已更新環境狀態');
+                      void action(async () => {
+                        await save();
+                        setPlan(
+                          await api<Plan>(
+                            `/projects/${project.id}/plan`,
+                            'POST',
+                            {
+                              prompt: planPrompt,
+                              method: project.method,
+                              mode: project.mode,
+                            },
+                          ),
+                        );
                       })
                     }
                   >
-                    <RefreshCw size={15} />
-                    更新狀態
+                    產生流程建議
                   </StudioButton>
-                </CollapsibleSection>
-              </section>
-              <section className="panel">
-                <CollapsibleSection title={'流程檔案'}>
-                  <StudioButton
-                    className="secondary"
-                    onClick={() => {
-                      const blob = new Blob([JSON.stringify(flow, null, 2)], {
-                        type: 'application/json',
-                      });
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = 'workflow.json';
-                      a.click();
-                      URL.revokeObjectURL(url);
-                    }}
-                  >
-                    <Download size={16} />
-                    匯出流程 JSON
-                  </StudioButton>
-                  <input
-                    ref={importRef}
-                    hidden
-                    type="file"
-                    accept="application/json"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file)
-                        void action(async () => {
-                          if (file.size > 200000)
-                            throw Error('流程檔上限 200 KB');
-                          const f = JSON.parse(await file.text());
-                          await api('/validate', 'POST', f);
-                          updateFlow(f);
-                          notify('流程已匯入草稿，請確認 Golden 與 ROI 後儲存');
-                        });
-                      e.target.value = '';
-                    }}
-                  />
-                  <StudioButton
-                    className="secondary"
-                    onClick={() => importRef.current?.click()}
-                  >
-                    匯入流程 JSON
-                  </StudioButton>
-                </CollapsibleSection>
-              </section>
-            </ResizableWorkspace>
+                  {plan && (
+                    <>
+                      <p>{plan.explanation}</p>
+                      <ul>
+                        {plan.todos.map((t) => (
+                          <li key={t}>{t}</li>
+                        ))}
+                      </ul>
+                      <StudioButton
+                        className="secondary"
+                        disabled={!editable}
+                        onClick={() => {
+                          changeFlow(plan.workflow);
+                          setTab('flow');
+                        }}
+                      >
+                        套用建議到 Train 草稿
+                      </StudioButton>
+                    </>
+                  )}
+                </details>
+              </div>
+            </section>
           )}
+          <Dialog open={resultsOpen} onOpenChange={setResultsOpen}>
+            <DialogContent className="lifecycle-results-dialog">
+              <DialogTitle>工作紀錄與檢測結果</DialogTitle>
+              <DialogDescription>
+                每次工作保留執行快照、版本及個別圖片失敗原因；結果不會自動變成人工標註。
+              </DialogDescription>
+              <label htmlFor="history-job">
+                歷史工作
+                <Choice
+                  id="history-job"
+                  label="歷史工作"
+                  value={job?.id || ''}
+                  disabled={running}
+                  onChange={(id) =>
+                    void action(async () => {
+                      rememberJob(await api<Job>(`/jobs/${id}`));
+                      setResultImage('');
+                    })
+                  }
+                  options={[
+                    { value: '', label: '尚無工作' },
+                    ...methodJobs.map((j) => ({
+                      value: j.id,
+                      label: `${time(j.created)} · ${j.kind || j.split} · ${j.status}`,
+                    })),
+                  ]}
+                />
+              </label>
+              {job && (
+                <>
+                  <p>
+                    {job.stage || job.status} · {job.progress}/{job.total} ·{' '}
+                    {job.version_id
+                      ? `版本 ${job.version_id}`
+                      : `產物 ${job.artifact_id || '尚未產生'}`}
+                  </p>
+                  <InspectionReport
+                    key={job.id}
+                    job={job}
+                    versions={versions}
+                  />
+                  {job.metrics && (
+                    <details>
+                      <summary>訓練／驗證指標</summary>
+                      <pre className="metadata-json">
+                        {JSON.stringify(job.metrics, null, 2)}
+                      </pre>
+                    </details>
+                  )}
+                  {job.error && (
+                    <p role="alert" className="notice error">
+                      {job.error}
+                    </p>
+                  )}
+                  <div className="section-row">
+                    <h2>逐張結果（{results.length}）</h2>
+                    <Choice
+                      label="結果篩選"
+                      value={resultFilter}
+                      onChange={setResultFilter}
+                      options={[
+                        { value: 'all', label: '全部結果' },
+                        { value: 'OK', label: '正常 OK' },
+                        { value: 'NG', label: '異常 NG' },
+                        { value: 'UNKNOWN', label: '無法判定' },
+                        { value: 'UNSCORED', label: '僅辨識' },
+                        { value: 'error', label: '執行失敗' },
+                      ]}
+                    />
+                  </div>
+                  <div className="result-thumbs">
+                    {visibleResults.map((r) => (
+                      <StudioButton
+                        key={r.image_id}
+                        className={`result-thumb ${result?.image_id === r.image_id ? 'active' : ''}`}
+                        onClick={() => setResultImage(r.image_id)}
+                      >
+                        <img
+                          src={`/api/projects/${project.id}/images/${r.image_id}/file`}
+                          alt={r.name}
+                        />
+                        <span className={`verdict ${r.decision}`}>
+                          {decisionLabel(r.decision)}
+                        </span>
+                        <small>{r.name}</small>
+                      </StudioButton>
+                    ))}
+                  </div>
+                  {result && (
+                    <>
+                      <div className="section-row">
+                        <h3>{result.name}</h3>
+                        <Choice
+                          label="結果影像"
+                          value={resultView}
+                          onChange={setResultView}
+                          options={[
+                            { value: 'overlay', label: '判定疊圖' },
+                            ...(result.heat
+                              ? [{ value: 'heat', label: '固定色階熱圖' }]
+                              : []),
+                            { value: 'crop', label: '檢查 ROI' },
+                            { value: 'original', label: '原始圖片' },
+                          ]}
+                        />
+                      </div>
+                      {result.error ? (
+                        <p role="alert" className="notice error">
+                          {result.error}
+                        </p>
+                      ) : (
+                        <>
+                          <figure className="lifecycle-result-image">
+                            <img
+                              src={
+                                resultView === 'original'
+                                  ? `/api/projects/${project.id}/images/${result.image_id}/file`
+                                  : result[
+                                      resultView as 'overlay' | 'crop' | 'heat'
+                                    ] || result.overlay
+                              }
+                              alt={`${result.name} ${resultView}`}
+                            />
+                            <figcaption>
+                              {decisionLabel(result.decision)} · 品質答案{' '}
+                              {result.actual} · {result.ms} ms
+                            </figcaption>
+                          </figure>
+                          <p>
+                            {result.image_score !== undefined ||
+                            result.max_score !== undefined
+                              ? `異常分數 ${(result.image_score ?? result.max_score)?.toFixed(4)} · `
+                              : ''}
+                            {result.predicted_class &&
+                              `分類 ${result.predicted_class} · 信心 ${((result.confidence || 0) * 100).toFixed(1)}%`}
+                            {result.detections &&
+                              `物件 ${result.detections.length} 個`}
+                          </p>
+                          {result.decision === 'NG' &&
+                            result.regions?.length === 0 &&
+                            job.method === 'patchcore' && (
+                              <p className="notice">
+                                整圖判定 NG；目前區域門檻／面積條件下無定位框。
+                              </p>
+                            )}
+                          {result.detections && (
+                            <p>
+                              {result.detections
+                                .map(
+                                  (d) =>
+                                    `${d.name} ${(d.confidence * 100).toFixed(1)}%`,
+                                )
+                                .join('、')}
+                            </p>
+                          )}
+                          <details>
+                            <summary>各節點執行紀錄</summary>
+                            <table>
+                              <thead>
+                                <tr>
+                                  <th>節點</th>
+                                  <th>輸出尺寸</th>
+                                  <th>耗時</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {result.traces?.map((trace) => (
+                                  <tr key={trace.id}>
+                                    <td>{labels[trace.kind] || trace.kind}</td>
+                                    <td>{trace.shape.join(' × ')}</td>
+                                    <td>{trace.ms} ms</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </details>
+                        </>
+                      )}
+                    </>
+                  )}
+                  {!results.length && (
+                    <p className="muted">
+                      {running
+                        ? '工作執行中，結果會逐步出現。'
+                        : job.kind === 'training'
+                          ? '訓練產物與驗證資訊請在 Train 的「訓練產物與驗證」查看。'
+                          : '此工作尚無圖片結果。'}
+                    </p>
+                  )}
+                </>
+              )}
+            </DialogContent>
+          </Dialog>
         </>
       )}
-      <AlertDialog
+      <Dialog
         open={!!remove}
         onOpenChange={(open) => {
           if (!open) setRemove(null);
         }}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>移除這張圖片？</AlertDialogTitle>
-            <AlertDialogDescription>
-              將從目前資料集移除 {remove?.name}
-              。本機原檔仍保留，現有校準將失效。
-              {remove?.id === savedGoldenId &&
-                '這張圖是目前的 Golden，移除時會解除正常參考設定，之後需重新選擇參考圖。'}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                if (remove && project)
-                  void action(async () => {
-                    await api(
-                      '/projects/' + project.id + '/images/' + remove.id,
-                      'DELETE',
-                    );
-                    const p = await refreshDataset(project.id);
-                    setAnnotationImage(p.images[0]?.id || '');
-                    if (selectedImage === remove.id) setSelectedImage('');
-                    setAnnotationDrafts((previous) => {
-                      const next = { ...previous };
-                      delete next[remove.id];
-                      return next;
-                    });
-                    setRemove(null);
-                    notify('圖片已從資料集移除，本機原檔仍保留');
+        <DialogContent>
+          <DialogTitle>移除這張資料集圖片？</DialogTitle>
+          <DialogDescription>
+            {remove?.name}{' '}
+            將從目前專案資料集移除。依賴此圖的訓練產物或校準可能失效。
+          </DialogDescription>
+          <div className="toolbar">
+            <StudioButton className="secondary" onClick={() => setRemove(null)}>
+              取消
+            </StudioButton>
+            <StudioButton
+              className="danger-quiet"
+              disabled={locked}
+              onClick={() =>
+                void action(async () => {
+                  if (!project || !remove) return;
+                  await api(
+                    `/projects/${project.id}/images/${remove.id}`,
+                    'DELETE',
+                  );
+                  const next = await refreshDataset(project.id);
+                  setSelectedImage(next.images[0]?.id || '');
+                  setAnnotationDrafts((drafts) => {
+                    const copy = { ...drafts };
+                    delete copy[remove.id];
+                    return copy;
                   });
-              }}
+                  setRemove(null);
+                })
+              }
             >
               移除圖片
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+            </StudioButton>
+          </div>
+        </DialogContent>
+      </Dialog>
     </main>
   );
 }

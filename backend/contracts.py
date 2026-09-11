@@ -1,8 +1,11 @@
-"""Validated contracts shared by manual editing and the bounded planner."""
-from typing import Literal
-from pydantic import BaseModel, Field, ConfigDict, model_validator
+"""Typed workflow recipes and version-independent workspace drafts."""
 import hashlib
 import json
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+Method = Literal['patchcore', 'classifier', 'detector', 'pixel_compare']
+Mode = Literal['train', 'inference']
 
 
 class Rect(BaseModel):
@@ -29,16 +32,36 @@ class Box(Rect):
         return self
 
 
+class TrainingConfig(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    model_path: str = ''
+    size: int = Field(default=256, ge=64, le=1024, multiple_of=32)
+    coreset_ratio: float = Field(default=.1, gt=0, le=1)
+    max_vectors: int = Field(default=50000, ge=1, le=50000)
+    epochs: int = Field(default=30, ge=1, le=1000)
+    batch: int = Field(default=8, ge=1, le=256)
+    learning_rate: float = Field(default=.001, gt=0, le=1)
+    patience: int = Field(default=10, ge=0, le=1000)
+    seed: int = Field(default=0, ge=0, le=2147483647)
+    device: str = Field(default='cpu', pattern=r'^(cpu|auto|mps|cuda|cuda:\d+|\d+)$')
+
+
 class NodeData(BaseModel):
-    kind: Literal['input', 'reference', 'align', 'crop', 'preprocess', 'dinov3', 'pixel_compare', 'threshold', 'result', 'detector', 'classifier', 'detection_filter', 'detection_decision', 'classification_decision']
+    model_config = ConfigDict(allow_inf_nan=False)
+    kind: Literal['input', 'reference', 'align', 'crop', 'preprocess', 'patchcore',
+                  'pixel_compare', 'threshold', 'result', 'detector', 'classifier',
+                  'detection_filter', 'detection_decision', 'classification_decision',
+                  'train_input', 'feature_extract', 'coreset', 'memory_bank',
+                  'train_classifier', 'train_detector', 'validation', 'publish']
     label: str = ''
-    size: int = Field(default=256, ge=64, le=768)
+    size: int = Field(default=256, ge=64, le=1024)
     match_threshold: float = Field(default=.7, ge=0, le=1)
     confidence: float = Field(default=.25, ge=0, le=1)
-    class_names: list[str] = Field(default_factory=list,max_length=100)
-    normal_classes: list[str] = Field(default_factory=lambda:['OK','normal'],max_length=100)
-    expected_count: int = Field(default=-1,ge=-1,le=10000)
+    class_names: list[str] = Field(default_factory=list, max_length=100)
+    normal_classes: list[str] = Field(default_factory=lambda: ['OK', 'normal'], max_length=100)
+    expected_count: int = Field(default=-1, ge=-1, le=10000)
     decision_enabled: bool = True
+    iou: float = Field(default=.7, gt=0, le=1)
 
 
 class Node(BaseModel):
@@ -61,136 +84,181 @@ class Workflow(BaseModel):
     edges: list[Edge] = Field(default_factory=list, max_length=80)
 
 
-class Project(BaseModel):
-    name: str = Field(default='我的檢測專案', min_length=1, max_length=100)
+class Workspace(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    workflow: Workflow = Field(default_factory=Workflow)
     golden_id: str | None = None
     roi: Rect = Field(default_factory=lambda: Rect(x=0, y=0, w=1, h=1))
     template_roi: Rect | None = None
-    threshold: float = Field(default=.1, ge=0, le=1)
+    threshold: float = Field(default=1., ge=0)
+    pixel_threshold: float = Field(default=1., ge=0)
     min_area: int = Field(default=30, ge=1, le=10000000)
-    workflow: Workflow = Field(default_factory=Workflow)
+    training: TrainingConfig = Field(default_factory=TrainingConfig)
+
+
+class Project(Workspace):
+    name: str = Field(default='我的檢測專案', min_length=1, max_length=100)
+    method: Method = 'patchcore'
+    mode: Mode = 'train'
+    workspaces: dict[str, Workspace] = Field(default_factory=dict)
+    active_versions: dict[str, str] = Field(default_factory=dict)
     revision: int = 0
     calibration: dict | None = None
+    calibrations: dict[str, dict] = Field(default_factory=dict)
+    migration_required: bool = False
 
 
 class Annotation(BaseModel):
     label: Literal['OK', 'NG', 'unknown'] = 'unknown'
-    split: Literal['reference', 'train', 'calibration', 'test'] = 'calibration'
+    split: Literal['reference', 'train', 'validation', 'calibration', 'test'] = 'calibration'
     group: str = Field(default='', max_length=100)
     boxes: list[Box] = Field(default_factory=list, max_length=500)
+    classification_label: str | None = Field(default=None, max_length=80)
+    detection_reviewed: bool = False
+
+    @model_validator(mode='after')
+    def clean(self):
+        if self.classification_label is not None:
+            self.classification_label = self.classification_label.strip() or None
+        return self
 
 
-LABELS = {'input':'影像輸入', 'reference':'正常參考圖', 'align':'模板定位（平移）', 'crop':'ROI 裁切',
-          'dinov3':'DINOv3 異常比對', 'pixel_compare':'像素差異（非 AI）',
-          'threshold':'DINOv3 異常門檻', 'result':'結果顯示', 'detector':'物件偵測模型',
-          'classifier':'分類模型', 'preprocess':'模型前處理', 'detection_filter':'偵測信心／類別篩選',
-          'detection_decision':'瑕疵／數量判定', 'classification_decision':'分類品質判定'}
+LABELS = {
+    'input': '影像輸入', 'reference': '定位基準圖', 'align': '模板定位（平移）',
+    'crop': 'ROI 裁切', 'preprocess': '模型前處理', 'patchcore': 'PatchCore 最近鄰評分',
+    'pixel_compare': '像素差異（非 AI）', 'threshold': '異常判定與區域定位', 'result': '結果顯示',
+    'detector': '物件偵測模型', 'classifier': '分類模型', 'detection_filter': '偵測信心／類別篩選',
+    'detection_decision': '瑕疵／數量判定', 'classification_decision': '分類品質判定',
+    'train_input': '訓練資料集', 'feature_extract': 'PatchCore 特徵提取', 'coreset': 'Coreset 抽樣',
+    'memory_bank': 'Memory Bank', 'train_classifier': '分類訓練', 'train_detector': '偵測訓練',
+    'validation': '驗證與品質設定', 'publish': '保存檢測版本',
+}
 
 
-def template(method='dinov3', align=False):
-    kinds = ['input'] + (['align'] if align else []) + ['crop']
-    if method in ('detector','classifier'):kinds+=['preprocess']
-    kinds += [method]
-    if method=='dinov3':kinds+=['threshold']
-    elif method=='detector':kinds+=['detection_filter','detection_decision']
-    elif method=='classifier':kinds+=['classification_decision']
-    kinds += ['result']
-    flow = Workflow(nodes=[Node(id=f'n{i}', position={'x':60+i*310, 'y':260},
-                               data=NodeData(kind=k, label=LABELS[k])) for i,k in enumerate(kinds)],
+def template(method='patchcore', align=False, mode='inference'):
+    if method not in ('patchcore', 'classifier', 'detector', 'pixel_compare'):
+        raise ValueError('不支援此方法；舊 DINOv3 流程需轉換為 PatchCore')
+    if mode == 'train' and method == 'pixel_compare':
+        raise ValueError('像素差異只供非 AI 影像練習')
+    prefix = ['train_input' if mode == 'train' else 'input'] + (['align'] if align else []) + ['crop']
+    if method != 'pixel_compare':
+        prefix += ['preprocess']
+    if mode == 'train':
+        kinds = prefix + (['feature_extract', 'coreset', 'memory_bank'] if method == 'patchcore'
+                          else ['train_' + method]) + ['validation', 'publish']
+    else:
+        kinds = prefix + {'patchcore': ['patchcore', 'threshold', 'result'],
+                          'classifier': ['classifier', 'classification_decision', 'result'],
+                          'detector': ['detector', 'detection_filter', 'detection_decision', 'result'],
+                          'pixel_compare': ['pixel_compare', 'result']}[method]
+    size = 224 if method == 'classifier' else 640 if method == 'detector' else 256
+    flow = Workflow(nodes=[Node(id=f'n{i}', position={'x': 60 + i * 270, 'y': 240},
+                               data=NodeData(kind=k, label=LABELS[k], size=size)) for i, k in enumerate(kinds)],
                     edges=[Edge(id=f'e{i}', source=f'n{i}', target=f'n{i+1}') for i in range(len(kinds)-1)])
-    if method == 'dinov3':
-        model = next(n for n in flow.nodes if n.data.kind == 'dinov3')
-        flow.nodes.append(Node(id='reference', position={'x':model.position['x']-310, 'y':40},
-                               data=NodeData(kind='reference', label=LABELS['reference'])))
-        flow.edges.append(Edge(id='reference-model', source='reference', target=model.id, targetHandle='reference'))
+    if method == 'patchcore' and mode == 'inference':
+        model = next(n for n in flow.nodes if n.data.kind == 'patchcore')
+        flow.nodes.append(Node(id='bank', position={'x': model.position['x']-270, 'y': 20},
+                               data=NodeData(kind='memory_bank', label=LABELS['memory_bank'])))
+        flow.edges.append(Edge(id='bank-model', source='bank', target=model.id, targetHandle='memory'))
     return flow
 
 
-def validate_flow(flow: Workflow, executable=False, target_id=None):
-    """One query chain plus an optional, typed Golden source for DINOv3."""
-    nodes = {n.id:n for n in flow.nodes}
+def validate_flow(flow: Workflow, executable=False, target_id=None, _bank_connected=False):
+    nodes = {n.id: n for n in flow.nodes}
     if not nodes or len(nodes) != len(flow.nodes):
         raise ValueError('流程必須有節點，且節點 ID 不可重複')
-    if any(e.targetHandle == 'reference' and
-           (e.source not in nodes or nodes[e.source].data.kind != 'reference')
-           for e in flow.edges):
-        raise ValueError('正常參考輸入只能連接正常參考圖來源')
-    references = [n for n in flow.nodes if n.data.kind == 'reference']
-    if references:
-        if len(references) != 1:
-            raise ValueError('目前 DINOv3 比對使用一張正常參考圖')
-        ref = references[0]
-        if any(e.target == ref.id for e in flow.edges):
-            raise ValueError('正常參考圖是來源節點，不接受上游輸入')
-        links = [e for e in flow.edges if e.source == ref.id]
-        if target_id == ref.id:
-            return [ref]
-        # An unfinished reference branch must not block an earlier query preview.
-        query = Workflow(nodes=[n for n in flow.nodes if n.id != ref.id],
-                         edges=[e for e in flow.edges if e.source != ref.id])
-        order = validate_flow(query, executable, target_id)
-        uses_dino = any(n.data.kind == 'dinov3' for n in order)
-        if target_id is None or uses_dino:
-            if len(links) != 1 or links[0].target not in nodes or nodes[links[0].target].data.kind != 'dinov3' or links[0].targetHandle not in (None, 'reference'):
-                raise ValueError('正常參考圖必須連接至 DINOv3 異常比對節點')
-        if uses_dino:
-            index = next(i for i,n in enumerate(order) if n.data.kind == 'dinov3')
-            order.insert(index, ref)
+    is_training = any(n.data.kind == 'train_input' for n in nodes.values())
+    banks = [n for n in nodes.values() if n.data.kind == 'memory_bank'] if not is_training else []
+    if banks:
+        if len(banks) != 1:
+            raise ValueError('檢測流程只能選取一個 Memory Bank 版本')
+        bank = banks[0]
+        if any(e.target == bank.id for e in flow.edges):
+            raise ValueError('檢測記憶庫是已完成的資源，不接受圖片輸入')
+        if target_id == bank.id:
+            return [bank]
+        query = Workflow(nodes=[n for n in flow.nodes if n.id != bank.id],
+                         edges=[e for e in flow.edges if e.source != bank.id])
+        order = validate_flow(query, executable, target_id, _bank_connected=True)
+        uses_bank = any(n.data.kind == 'patchcore' for n in order)
+        if target_id is None or uses_bank:
+            links = [e for e in flow.edges if e.source == bank.id]
+            if len(links) != 1 or links[0].target not in nodes or nodes[links[0].target].data.kind != 'patchcore' or links[0].targetHandle not in (None, 'memory'):
+                raise ValueError('Memory Bank 只能連接 PatchCore 的記憶庫輸入')
+        if uses_bank:
+            order.insert(next(i for i, n in enumerate(order) if n.data.kind == 'patchcore'), bank)
         return order
+    if any(e.targetHandle == 'memory' for e in flow.edges):
+        raise ValueError('記憶庫輸入只能連接已完成的 Memory Bank')
     if target_id is not None:
-        if target_id not in nodes:raise ValueError('找不到指定執行節點')
-        ancestors=set();current=target_id
+        if target_id not in nodes:
+            raise ValueError('找不到指定執行節點')
+        ancestors = set()
+        current = target_id
         while True:
-            if current in ancestors:raise ValueError('上游流程存在循環')
-            if current not in nodes:raise ValueError('上游節點不存在')
+            if current in ancestors:
+                raise ValueError('上游流程存在循環')
+            if current not in nodes:
+                raise ValueError('上游節點不存在')
             ancestors.add(current)
-            parents=[e.source for e in flow.edges if e.target==current]
-            if len(parents)>1:raise ValueError('上游節點只能有一個輸入')
-            if not parents:break
-            current=parents[0]
-        nodes={k:v for k,v in nodes.items() if k in ancestors}
-        flow=Workflow(nodes=list(nodes.values()),edges=[e for e in flow.edges if e.source in ancestors and e.target in ancestors])
-    incoming = {i:[] for i in nodes}; outgoing = {i:[] for i in nodes}
+            parents = [e.source for e in flow.edges if e.target == current]
+            if len(parents) > 1:
+                raise ValueError('影像節點只能有一個輸入')
+            if not parents:
+                break
+            current = parents[0]
+        nodes = {k: v for k, v in nodes.items() if k in ancestors}
+        flow = Workflow(nodes=list(nodes.values()), edges=[e for e in flow.edges if e.source in ancestors and e.target in ancestors])
+    incoming = {i: [] for i in nodes}
+    outgoing = {i: [] for i in nodes}
     pairs = set()
     for e in flow.edges:
         if e.source not in nodes or e.target not in nodes:
             raise ValueError('連線指向不存在的節點')
-        if (e.source,e.target) in pairs:
+        if (e.source, e.target) in pairs:
             raise ValueError('連線重複')
-        pairs.add((e.source,e.target)); incoming[e.target].append(e.source); outgoing[e.source].append(e.target)
-    if any(len(v)>1 for v in [*incoming.values(), *outgoing.values()]):
-        raise ValueError('MVP 每個節點限一個輸入與輸出，尚不支援分支')
-    roots=[i for i in nodes if not incoming[i]]
-    if len(roots)!=1:
-        raise ValueError('流程不可循環或有未連接節點，必須只有一個影像入口')
-    order=[]; current=roots[0]
+        pairs.add((e.source, e.target))
+        incoming[e.target].append(e.source)
+        outgoing[e.source].append(e.target)
+    if any(len(v) > 1 for v in [*incoming.values(), *outgoing.values()]):
+        raise ValueError('圖片流程目前不支援任意分支')
+    roots = [i for i in nodes if not incoming[i]]
+    if len(roots) != 1:
+        raise ValueError('流程不可循環或有未連接節點，必須只有一個圖片入口')
+    order = []
+    current = roots[0]
     while current not in order:
         order.append(current)
-        if not outgoing[current]: break
-        current=outgoing[current][0]
-    if len(order)!=len(nodes) or outgoing[order[-1]]:
+        if not outgoing[current]:
+            break
+        current = outgoing[current][0]
+    if len(order) != len(nodes) or outgoing[order[-1]]:
         raise ValueError('流程不可循環或有未連接節點')
-    kinds=[nodes[i].data.kind for i in order]
-    if kinds[0]!='input' or (target_id is None and kinds[-1]!='result'):
-        raise ValueError('流程必須由影像輸入開始，以結果顯示結束')
-    expected=['input']+(['align'] if 'align' in kinds else [])+(['crop'] if 'crop' in kinds else [])
-    candidates=[]
-    for method in ('dinov3','pixel_compare','detector','classifier'):
-        suffix={'dinov3':['dinov3','threshold','result'], 'pixel_compare':['pixel_compare','result'],
-                'detector':['preprocess','detector','detection_filter','detection_decision','result'],
-                'classifier':['preprocess','classifier','classification_decision','result']}[method]
-        candidates.append(expected+suffix)
-    if not any(kinds==candidate[:len(kinds)] if target_id is not None else kinds==candidate for candidate in candidates):
-        raise ValueError('節點型態或順序錯誤。DINOv3 才能接異常門檻；偵測與分類需接各自前處理與判定節點')
-    if any(n.data.size%16 for n in nodes.values() if n.data.kind=='dinov3'):
-        raise ValueError('DINOv3 輸入尺寸需為 16 的倍數')
+    kinds = [nodes[i].data.kind for i in order]
+    mode = 'train' if kinds[0] == 'train_input' else 'inference'
+    candidates = []
+    for method in ('patchcore', 'classifier', 'detector', 'pixel_compare'):
+        if mode == 'train' and method == 'pixel_compare':
+            continue
+        sample = template(method, 'align' in kinds, mode)
+        chain = [n.data.kind for n in sample.nodes if not (mode == 'inference' and n.data.kind == 'memory_bank')]
+        if 'crop' not in kinds:
+            chain = [k for k in chain if k != 'crop']
+        candidates.append(chain)
+    if not any(kinds == candidate[:len(kinds)] if target_id is not None else kinds == candidate for candidate in candidates):
+        raise ValueError('節點型態或順序錯誤；請使用對應方法與 Train／Inference 流程')
+    if 'patchcore' in kinds and not _bank_connected:
+        raise ValueError('PatchCore 評分需要連接已完成的 Memory Bank')
     return [nodes[i] for i in order]
 
 
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+
+
 def fingerprint(project: Project, model_signature='', target_id=None):
-    # Positions and threshold do not affect cached raw difference maps.
-    order=validate_flow(project.workflow,target_id=target_id)
-    config={'golden':project.golden_id, 'roi':project.roi.model_dump(),
-            'template':project.template_roi.model_dump() if project.template_roi else None,
-            'nodes':[{'id':n.id,**n.data.model_dump(exclude={'label'})} for n in order], 'model':model_signature, 'score_version':2}
-    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+    order = validate_flow(project.workflow, target_id=target_id)
+    return digest({'golden': project.golden_id, 'roi': project.roi.model_dump(),
+                   'template': project.template_roi.model_dump() if project.template_roi else None,
+                   'nodes': [{'id': n.id, **n.data.model_dump(exclude={'label'})} for n in order],
+                   'model': model_signature, 'score_version': 3})

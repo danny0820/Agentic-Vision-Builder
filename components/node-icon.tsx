@@ -13,6 +13,10 @@ import {
   Filter,
   ListChecks,
   BadgeCheck,
+  Database,
+  Cpu,
+  GitBranch,
+  BookCheck,
 } from 'lucide-react';
 import type { Kind } from '@/lib/inspection';
 
@@ -22,7 +26,15 @@ const icons = {
   align: Move,
   crop: Crop,
   preprocess: SlidersHorizontal,
-  dinov3: Scan,
+  patchcore: Scan,
+  train_input: Images,
+  feature_extract: Cpu,
+  coreset: GitBranch,
+  memory_bank: Database,
+  train_classifier: Tags,
+  train_detector: Focus,
+  validation: BookCheck,
+  publish: BadgeCheck,
   pixel_compare: Layers,
   threshold: Gauge,
   result: CheckCheck,

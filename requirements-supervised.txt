@@ -1,2 +1,3 @@
-# Optional local pretrained classification/detection inference. Weights are not bundled.
+# Optional local classification/detection training, validation and inference.
+# Only trusted local .pt weights are accepted; weights are not bundled/downloaded.
 ultralytics>=8.3,<9

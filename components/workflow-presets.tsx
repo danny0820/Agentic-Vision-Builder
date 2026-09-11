@@ -2,7 +2,7 @@ import { ArrowUpRight, Check, Scan, Tags, Focus } from 'lucide-react';
 import StudioButton from '@/components/studio-button';
 
 const presets = [
-  { kind: 'dinov3', title: '異常比對', detail: 'DINOv3', icon: Scan },
+  { kind: 'patchcore', title: '異常檢測', detail: 'PatchCore', icon: Scan },
   {
     kind: 'classifier',
     title: '影像分類',
@@ -22,12 +22,12 @@ export default function WorkflowPresets({
   onSelect: (kind: (typeof presets)[number]['kind']) => void;
 }) {
   return (
-    <section className="workflow-presets" aria-label="套用流程範本">
+    <section className="workflow-presets" aria-label="切換檢測方法">
       {presets.map(({ kind, title, detail, icon: Icon }) => (
         <StudioButton
           key={kind}
           className={`workflow-card workflow-card-${kind}`}
-          aria-label={`套用${title}流程`}
+          aria-label={`切換${title}流程`}
           aria-pressed={selected === kind}
           disabled={disabled}
           onClick={() => onSelect(kind)}

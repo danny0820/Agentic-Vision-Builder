@@ -51,7 +51,8 @@ const taskNames: Partial<Record<Kind, string>> = {
   reference: '選擇正常參考圖',
   crop: '選圖與框選 ROI',
   align: '框選定位模板',
-  dinov3: '設定 DINOv3 比對',
+  patchcore: '查看 PatchCore 設定',
+  train_input: '選擇與上傳訓練圖片',
   preprocess: '設定模型前處理',
   pixel_compare: '設定像素比對',
   detector: '查看物件偵測模型',
@@ -72,7 +73,7 @@ export default function NodeOperationDialog(props: Props) {
         ? project.template_roi
           ? '已設定定位模板'
           : '尚未框選定位模板'
-        : node.data.kind === 'input'
+        : ['input', 'train_input'].includes(node.data.kind)
           ? `資料集共 ${project.images.length} 張圖片`
           : node.data.kind === 'reference'
             ? `參考圖：${project.images.find((i) => i.id === project.golden_id)?.name || '尚未選擇'}`
@@ -102,7 +103,7 @@ export default function NodeOperationDialog(props: Props) {
           {node.data.kind === 'crop'
             ? '選擇圖片，在大圖上拖曳框選檢查範圍。ROI 會以相同比例套用到流程中的圖片。'
             : node.data.kind === 'align'
-              ? '在待測圖上框選與正常參考圖位置相同的穩定特徵。此定位只校正平移，不處理旋轉或透視。'
+              ? '在正常定位參考圖上框選穩定特徵。此定位只校正平移，不處理旋轉或透視。'
               : '完成設定後按「套用並保存」。取消或關閉視窗會捨棄本次設定變更。'}
         </DialogDescription>
         {open && (
@@ -140,7 +141,7 @@ function OperationForm({
 }) {
   const kind = node.data.kind;
   const spatial = kind === 'crop' || kind === 'align';
-  const usesGolden = kind === 'reference';
+  const usesGolden = kind === 'reference' || kind === 'align';
   const previewImages = project.images.filter(
     (image) => image.id !== project.golden_id,
   );
@@ -227,9 +228,11 @@ function OperationForm({
         project: patch,
         data: nextData,
         selectedImage: project.images.some(
-          (i) => i.id === (kind === 'input' ? imageId : selectedImage),
+          (i) =>
+            i.id ===
+            (['input', 'train_input'].includes(kind) ? imageId : selectedImage),
         )
-          ? kind === 'input'
+          ? ['input', 'train_input'].includes(kind)
             ? imageId
             : selectedImage
           : '',
@@ -275,20 +278,27 @@ function OperationForm({
       {spatial ? (
         <ResizableWorkspace className="operation-region-layout">
           <section className="operation-canvas" aria-label="區域框選工作區">
-            <label htmlFor="operation-preview-image">
-              {kind === 'align' ? '定位預覽圖片' : '框選用圖片'}
-              <Choice
-                id="operation-preview-image"
-                label={kind === 'align' ? '定位預覽圖片' : '框選用圖片'}
-                value={imageId}
-                disabled={locked}
-                onChange={setImageId}
-                options={[
-                  { value: '', label: '請選擇待測圖片' },
-                  ...previewImages.map((i) => ({ value: i.id, label: i.name })),
-                ]}
-              />
-            </label>
+            {kind === 'align' ? (
+              referencePicker
+            ) : (
+              <label htmlFor="operation-preview-image">
+                框選用圖片
+                <Choice
+                  id="operation-preview-image"
+                  label="框選用圖片"
+                  value={imageId}
+                  disabled={locked}
+                  onChange={setImageId}
+                  options={[
+                    { value: '', label: '請選擇待測圖片' },
+                    ...previewImages.map((i) => ({
+                      value: i.id,
+                      label: i.name,
+                    })),
+                  ]}
+                />
+              </label>
+            )}
             {image ? (
               <fieldset disabled={locked} className="operation-editor">
                 <RegionEditor
@@ -304,7 +314,7 @@ function OperationForm({
             ) : (
               <div className="operation-empty">
                 {kind === 'align'
-                  ? '請先從影像輸入節點加入待測圖片，再框選與正常參考圖相同位置的定位模板。'
+                  ? '請先到資料與標註將一張正常圖片切分為「正常參考」，再選擇並框選定位模板。'
                   : '尚無可框選圖片。請先從影像輸入節點上傳圖片。'}
               </div>
             )}
@@ -392,7 +402,7 @@ function OperationForm({
             )}
           </aside>
         </ResizableWorkspace>
-      ) : kind === 'input' ? (
+      ) : ['input', 'train_input'].includes(kind) ? (
         <ResizableWorkspace className="operation-input-layout">
           <section className="operation-gallery">
             <PanelResizeHandle side="left" label="圖片清單" />
@@ -479,7 +489,7 @@ function OperationForm({
               開啟模型與設定
             </StudioButton>
           )}
-          {['dinov3', 'preprocess'].includes(kind) && (
+          {kind === 'preprocess' && (
             <label htmlFor="operation-model-input-size">
               模型輸入尺寸
               <Choice

@@ -1,5 +1,47 @@
 import type { Node, Edge } from '@xyflow/react';
 
+export type Method = 'patchcore' | 'classifier' | 'detector';
+export type WorkspaceMode = 'train' | 'inference';
+export type TrainingConfig = {
+  model_path: string;
+  size: number;
+  coreset_ratio: number;
+  max_vectors: number;
+  epochs: number;
+  batch: number;
+  learning_rate: number;
+  patience: number;
+  seed: number;
+  device: string;
+};
+export const defaultTraining: TrainingConfig = {
+  model_path: '',
+  size: 256,
+  coreset_ratio: 0.1,
+  max_vectors: 50000,
+  epochs: 30,
+  batch: 8,
+  learning_rate: 0.001,
+  patience: 10,
+  seed: 0,
+  device: 'cpu',
+};
+export const methods: { value: Method; label: string }[] = [
+  { value: 'patchcore', label: 'PatchCore 異常檢測' },
+  { value: 'classifier', label: '影像分類' },
+  { value: 'detector', label: '物件偵測' },
+];
+export type QualityRules = {
+  threshold: number;
+  pixel_threshold: number;
+  min_area: number;
+  normal_classes: string[];
+  confidence: number;
+  class_names: string[];
+  expected_count: number;
+  decision_enabled: boolean;
+};
+
 export function decisionLabel(decision: string) {
   if (decision === 'OK') return '正常';
   if (decision === 'NG') return '異常';
@@ -14,7 +56,15 @@ export type Kind =
   | 'align'
   | 'crop'
   | 'preprocess'
-  | 'dinov3'
+  | 'patchcore'
+  | 'train_input'
+  | 'feature_extract'
+  | 'coreset'
+  | 'memory_bank'
+  | 'train_classifier'
+  | 'train_detector'
+  | 'validation'
+  | 'publish'
   | 'pixel_compare'
   | 'threshold'
   | 'result'
@@ -42,7 +92,9 @@ export type Rect = { x: number; y: number; w: number; h: number };
 export type Box = Rect & { label: string };
 export type Annotation = {
   label: 'OK' | 'NG' | 'unknown';
-  split: 'reference' | 'train' | 'calibration' | 'test';
+  split: 'reference' | 'train' | 'validation' | 'calibration' | 'test';
+  classification_label: string | null;
+  detection_reviewed: boolean;
   group: string;
   boxes: Box[];
 };
@@ -55,6 +107,7 @@ export type Asset = {
   annotation: Annotation;
 };
 export type Result = {
+  image_score?: number;
   predicted_class?: string;
   confidence?: number;
   classes?: { name: string; confidence: number }[];
@@ -86,6 +139,13 @@ export type Result = {
   }[];
 };
 export type Job = {
+  kind?: 'training' | 'inference' | 'calibration';
+  stage?: string;
+  message?: string;
+  epoch?: number;
+  metrics?: Record<string, unknown>;
+  artifact_id?: string;
+  version_id?: string;
   target_id?: string | null;
   node_outputs?: NodeOutput[];
   id: string;
@@ -111,6 +171,13 @@ export type NodeOutput = {
   payload: Record<string, unknown>;
 };
 export type Project = {
+  migration_required?: boolean;
+  method: Method;
+  mode: WorkspaceMode;
+  training: TrainingConfig;
+  workspaces: Record<string, Workspace>;
+  active_versions: Partial<Record<Method, string>>;
+  pixel_threshold: number;
   id: string;
   name: string;
   golden_id: string | null;
@@ -120,11 +187,54 @@ export type Project = {
   min_area: number;
   revision: number;
   workflow: Flow;
-  calibration: unknown;
+  calibration: {
+    method?: Method;
+    job_id?: string;
+    artifact_id?: string;
+    rules?: QualityRules;
+    report?: Report;
+    [key: string]: unknown;
+  } | null;
   images: Asset[];
   jobs: Job[];
 };
+export type Workspace = Pick<
+  Project,
+  | 'workflow'
+  | 'roi'
+  | 'template_roi'
+  | 'golden_id'
+  | 'threshold'
+  | 'pixel_threshold'
+  | 'min_area'
+  | 'training'
+>;
+export type TrainingArtifact = {
+  imported?: boolean;
+  id: string;
+  method: Method;
+  status: 'ready' | 'invalid';
+  created: number;
+  metadata: Record<string, unknown>;
+  reason?: string;
+  recipe?: Partial<Workspace>;
+};
+export type InspectionVersion = {
+  id: string;
+  name: string;
+  method: Method;
+  created: number;
+  valid: boolean;
+  reason?: string;
+  artifact_id: string;
+  config: Record<string, unknown>;
+  recipe: Project;
+  calibration_job_id?: string;
+  recognition_only?: boolean;
+  rules: QualityRules;
+};
 export type Report = {
+  metrics?: Record<string, unknown>;
   results: Result[];
   counts: {
     normal: number;
@@ -147,12 +257,20 @@ export type Plan = {
 };
 export const labels: Record<Kind, string> = {
   input: '影像輸入',
-  reference: '正常參考圖',
+  reference: '定位參考圖',
   align: '模板定位',
   crop: 'ROI 裁切',
-  dinov3: 'DINOv3 異常比對',
+  patchcore: 'PatchCore 最近鄰評分',
+  train_input: '訓練資料',
+  feature_extract: 'PatchCore 特徵提取',
+  coreset: 'Coreset 抽樣',
+  memory_bank: 'Memory Bank',
+  train_classifier: '分類模型訓練',
+  train_detector: '偵測模型訓練',
+  validation: '驗證與校準',
+  publish: '保存檢測版本',
   pixel_compare: '像素差異（非 AI）',
-  threshold: 'DINOv3 異常門檻',
+  threshold: '異常判定與區域定位',
   result: '結果顯示',
   detector: '物件偵測',
   classifier: '分類模型',
@@ -195,6 +313,54 @@ export const nodeContracts: Record<
   Kind,
   { input: string; output: string; description: string }
 > = {
+  train_input: {
+    input: '已標註且完成切分的訓練資料',
+    output: '訓練資料快照',
+    description:
+      'PatchCore 僅使用 train + OK；分類需要整圖類別，偵測需要完成物件框審核。驗證、校準、測試與訓練分開。',
+  },
+  feature_extract: {
+    input: '經 ROI 與前處理的正常圖片',
+    output: '正常 patch 特徵',
+    description:
+      '凍結 WideResNet50-2 ImageNet 權重，提取 layer2、layer3 局部特徵，不更新骨幹參數。',
+  },
+  coreset: {
+    input: '正常 patch 特徵',
+    output: '具代表性的特徵子集',
+    description:
+      '以固定 seed 進行 approximate greedy coreset 抽樣，控制記憶庫大小。',
+  },
+  memory_bank: {
+    input: 'Train：正常特徵子集；Inference：檢測版本',
+    output: '固定版本的正常特徵記憶庫',
+    description:
+      'Train 保存建庫產物；Inference 載入所選版本綁定的記憶庫。待測圖不會加入記憶庫。',
+  },
+  train_classifier: {
+    input: '整圖類別 train 與 validation 圖片',
+    output: '驗證後的分類 checkpoint',
+    description:
+      '以 Ultralytics 本機訓練分类模型，選用 validation 表現最佳的 checkpoint。品質標籤與分類類別各自保存。',
+  },
+  train_detector: {
+    input: '完成物件框審核的 train 與 validation 圖片',
+    output: '驗證後的偵測 checkpoint',
+    description:
+      '以 Ultralytics 本機訓練偵測模型，保留類別對應與 ROI 座標轉換。空框圖片必須明確完成審核。',
+  },
+  validation: {
+    input: '已完成訓練產物與獨立驗證／校準資料',
+    output: '驗證指標與品質規則',
+    description:
+      '驗證集用於模型選擇，校準集用於品質門檻。測試資料保留至版本發布後獨立評估。',
+  },
+  publish: {
+    input: '訓練產物與已保存的校準',
+    output: '不可變的檢測版本',
+    description:
+      '保存模型、前處理、ROI、類別與品質規則；切換到 Inference 載入完整版本。',
+  },
   input: {
     input: '資料集中的待測圖片',
     output: '原始影像',
@@ -205,7 +371,7 @@ export const nodeContracts: Record<
     input: '標為 OK、切分為正常參考的圖片',
     output: '正常參考 ROI',
     description:
-      '提供 DINOv3 的第二個輸入。與待測圖共用 ROI、輸入尺寸與正規化；不使用測試圖建立正常參考。',
+      '僅作為可選模板平移定位的基準，不作為 PatchCore 的正常特徵來源。',
   },
   align: {
     input: '待測影像 + Golden 定位模板',
@@ -216,8 +382,7 @@ export const nodeContracts: Record<
   crop: {
     input: '原始或對齊影像',
     output: '檢查 ROI 影像',
-    description:
-      '只檢查框選範圍；正常參考會使用相同範圍。ROI 是檢查區域，不是瑕疵標註。',
+    description: '訓練與檢測使用同一檢查範圍。ROI 是檢查區域，不是瑕疵標註。',
   },
   preprocess: {
     input: '檢查 ROI 影像',
@@ -225,22 +390,22 @@ export const nodeContracts: Record<
     description:
       '將完整 ROI 縮放到指定尺寸。分類／偵測的正規化由對應模型介面處理。',
   },
-  dinov3: {
-    input: '待測 ROI + 正常參考 ROI',
-    output: '0–1 異常差異圖',
+  patchcore: {
+    input: '待測 ROI + 已訓練的 Memory Bank',
+    output: '平方 L2 異常分數與熱圖',
     description:
-      '對兩張影像做相同縮放與正規化，抽取 DINOv3 patch 特徵，逐位置計算餘弦差異。輸出不是瑕疵類別或機率，對位與光線差異也可能產生高分。',
+      '使用凍結的 WideResNet50-2 提取局部特徵，與正常記憶庫搜尋最近鄰。整圖分數為最大 patch 平方 L2 距離，分數可超過 1，並非瑕疵機率。',
   },
   pixel_compare: {
     input: '待測 ROI + Golden ROI',
     output: '像素差異圖（非 AI）',
-    description: '逐像素計算色彩差異，只供影像差異檢查，不冒充 DINOv3。',
+    description: '逐像素計算色彩差異，只供影像差異檢查，不提供 AI 品質判定。',
   },
   threshold: {
-    input: 'DINOv3 異常差異圖',
+    input: 'PatchCore 整圖分數與局部異常圖',
     output: 'OK／NG + 異常區域',
     description:
-      '保留分數大於門檻且連通面積足夠的區域。門檻必須用校準資料確認，再以獨立測試資料評估。',
+      '整圖分數超過整圖門檻即 NG；區域门檻與最小面積只控制定位區域，不改變整圖判定。門檻經校準後綁定檢測版本。',
   },
   detector: {
     input: '前處理影像',
@@ -257,7 +422,7 @@ export const nodeContracts: Record<
   detection_filter: {
     input: '偵測結果',
     output: '篩選後的物件框',
-    description: '依模型信心與類別名稱篩選物件；信心值與 DINOv3 差異分數不同。',
+    description: '依模型信心與類別名稱篩選物件；規則與模型一起綁定檢測版本。',
   },
   detection_decision: {
     input: '篩選後的物件框',

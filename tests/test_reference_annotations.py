@@ -1,68 +1,24 @@
-"""Reference dependency contracts and annotation export, without claiming model accuracy."""
+"""Independent classification/quality labels and explicit detection-review exports."""
 import io
 import json
 import zipfile
 import numpy as np
 import pytest
-from backend.contracts import Project, Rect, Edge, template, validate_flow, Box
-from backend.vision import run_image
+from backend.contracts import Box
 from test_inspection import client, new_demo
 
 
-def test_reference_source_is_independently_executable():
-    p = Project(workflow=template('dinov3'), roi=Rect(x=.1, y=.2, w=.5, h=.4))
-    golden = np.random.default_rng(4).integers(0, 255, (80, 120, 3), dtype=np.uint8)
-    score, preview, meta = run_image(p, golden, np.zeros_like(golden), target_id='reference')
-    assert score is None
-    np.testing.assert_array_equal(preview, golden[16:48, 12:72])
-    assert [t['kind'] for t in meta['traces']] == ['reference']
-    assert meta['traces'][0]['output_type'] == 'reference_image'
 
 
-def test_reference_dependency_is_required_only_for_model_prefix():
-    flow = template('dinov3')
-    flow.edges = [e for e in flow.edges if e.source != 'reference']
-    assert [n.data.kind for n in validate_flow(flow, target_id='n1')] == ['input', 'crop']
-    with pytest.raises(ValueError, match='正常參考圖必須連接'):
-        validate_flow(flow)
-    with pytest.raises(ValueError, match='正常參考圖必須連接'):
-        validate_flow(flow, target_id='n2')
 
 
-def test_wrong_reference_port_and_cycle_rejected():
-    flow = template('dinov3')
-    flow.edges[0].targetHandle = 'reference'
-    with pytest.raises(ValueError, match='正常參考輸入'):
-        validate_flow(flow)
-    flow = template('dinov3')
-    flow.edges.append(Edge(id='bad', source='n0', target='reference'))
-    with pytest.raises(ValueError, match='來源節點'):
-        validate_flow(flow)
-    flow = template('pixel_compare')
-    flow.edges[0].targetHandle = 'reference'
-    with pytest.raises(ValueError, match='正常參考輸入'):
-        validate_flow(flow)
 
 
-def test_reference_preview_api_does_not_need_query_image():
-    p = new_demo()
-    p['workflow'] = template('dinov3').model_dump()
-    assert client.put('/api/projects/' + p['id'], json=p).status_code == 200
-    response = client.post('/api/projects/' + p['id'] + '/run', json={'target_id':'reference'})
-    assert response.status_code == 200, response.text
-    import time
-    for _ in range(200):
-        job = client.get('/api/jobs/' + response.json()['id']).json()
-        if job['status'] not in ('queued','running'): break
-        time.sleep(.01)
-    assert job['status'] == 'completed'
-    assert [n['kind'] for n in job['node_outputs']] == ['reference']
-    assert job['node_outputs'][0]['image_id'] == p['golden_id']
 
 
 def test_edited_annotation_roundtrip_and_yolo_coordinates():
     p = new_demo(); pid = p['id']; image = p['images'][2]
-    ann = {**image['annotation'], 'label':'NG', 'split':'train', 'boxes':[{'label':'刮痕', 'x':.2, 'y':.3, 'w':.1, 'h':.2}]}
+    ann = {**image['annotation'], 'label':'NG', 'split':'train', 'detection_reviewed':True, 'boxes':[{'label':'刮痕', 'x':.2, 'y':.3, 'w':.1, 'h':.2}]}
     assert client.put(f'/api/projects/{pid}/images/{image["id"]}', json=ann).status_code == 200
     changed = client.get(f'/api/projects/{pid}').json()
     assert next(i for i in changed['images'] if i['id'] == image['id'])['annotation'] == ann
@@ -84,6 +40,36 @@ def test_blank_box_class_rejected():
         Box(x=0, y=0, w=.1, h=.1, label='   ')
 
 
+def test_classification_quality_and_detection_review_remain_independent():
+    project = new_demo()
+    pid = project['id']
+    image = project['images'][1]
+    annotation = {**image['annotation'], 'label': 'OK', 'classification_label': 'scratched',
+                  'detection_reviewed': False, 'split': 'validation'}
+    response = client.put(f'/api/projects/{pid}/images/{image["id"]}', json=annotation)
+    assert response.status_code == 200, response.text
+    current = client.get(f'/api/projects/{pid}').json()
+    actual = next(item['annotation'] for item in current['images'] if item['id'] == image['id'])
+    assert actual == annotation
+    with zipfile.ZipFile(io.BytesIO(client.get(f'/api/projects/{pid}/export').content)) as archive:
+        assert f'yolo/labels/val/{image["id"]}.txt' not in archive.namelist()
+
+
+def test_validation_export_never_substitutes_calibration_for_val():
+    project = new_demo()
+    pid = project['id']
+    for image, split in zip(project['images'][1:3], ('validation', 'calibration')):
+        annotation = {**image['annotation'], 'split': split, 'detection_reviewed': True,
+                      'boxes': [{'label': 'part', 'x': .1, 'y': .2, 'w': .3, 'h': .4}]}
+        response = client.put(f'/api/projects/{pid}/images/{image["id"]}', json=annotation)
+        assert response.status_code == 200, response.text
+    with zipfile.ZipFile(io.BytesIO(client.get(f'/api/projects/{pid}/export').content)) as archive:
+        assert f'yolo/labels/val/{project["images"][1]["id"]}.txt' in archive.namelist()
+        assert f'yolo/labels/calibration/{project["images"][2]["id"]}.txt' in archive.namelist()
+        yaml = archive.read('yolo/data.yaml').decode()
+        assert 'val: images/val' in yaml and 'val: images/calibration' not in yaml
+
+
 def test_dataset_review_does_not_require_or_change_workflow():
     from PIL import Image
 
@@ -100,7 +86,8 @@ def test_dataset_review_does_not_require_or_change_workflow():
     assert uploaded.status_code == 200, uploaded.text
     iid = uploaded.json()['id']
     for label in ('OK', 'NG', 'unknown'):
-        ann = {'label': label, 'split': 'train', 'group': '', 'boxes': []}
+        ann = {'label': label, 'split': 'train', 'group': '', 'boxes': [],
+               'classification_label': None, 'detection_reviewed': False}
         assert client.put(f'/api/projects/{pid}/images/{iid}', json=ann).status_code == 200
         current = client.get(f'/api/projects/{pid}').json()
         assert current['images'][0]['annotation'] == ann
@@ -109,9 +96,11 @@ def test_dataset_review_does_not_require_or_change_workflow():
         with zipfile.ZipFile(io.BytesIO(client.get(f'/api/projects/{pid}/export').content)) as archive:
             assert json.loads(archive.read('dataset.json'))[0]['annotation'] == ann
             label_file = f'yolo/labels/train/{iid}.txt'
-            assert (label_file in archive.namelist()) == (label == 'OK')
-            if label == 'OK':
-                assert archive.read(label_file) == b''
+            assert label_file not in archive.namelist()  # Quality OK is not object review.
+        ann['detection_reviewed'] = True
+        assert client.put(f'/api/projects/{pid}/images/{iid}', json=ann).status_code == 200
+        with zipfile.ZipFile(io.BytesIO(client.get(f'/api/projects/{pid}/export').content)) as archive:
+            assert archive.read(label_file) == b''
     assert current['revision'] > before['revision']
 
 

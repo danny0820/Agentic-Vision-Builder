@@ -1,4 +1,4 @@
-"""Download official demonstration weights; preserve existing local configuration."""
+"""Explicitly install local PatchCore/YOLO weights; preserve existing configuration."""
 import argparse
 import hashlib
 import json
@@ -7,7 +7,8 @@ import urllib.request
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DINO_REPO = 'facebook/dinov3-vits16-pretrain-lvd1689m'
+PATCHCORE_FILENAME = 'wide_resnet50_2-95faca4d.pth'
+PATCHCORE_URL = f'https://download.pytorch.org/models/{PATCHCORE_FILENAME}'
 
 
 def configure(values):
@@ -23,37 +24,67 @@ def configure(values):
     path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
 
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def download(path, url, prefix=None):
+    if path.exists():
+        digest = sha256(path)
+        if prefix and not digest.startswith(prefix):
+            raise ValueError(f'{path.name} checksum differs from official weights; '
+                             'the existing file was preserved. Choose a separate trusted file.')
+        return digest
+    temporary = path.with_suffix(path.suffix + '.download')
+    if temporary.exists():
+        raise ValueError(f'{temporary} already exists; inspect that unfinished download first.')
+    try:
+        print(f'Downloading {path.name}', flush=True)
+        urllib.request.urlretrieve(url, temporary)
+        digest = sha256(temporary)
+        if prefix and not digest.startswith(prefix):
+            raise ValueError(f'{path.name} failed official SHA-256 prefix verification.')
+        temporary.replace(path)
+        return digest
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--dino', action='store_true', help='Requires approved Hugging Face access and hf auth login')
+    parser.add_argument('--patchcore', action='store_true', help='Install WideResNet50-2 ImageNet V1 weights')
+    parser.add_argument('--supervised', action='store_true', help='Install YOLO11 classification/detection example weights')
+    parser.add_argument('--all', action='store_true', help='Install PatchCore and both supervised example weights')
     args = parser.parse_args()
+    if not (args.patchcore or args.supervised or args.all):
+        parser.error('Choose --patchcore, --supervised or --all explicitly.')
     directory = ROOT / 'models'
     directory.mkdir(exist_ok=True)
-    manifest = {}
+    manifest_path = directory / 'sources.json'
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8')) if manifest_path.exists() else {}
     config = {}
-    for kind, name in [('DETECTOR', 'yolo11n.pt'), ('CLASSIFIER', 'yolo11n-cls.pt')]:
+    if args.patchcore or args.all:
+        path = directory / PATCHCORE_FILENAME
+        digest = download(path, PATCHCORE_URL, '95faca4d')
+        manifest[path.name] = {'source': PATCHCORE_URL, 'sha256': digest,
+                               'architecture': 'wide_resnet50_2', 'weights': 'IMAGENET1K_V1',
+                               'purpose': 'Frozen ImageNet backbone; build normal memory bank and calibrate before inspection'}
+        config['PATCHCORE_MODEL_PATH'] = path.as_posix()
+    examples = [('DETECTOR', 'yolo11n.pt'), ('CLASSIFIER', 'yolo11n-cls.pt')] if args.supervised or args.all else []
+    for kind, name in examples:
         path = directory / name
         url = f'https://github.com/ultralytics/assets/releases/download/v8.4.0/{name}'
-        if not path.exists():
-            temporary = path.with_suffix('.download')
-            print(f'Downloading {name}', flush=True)
-            urllib.request.urlretrieve(url, temporary)
-            temporary.replace(path)
-        manifest[name] = {'source': url, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+        digest = download(path, url)
+        manifest[name] = {'source': url, 'sha256': digest,
                           'purpose': 'General image demonstration; not trained for industrial defects'}
         config[f'{kind}_MODEL_PATH'] = path.as_posix()
     configure(config)
-    (directory / 'sources.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
-    if args.dino:
-        from huggingface_hub import snapshot_download
-        try:
-            snapshot_download(DINO_REPO, local_dir=directory / 'dinov3-vits16',
-                              allow_patterns=['*.json', '*.safetensors', 'README.md', 'LICENSE*'])
-        except Exception as exc:
-            print(f'DINOv3 download failed ({type(exc).__name__}). Obtain access at https://huggingface.co/{DINO_REPO}, '
-                  'run .venv312/Scripts/hf.exe auth login, then rerun with --dino. YOLO configuration is saved.')
-            return 1
-        configure({'DINO_MODEL_PATH': (directory / 'dinov3-vits16').as_posix()})
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding='utf-8')
     print('Models saved locally. Restart InspectFlow to load configuration.', flush=True)
     return 0
 

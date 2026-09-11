@@ -1,0 +1,863 @@
+"""Training, immutable artifacts, calibration and version-pinned inference."""
+from pathlib import Path
+from typing import Literal
+import copy
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+import cv2
+import numpy as np
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from .contracts import (Annotation, Project, TrainingConfig, Workspace, Node, NodeData,
+                        template, validate_flow, digest, fingerprint)
+from .vision import NotReady, prepare_image, run_image, render, apply_quality
+
+router = APIRouter()
+api = None
+
+
+def register(app, module):
+    global api
+    api = module
+    app.include_router(router)
+
+
+def atomic_json(path, value):
+    path = Path(path)
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(value,ensure_ascii=False,allow_nan=False),encoding='utf-8')
+    tmp.replace(path)
+
+
+def sha(path):
+    with open(path,'rb') as stream:
+        return hashlib.file_digest(stream,'sha256').hexdigest()
+
+
+def record(table,pid,rid):
+    if table not in ('artifacts','versions'):
+        raise ValueError('未知資料類型')
+    with api.db() as c:
+        row = c.execute(f'SELECT body FROM {table} WHERE project_id=? AND id=?',(pid,rid)).fetchone()
+    if row is None:
+        raise HTTPException(404,'找不到此專案的模型產物／版本')
+    return json.loads(row['body'])
+
+
+def save_record(table,pid,value):
+    if table not in ('artifacts','versions'):
+        raise ValueError('未知資料類型')
+    with api.db() as c:
+        c.execute(f'INSERT OR REPLACE INTO {table} VALUES(?,?,?)',(value['id'],pid,json.dumps(value,ensure_ascii=False,allow_nan=False)))
+
+
+def records(table,pid):
+    api.load_project(pid)
+    with api.db() as c:
+        return [json.loads(r['body']) for r in c.execute(f'SELECT body FROM {table} WHERE project_id=? ORDER BY rowid DESC',(pid,))]
+
+
+def source_snapshot(img):
+    return {k:copy.deepcopy(img[k]) for k in ('id','sha','annotation','width','height','name')}
+
+
+def check_sources(pid,sources):
+    current = {i['id']:i for i in api.list_images(pid)}
+    for src in sources:
+        item = current.get(src['id'])
+        if item is None or item['sha'] != src['sha'] or item['annotation'] != src['annotation']:
+            raise ValueError('模型或校準來源已移除／更正，請重新訓練或校準')
+        file = api.project_dir(pid)/f'{src["id"]}.png'
+        if not file.is_file() or sha(file) != src['sha']:
+            raise ValueError('來源影像內容已變更，請重新加入資料並建立版本')
+
+
+def no_leakage(sources,targets):
+    hashes = {i['sha'] for i in sources}
+    groups = {i['annotation']['group'] for i in sources if i['annotation']['group']}
+    if any(i['sha'] in hashes or i['annotation']['group'] and i['annotation']['group'] in groups for i in targets):
+        raise ValueError('建庫／訓練／驗證／校準／測試資料重複或群組重疊')
+
+
+def artifact_resource(pid,artifact,check=True):
+    directory = api.project_dir(pid)/artifact['job_id']/'artifact'
+    if check:
+        check_sources(pid,artifact['sources'])
+        if artifact['method'] == 'patchcore':
+            from .patchcore import validate_bank
+            validate_bank(directory,artifact['config'])
+        else:
+            weight = directory/'model.pt'
+            if not weight.is_file() or sha(weight) != artifact['metadata']['checkpoint_sha256']:
+                raise ValueError('模型權重遺失或內容變更，版本不可使用')
+    return {**artifact,'directory':directory,'model_path':str(directory/'model.pt'),
+            'config':{**artifact['config'],**({'model_signature':artifact['metadata']['model_signature']} if artifact['method']=='patchcore' else {})}}
+
+
+def version_valid(pid,version):
+    try:
+        artifact = record('artifacts',pid,version['artifact_id'])
+        artifact_resource(pid,artifact)
+        check_sources(pid,version.get('calibration_sources',[]))
+        return True,None
+    except (ValueError,RuntimeError,HTTPException,OSError) as exc:
+        return False,str(getattr(exc,'detail',exc))
+
+
+def require_idle():
+    with api.db() as c:
+        rows = c.execute('SELECT body FROM jobs').fetchall()
+    if any(json.loads(r['body'])['status'] in ('queued','running') for r in rows):
+        raise HTTPException(409,'已有訓練或檢測工作執行中，請等待完成或取消')
+
+
+def workspace_project(project,method,mode):
+    if project.method == method and project.mode == mode:
+        return project.model_copy(deep=True)
+    workspace = project.workspaces.get(f'{method}:{mode}')
+    if workspace is None:
+        workspace = Workspace(workflow=template(method,False,mode))
+    return Project.model_validate({**project.model_dump(),**workspace.model_dump(),'method':method,'mode':mode})
+
+
+def inference_recipe(project,method,config):
+    flow = template(method,any(n.data.kind=='align' for n in project.workflow.nodes),'inference')
+    by_kind = {n.data.kind:n.data for n in project.workflow.nodes}
+    if 'crop' not in by_kind:
+        crop_node = next(n for n in flow.nodes if n.data.kind=='crop')
+        parent = next(e.source for e in flow.edges if e.target==crop_node.id)
+        child = next(e.target for e in flow.edges if e.source==crop_node.id)
+        flow.nodes = [n for n in flow.nodes if n.id!=crop_node.id]
+        flow.edges = [e for e in flow.edges if e.source!=crop_node.id and e.target!=crop_node.id]
+        from .contracts import Edge
+        flow.edges.append(Edge(id='no-crop',source=parent,target=child))
+    for node in flow.nodes:
+        if node.data.kind in by_kind:
+            node.data = by_kind[node.data.kind].model_copy(deep=True)
+        if node.data.kind=='preprocess':
+            node.data.size = config['size']
+        if node.data.kind in ('classification_decision','detection_decision'):
+            node.data.decision_enabled = False
+    return Project.model_validate({**project.model_dump(),'method':method,'mode':'inference','workflow':flow.model_dump(),
+                                   'training':config,'workspaces':{},'active_versions':{},'calibration':None,'calibrations':{}})
+
+
+def new_job(pid,method,kind,snapshot,split,total):
+    return {'id':api.uid(),'project_id':pid,'kind':kind,'method':method,'status':'queued','progress':0,
+            'total':total,'stage':'queued','split':split,'snapshot':snapshot.model_dump(),'results':[],
+            'node_outputs':[],'created':time.time()}
+
+
+@router.get('/api/health')
+def health():
+    from .patchcore import status as patch_status
+    from .supervised import status
+    return {'status':'ok','patchcore':patch_status(),'classifier':status('classifier'),'detector':status('detector'),
+            'agent':{'mode':'ollama' if os.getenv('OLLAMA_MODEL') else 'rules','message':'本機 Ollama 流程助手' if os.getenv('OLLAMA_MODEL') else '本機規則式流程助手'},'training':{'available':True,'concurrency':1}}
+
+
+@router.post('/api/models/{kind}/verify')
+def verify_model(kind:Literal['patchcore','classifier','detector']):
+    with api.lock:
+        require_idle()
+        def verify():
+            if kind=='patchcore':
+                from .patchcore import verify_model as verify_patchcore
+                return verify_patchcore()
+            from .supervised import predict,status
+            predict(kind,np.zeros((224,224,3),np.uint8),224)
+            return status(kind)
+        return api.pool.submit(verify).result()
+
+
+class TrainRequest(BaseModel):
+    method: Literal['patchcore','classifier','detector']
+    config: TrainingConfig | None = None
+
+
+@router.post('/api/projects/{pid}/train')
+def start_training(pid,body:TrainRequest):
+    with api.lock:
+        require_idle()
+        project = workspace_project(api.load_project(pid),body.method,'train')
+        order = validate_flow(project.workflow)
+        required = 'feature_extract' if body.method=='patchcore' else 'train_'+body.method
+        if not any(n.data.kind==required for n in order) or order[0].data.kind!='train_input':
+            raise ValueError('請使用此方法的完整 Train 流程')
+        config = (body.config or project.training).model_dump()
+        if body.method=='patchcore' and config['size']>512:
+            raise ValueError('PatchCore 輸入尺寸上限為 512，請調整以符合特徵記憶體預算')
+        env = {'patchcore':'PATCHCORE_MODEL_PATH','classifier':'CLASSIFIER_MODEL_PATH','detector':'DETECTOR_MODEL_PATH'}[body.method]
+        path = config['model_path'] or os.getenv(env,'')
+        if not path or not Path(path).is_file():
+            raise ValueError(f'請先安裝可信任的本機模型並設定 {env} 或訓練權重路徑')
+        config['model_path'] = str(Path(path).resolve())
+        config['model_signature'] = sha(path)
+        if body.method!='patchcore':
+            if config['device']=='auto':
+                import torch
+                config['device'] = '0' if torch.cuda.is_available() else 'cpu'
+            if config['device'] not in ('cpu','cuda','cuda:0','0'):
+                raise ValueError('分類／偵測訓練目前支援 CPU 或 CUDA GPU 0')
+        all_images = api.list_images(pid)
+        samples = [i for i in all_images if i['annotation']['split'] in (('train',) if body.method=='patchcore' else ('train','validation'))]
+        if not samples:
+            raise ValueError('請先加入訓練資料並設定 train／validation 分組')
+        if body.method=='patchcore' and any(i['annotation']['label']!='OK' or i['annotation']['boxes'] for i in samples):
+            raise ValueError('PatchCore 建庫只接受已確認 OK 且沒有矛盾瑕疵框的 train 圖片')
+        golden_sources = []
+        if any(n.data.kind=='align' for n in order):
+            golden_sources = [i for i in all_images if i['id']==project.golden_id]
+            if not golden_sources or golden_sources[0]['annotation']['label']!='OK' or golden_sources[0]['annotation']['split']!='reference':
+                raise ValueError('請選取已確認 OK 的定位基準')
+            if project.template_roi is None:
+                raise ValueError('請設定定位模板')
+        for split in ('train','validation'):
+            no_leakage([i for i in samples if i['annotation']['split']==split], [i for i in samples if i['annotation']['split']!=split])
+        no_leakage(golden_sources,samples)
+        recipe = inference_recipe(project,body.method,config)
+        job = new_job(pid,body.method,'training',project,'train',len(samples))
+        job.update(config=config,sources=[source_snapshot(i) for i in samples+golden_sources],recipe=recipe.model_dump())
+        api.put_job(job)
+        api.pool.submit(execute_training,job['id'],[source_snapshot(i) for i in samples])
+    return job
+
+
+def execute_training(jid,samples):
+    from .processes import WorkerCleanupError, capture_identity, terminate_popen
+    job = api.get_job(jid)
+    pid = job['project_id']
+    directory = api.project_dir(pid)/jid
+    directory.mkdir(exist_ok=True)
+    artifact_dir = directory/'artifact'
+    artifact_dir.mkdir(exist_ok=True)
+    project = Project.model_validate(job['recipe'])
+    job.update(status='running',stage='prepare')
+    api.put_job(job)
+    def cancelled():
+        return api.get_job(jid).get('cancel_requested',False)
+    def progress(event):
+        job.update({k:v for k,v in event.items() if k in ('stage','progress','total','message','epoch','metrics')})
+        api.put_job(job)
+    try:
+        check_sources(pid,job['sources'])
+        if cancelled():
+            raise InterruptedError('已取消')
+        source_dir = directory/'sources'
+        source_dir.mkdir(exist_ok=True)
+        for src in job['sources']:
+            shutil.copyfile(api.project_dir(pid)/f'{src["id"]}.png',source_dir/f'{src["id"]}.png')
+            if sha(source_dir/f'{src["id"]}.png')!=src['sha']:
+                raise ValueError('來源在快照期間變更')
+        golden = cv2.imread(str(source_dir/f'{project.golden_id}.png')) if project.golden_id else None
+        def prepared_images():
+            for src in samples:
+                if cancelled():
+                    raise InterruptedError('已取消')
+                img = cv2.imread(str(source_dir/f'{src["id"]}.png'))
+                yield src,prepare_image(project,img,golden)
+        if job['method']=='patchcore':
+            from .patchcore import fit
+            metadata = fit((image for _,(image,_) in prepared_images()),artifact_dir,job['config'],progress,cancelled)
+        else:
+            from .training_data import prepare_dataset
+            processed = directory/'processed'
+            processed.mkdir(exist_ok=True)
+            dataset_samples = []
+            for src,(image,offset) in prepared_images():
+                ann = copy.deepcopy(src['annotation'])
+                if job['method']=='detector':
+                    boxes = []
+                    for box in ann['boxes']:
+                        x,y = box['x']*src['width']-offset[0],box['y']*src['height']-offset[1]
+                        x2,y2 = x+box['w']*src['width'],y+box['h']*src['height']
+                        h,w = image.shape[:2]
+                        if x2<=0 or y2<=0 or x>=w or y>=h:
+                            continue
+                        if x<-.001 or y<-.001 or x2>w+.001 or y2>h+.001:
+                            raise ValueError(f'{src["name"]} 的物件框跨越 ROI 邊界，請調整 ROI／標註')
+                        boxes.append({'x':max(0,x)/w,'y':max(0,y)/h,'w':(min(w,x2)-max(0,x))/w,'h':(min(h,y2)-max(0,y))/h,'label':box['label']})
+                    ann['boxes'] = boxes
+                path = processed/f'{src["id"]}.png'
+                cv2.imwrite(str(path),image)
+                dataset_samples.append({'image_path':str(path),'split':ann['split'],'annotation':ann})
+            dataset = prepare_dataset(job['method'],dataset_samples,directory/'dataset',job['config'])
+            output = directory/'worker'
+            request = {'method':job['method'],'dataset':dataset,'config':job['config'],'output_dir':str(output),
+                       'progress_path':str(directory/'progress.json'),'cancel_path':str(directory/'cancel'),
+                       'parent_identity':capture_identity(os.getpid()),
+                       'worker_identity_path':str(directory/'worker_identity.json')}
+            atomic_json(directory/'request.json',request)
+            with (directory/'worker.log').open('w',encoding='utf-8') as log:
+                process = None
+                try:
+                    process = subprocess.Popen([sys.executable,'-m','backend.training_worker','--request',str(directory/'request.json')],
+                                               cwd=Path(__file__).resolve().parents[1],stdout=log,stderr=subprocess.STDOUT,
+                                               creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),env={**os.environ,'PYTHONUTF8':'1','PYTHONIOENCODING':'utf-8'})
+                    job['worker_pid'] = process.pid
+                    try:
+                        job['worker_identity'] = capture_identity(process.pid)
+                    except Exception:
+                        if process.poll() is None:
+                            raise
+                    api.put_job(job)
+                    cancel_start = None
+                    while process.poll() is None:
+                        if cancelled():
+                            (directory/'cancel').touch()
+                            cancel_start = cancel_start or time.monotonic()
+                            if time.monotonic()-cancel_start>10:
+                                terminate_popen(process)
+                                break
+                        progress_file = directory/'progress.json'
+                        if progress_file.is_file():
+                            try:
+                                progress(json.loads(progress_file.read_text(encoding='utf-8')))
+                            except (OSError,json.JSONDecodeError):
+                                pass
+                        time.sleep(.25)
+                    process.wait(timeout=2)
+                finally:
+                    if process is not None:
+                        terminate_popen(process)
+            if cancelled():
+                raise InterruptedError('已取消訓練')
+            result_path = output/'result.json'
+            if not result_path.is_file():
+                raise ValueError('訓練 worker 未產生結果，請查看工作紀錄')
+            metadata = json.loads(result_path.read_text(encoding='utf-8'))
+            if metadata.get('status')!='completed':
+                raise ValueError(metadata.get('error','訓練未完成'))
+            shutil.copyfile(metadata['checkpoint_path'],artifact_dir/'model.pt')
+            metadata['checkpoint_sha256'] = sha(artifact_dir/'model.pt')
+            metadata['checkpoint_path'] = str(artifact_dir/'model.pt')
+            metadata['dataset'] = dataset
+        with api.lock:
+            if cancelled():
+                raise InterruptedError('已取消')
+            check_sources(pid,job['sources'])
+            if sha(job['config']['model_path'])!=job['config']['model_signature']:
+                raise ValueError('訓練期間初始化權重已變更')
+            artifact = {'id':api.uid(),'job_id':jid,'method':job['method'],'created':time.time(),'status':'ready',
+                        'metadata':metadata,'config':job['config'],'recipe':job['recipe'],'sources':job['sources'],'imported':False}
+            atomic_json(artifact_dir/'artifact.json',artifact)
+            # Cancellation/source edits cannot interleave with final publication.
+            job.update(status='completed',stage='completed',progress=job['total'],artifact_id=artifact['id'],metrics=metadata.get('metrics',{}))
+            with api.db() as connection:
+                connection.execute('INSERT INTO artifacts VALUES(?,?,?)',
+                                   (artifact['id'],pid,json.dumps(artifact,ensure_ascii=False,allow_nan=False)))
+                connection.execute('UPDATE jobs SET body=? WHERE id=?',
+                                   (json.dumps(job,ensure_ascii=False,allow_nan=False),jid))
+    except Exception as exc:
+        status = 'running' if isinstance(exc,WorkerCleanupError) else ('cancelled' if cancelled() or isinstance(exc,InterruptedError) else 'failed')
+        job.update(status=status,stage='cleanup_required' if status=='running' else 'finished',error=str(exc)[:1200])
+    api.put_job(job)
+
+
+@router.get('/api/projects/{pid}/artifacts')
+def artifacts(pid):
+    output = []
+    for artifact in records('artifacts',pid):
+        item = copy.deepcopy(artifact)
+        try:
+            artifact_resource(pid,artifact)
+        except (ValueError,RuntimeError,HTTPException,OSError) as exc:
+            item.update(status='invalid',reason=str(getattr(exc,'detail',exc)))
+        output.append(item)
+    return output
+
+
+class ImportRequest(BaseModel):
+    method: Literal['classifier','detector']
+    model_path: str
+
+
+@router.post('/api/projects/{pid}/import-model')
+def import_model(pid,body:ImportRequest):
+    with api.lock:
+        require_idle()
+        path = Path(body.model_path).resolve()
+        if not path.is_file():
+            raise ValueError('找不到可信任的本機權重')
+        project = workspace_project(api.load_project(pid),body.method,'train')
+        config = project.training.model_dump()
+        config['model_path'] = str(path)
+        recipe = inference_recipe(project,body.method,config)
+        def verify():
+            from .supervised import predict
+            return predict(body.method,np.zeros((config['size'],config['size'],3),np.uint8),config['size'],model_path=str(path))
+        prediction = api.pool.submit(verify).result()
+        from .supervised import load_model
+        model = load_model(body.method,model_path=str(path))
+        class_names = list(model.names.values()) if isinstance(model.names,dict) else list(model.names)
+        jid = api.uid()
+        directory = api.project_dir(pid)/jid/'artifact'
+        directory.mkdir(parents=True)
+        shutil.copyfile(path,directory/'model.pt')
+        metadata = {'checkpoint_path':str(directory/'model.pt'),'checkpoint_sha256':sha(directory/'model.pt'),
+                    'class_names':class_names,'verified':True,'metrics':{}}
+        artifact = {'id':api.uid(),'job_id':jid,'method':body.method,'created':time.time(),'status':'ready','metadata':metadata,
+                    'config':config,'recipe':recipe.model_dump(),'sources':[],'imported':True}
+        if project.golden_id and any(n.data.kind=='align' for n in project.workflow.nodes):
+            artifact['sources'] = [source_snapshot(i) for i in api.list_images(pid) if i['id']==project.golden_id]
+        save_record('artifacts',pid,artifact)
+        atomic_json(directory/'artifact.json',artifact)
+        return artifact
+
+
+class Rules(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    threshold: float = Field(default=1.,ge=0)
+    pixel_threshold: float = Field(default=1.,ge=0)
+    min_area: int = Field(default=30,ge=1,le=10000000)
+    confidence: float = Field(default=.25,ge=0,le=1)
+    normal_classes: list[str] = Field(default_factory=lambda:['OK','normal'],max_length=100)
+    class_names: list[str] = Field(default_factory=list,max_length=100)
+    expected_count: int = Field(default=-1,ge=-1,le=10000)
+    decision_enabled: bool = True
+
+
+def apply_rules(recipe,rules):
+    recipe = recipe.model_copy(deep=True)
+    recipe.threshold,recipe.pixel_threshold,recipe.min_area = rules.threshold,rules.pixel_threshold,rules.min_area
+    for node in recipe.workflow.nodes:
+        if node.data.kind in ('classification_decision','detection_decision','detection_filter'):
+            for key in ('confidence','normal_classes','class_names','expected_count','decision_enabled'):
+                setattr(node.data,key,getattr(rules,key))
+    return recipe
+
+
+def validate_rules(artifact,rules):
+    names = set(artifact['metadata'].get('class_names',[]))
+    if artifact['method']=='classifier' and rules.decision_enabled:
+        if not rules.normal_classes or not set(rules.normal_classes)<=names:
+            raise ValueError('合格類別必須與模型的實際類別名稱一致')
+    if artifact['method']=='detector' and rules.class_names and not set(rules.class_names)<=names:
+        raise ValueError('偵測篩選類別與模型類別不符')
+
+
+class CalibrationRun(BaseModel):
+    artifact_id: str
+
+
+def enqueue_inference(pid,project,images,resource=None,kind='inference',split='test',target_id=None,version_id=None):
+    job = new_job(pid,project.method,kind,project,split,len(images))
+    job.update(target_id=target_id,version_id=version_id,sources=[source_snapshot(i) for i in images],fingerprint=fingerprint(project,target_id=target_id))
+    if resource:
+        job['artifact_id'] = resource['id']
+        job['resource'] = {k:v for k,v in resource.items() if k not in ('directory',)}
+        job['resource']['directory'] = str(resource['directory'])
+    api.put_job(job)
+    api.pool.submit(execute_inference,job['id'])
+    return job
+
+
+@router.post('/api/projects/{pid}/calibration-runs')
+def calibration_run(pid,body:CalibrationRun):
+    with api.lock:
+        require_idle()
+        artifact = record('artifacts',pid,body.artifact_id)
+        resource = artifact_resource(pid,artifact)
+        project = Project.model_validate(artifact['recipe'])
+        images = [i for i in api.list_images(pid) if i['annotation']['split']=='calibration']
+        if not images:
+            raise ValueError('請加入獨立 calibration 分組圖片')
+        no_leakage(artifact['sources'],images)
+        return enqueue_inference(pid,project,images,resource,'calibration','calibration')
+
+
+class RunRequest(BaseModel):
+    split: Literal['train','validation','calibration','test'] = 'test'
+    target_id: str | None = None
+    image_id: str | None = None
+    all_images: bool = False
+    image_ids: list[str] | None = Field(default=None,min_length=1,max_length=10000)
+    version_id: str | None = None
+
+
+@router.post('/api/projects/{pid}/run')
+def start_run(pid,body:RunRequest):
+    with api.lock:
+        require_idle()
+        project = api.load_project(pid)
+        images = api.list_images(pid)
+        resource = None
+        version = None
+        version_id = body.version_id or project.active_versions.get(project.method)
+        if project.mode=='inference' and version_id:
+            version = record('versions',pid,version_id)
+            valid,reason = version_valid(pid,version)
+            if not valid:
+                raise ValueError(reason)
+            if version['method']!=project.method:
+                raise ValueError('檢測版本與目前方法不符')
+            project = Project.model_validate(version['recipe'])
+            resource = artifact_resource(pid,record('artifacts',pid,version['artifact_id']))
+            resource.update(calibrated=not version.get('recognition_only'),heat_max=version.get('heat_max',1.))
+        order = validate_flow(project.workflow,target_id=body.target_id)
+        model_kinds = {'patchcore','classifier','detector','feature_extract','coreset','train_classifier','train_detector','validation','publish'}
+        if project.method!='pixel_compare' and (body.target_id is None or any(n.data.kind in model_kinds for n in order)) and not resource:
+            raise ValueError('請先在 Train 完成訓練／校準，再選取可用檢測版本；訓練節點請使用開始訓練')
+        if body.all_images and (body.image_id or body.image_ids):
+            raise ValueError('全部圖片與指定圖片不可同時選取')
+        if body.image_id and body.image_ids:
+            raise ValueError('不可同時指定單張與多張圖片')
+        used_sources = (resource or {}).get('sources',[]) + (version or {}).get('calibration_sources',[])
+        if body.image_ids or body.image_id:
+            selected = body.image_ids or [body.image_id]
+            if len(set(selected))!=len(selected):
+                raise ValueError('選取圖片不可重複')
+            lookup = {i['id']:i for i in images}
+            if any(i not in lookup for i in selected):
+                raise ValueError('選取圖片不存在或已移除')
+            images = [lookup[i] for i in selected]
+        elif body.all_images:
+            excluded = {i['id'] for i in used_sources}
+            images = [i for i in images if i['id'] not in excluded and i['id']!=project.golden_id
+                      and (body.target_id or i['annotation']['split']==body.split)]
+        else:
+            images = [i for i in images if i['annotation']['split']==body.split and i['id']!=project.golden_id]
+        if not images:
+            raise ValueError('尚無可執行圖片；請選取待測資料，建庫／校準來源不作獨立測試')
+        if resource:
+            no_leakage(used_sources,images)
+        elif project.golden_id:
+            no_leakage([source_snapshot(i) for i in api.list_images(pid) if i['id']==project.golden_id],images)
+        if not body.target_id and any(i['annotation']['split']!=body.split for i in images):
+            raise ValueError('執行圖片必須符合選取的資料分組；獨立測試只接受 test')
+        return enqueue_inference(pid,project,images,resource,'inference','preview' if body.target_id else body.split,body.target_id,version_id)
+
+
+def execute_inference(jid):
+    job = api.get_job(jid)
+    pid = job['project_id']
+    project = Project.model_validate(job['snapshot'])
+    directory = api.project_dir(pid)/jid
+    directory.mkdir(exist_ok=True)
+    job.update(status='running',stage='inference')
+    api.put_job(job)
+    try:
+        check_sources(pid,job['sources'])
+        golden = cv2.imread(str(api.project_dir(pid)/f'{project.golden_id}.png')) if project.golden_id else None
+        if job.get('version_id'):
+            valid,reason = version_valid(pid,record('versions',pid,job['version_id']))
+            if not valid:
+                raise ValueError(reason)
+        resource = job.get('resource')
+        if resource:
+            artifact_resource(pid,record('artifacts',pid,resource['id']))
+        for index,src in enumerate(job['sources']):
+            if api.get_job(jid).get('cancel_requested'):
+                job['status'] = 'cancelled'
+                api.put_job(job)
+                return
+            start = time.perf_counter()
+            iid = src['id']
+            ann = src['annotation']
+            result = {'image_id':iid,'name':src['name'],'actual':ann['label'],'actual_class':ann.get('classification_label'),
+                      'detection_reviewed':ann.get('detection_reviewed',False),
+                      'actual_boxes':[{'bbox':[b['x']*src['width'],b['y']*src['height'],(b['x']+b['w'])*src['width'],(b['y']+b['h'])*src['height']], 'label':b['label']} for b in ann['boxes']]}
+            try:
+                check_sources(pid,[src])
+                image = cv2.imread(str(api.project_dir(pid)/f'{iid}.png'))
+                def capture(node,preview,trace):
+                    if job['split']!='preview':
+                        return
+                    out_index = len(job['node_outputs'])
+                    cv2.imwrite(str(directory/f'node_{out_index}.png'),preview)
+                    job['node_outputs'].append({**trace,'image_id':iid,'url':f'/api/jobs/{jid}/nodes/{out_index}'})
+                    api.put_job(job)
+                score,cropped,meta = run_image(project,golden,image,target_id=job.get('target_id'),on_node=capture,model_resource=resource)
+                if job['method']=='detector' and ann.get('detection_reviewed'):
+                    result['source_actual_boxes'] = copy.deepcopy(result['actual_boxes'])
+                    x,y,x2,y2 = meta['roi_bounds']
+                    scoped = []
+                    for box in result['actual_boxes']:
+                        bx,by,bx2,by2 = box['bbox']
+                        if bx2<=x or by2<=y or bx>=x2 or by>=y2:
+                            continue
+                        if bx<x-.001 or by<y-.001 or bx2>x2+.001 or by2>y2+.001:
+                            raise ValueError('物件標註跨越檢查 ROI 邊界，請調整 ROI／標註後重新驗證')
+                        scoped.append(box)
+                    result['actual_boxes'] = scoped
+                if score is not None:
+                    np.save(directory/f'{iid}.npy',score,allow_pickle=False)
+                overlay = meta.pop('overlay_image')
+                value = meta.pop('output')
+                value.setdefault('decision','UNSCORED')
+                result.update(**value,**meta)
+                heat_max = (resource or {}).get('heat_max',max(project.pixel_threshold*2,1.))
+                heat = cv2.applyColorMap((np.clip(score/heat_max,0,1)*255).astype(np.uint8),cv2.COLORMAP_TURBO) if score is not None else overlay
+                for name,array in [('crop',cropped),('overlay',overlay),('heat',heat)]:
+                    cv2.imwrite(str(directory/f'{iid}_{name}.png'),array)
+                    result[name] = f'/api/jobs/{jid}/images/{iid}/{name}'
+            except Exception as exc:
+                result.update(decision='UNKNOWN',error=str(exc)[:800])
+            result['ms'] = round((time.perf_counter()-start)*1000,2)
+            job['results'].append(result)
+            job['progress'] = index+1
+            api.put_job(job)
+        check_sources(pid,job['sources'])
+        if job.get('version_id'):
+            valid,reason = version_valid(pid,record('versions',pid,job['version_id']))
+            if not valid:
+                raise ValueError(reason)
+        job.update(status='cancelled' if api.get_job(jid).get('cancel_requested') else 'completed',stage='completed')
+    except Exception as exc:
+        job.update(status='failed',error=str(exc)[:1000])
+    api.put_job(job)
+
+
+def evaluated(job,rules):
+    if job['status']!='completed' or job['split']=='preview':
+        raise ValueError('請等待完整批次完成；節點試跑不計入校準')
+    pid = job['project_id']
+    check_sources(pid,job['sources'])
+    artifact = record('artifacts',pid,job['artifact_id']) if job.get('artifact_id') else None
+    if artifact:
+        artifact_resource(pid,artifact)
+        validate_rules(artifact,rules)
+    recipe = apply_rules(Project.model_validate(job['snapshot']),rules)
+    if job.get('version_id'):
+        version = record('versions',pid,job['version_id'])
+        valid,reason = version_valid(pid,version)
+        if not valid:
+            raise ValueError(reason)
+        expected = Rules.model_validate(version['rules'])
+        if rules.model_dump()!=expected.model_dump():
+            raise ValueError('獨立測試設定已固定，請回 Train 校準')
+    output = []
+    for item in job['results']:
+        result = copy.deepcopy(item)
+        if not result.get('error'):
+            if job['method']=='patchcore':
+                score = np.load(api.project_dir(pid)/job['id']/f'{item["image_id"]}.npy',allow_pickle=False)
+                from .vision import decision
+                regions = decision(score,rules.pixel_threshold,rules.min_area)[0]
+                result.update(regions,decision='NG' if item['image_score']>rules.threshold else 'OK')
+            elif job['method'] in ('classifier','detector'):
+                if job['method']=='detector':
+                    result['detections'] = result.get('raw_detections',result.get('detections',[]))
+                    if rules.class_names:
+                        result['actual_boxes'] = [box for box in result.get('actual_boxes',[]) if box['label'] in rules.class_names]
+                for node in recipe.workflow.nodes:
+                    if node.data.kind in ('detection_filter','detection_decision','classification_decision'):
+                        result = apply_quality(result,node)
+        output.append(result)
+    from .evaluation import summarize
+    summary = summarize(output,job['method'])
+    if job['method']=='detector' and summary['metrics'].get('detection'):
+        summary['metrics']['detection']['scope'] = 'stored_pipeline_predictions_within_frozen_roi'
+        summary['metrics']['detection']['selected_classes'] = rules.class_names or None
+    return {**summary,'results':output,**rules.model_dump()}
+
+
+@router.post('/api/jobs/{jid}/evaluate')
+def evaluate_route(jid,body:Rules):
+    return evaluated(api.get_job(jid),body)
+
+
+@router.post('/api/jobs/{jid}/calibrate')
+def save_calibration(jid,body:Rules):
+    with api.lock:
+        job = api.get_job(jid)
+        if job['kind']!='calibration' or job['split']!='calibration':
+            raise ValueError('只可從 Train 的獨立校準試跑保存規則')
+        report = evaluated(job,body)
+        if any(r.get('error') for r in report['results']):
+            raise ValueError('校準資料有執行失敗，請修正後重新試跑')
+        if body.decision_enabled or job['method']=='patchcore':
+            actuals = {r['actual'] for r in report['results']}
+            if not {'OK','NG'}<=actuals:
+                raise ValueError('品質校準至少需要有真值的 OK 與 NG 圖片各一張')
+        heat_max = max((float(r.get('max_score',0)) for r in report['results']),default=1.)
+        heat_max = max(heat_max,body.pixel_threshold,1e-12)
+        calibration = {'job_id':jid,'artifact_id':job['artifact_id'],'method':job['method'],'rules':body.model_dump(),'report':report,'heat_max':heat_max,
+                       'sources':job['sources'],'created':time.time()}
+        job['calibration'] = calibration
+        api.put_job(job)
+        project = api.load_project(job['project_id'])
+        project.calibrations[job['method']] = calibration
+        project.calibration = project.calibrations.get(project.method)
+        project.revision += 1
+        api.store_project(job['project_id'],project)
+        return api.detail(job['project_id'])
+
+
+class PublishRequest(BaseModel):
+    artifact_id: str
+    name: str = Field(min_length=1,max_length=100)
+    calibration_job_id: str | None = None
+    recognition_only: bool = False
+    rules: Rules | None = None
+
+
+@router.post('/api/projects/{pid}/versions')
+def publish_version(pid,body:PublishRequest):
+    with api.lock:
+        artifact = record('artifacts',pid,body.artifact_id)
+        artifact_resource(pid,artifact)
+        calibration = None
+        trial = None
+        if body.calibration_job_id:
+            job = api.get_job(body.calibration_job_id)
+            if job['project_id']!=pid or job.get('artifact_id')!=artifact['id'] or job['status']!='completed' or job.get('kind')!='calibration':
+                raise ValueError('校準工作與此模型產物不符')
+            trial = job
+            calibration = job.get('calibration')
+        elif api.load_project(pid).calibration and api.load_project(pid).calibration.get('artifact_id')==artifact['id']:
+            calibration = api.load_project(pid).calibrations.get(artifact['method'])
+        if body.recognition_only and artifact['method']=='patchcore':
+            raise ValueError('PatchCore 必須完成異常門檻校準')
+        if not body.recognition_only and not calibration:
+            raise ValueError('請先完成校準試跑並保存品質規則')
+        if body.recognition_only and artifact.get('imported') and not body.calibration_job_id:
+            raise ValueError('外部模型請先以 calibration 圖片完成資料試跑再保存版本')
+        if trial and (not trial['results'] or any(r.get('error') for r in trial['results'])):
+            raise ValueError('模型資料試跑有失敗圖片，請修正後重新驗證')
+        if trial:
+            check_sources(pid,trial['sources'])
+        if calibration:
+            check_sources(pid,calibration['sources'])
+        rules = Rules.model_validate(calibration['rules']) if calibration else body.rules or Rules()
+        if body.recognition_only:
+            rules = body.rules or rules
+            rules.decision_enabled = False
+        validate_rules(artifact,rules)
+        recipe = apply_rules(Project.model_validate(artifact['recipe']),rules)
+        version = {'id':api.uid(),'name':body.name,'method':artifact['method'],'artifact_id':artifact['id'],'created':time.time(),
+                   'recipe':recipe.model_dump(),'config':artifact['config'],'rules':rules.model_dump(),
+                   'calibration_job_id':calibration['job_id'] if calibration else body.calibration_job_id,
+                   'calibration_sources':calibration['sources'] if calibration else trial['sources'] if trial else [],'recognition_only':body.recognition_only,
+                   'heat_max':calibration['heat_max'] if calibration else 1.}
+        save_record('versions',pid,version)
+        return {**version,'valid':True,'reason':None}
+
+
+@router.get('/api/projects/{pid}/versions')
+def versions(pid):
+    output = []
+    for version in records('versions',pid):
+        valid,reason = version_valid(pid,version)
+        output.append({**version,'valid':valid,'reason':reason})
+    return output
+
+
+@router.post('/api/projects/{pid}/versions/{vid}/activate')
+def activate_version(pid,vid):
+    with api.lock:
+        version = record('versions',pid,vid)
+        valid,reason = version_valid(pid,version)
+        if not valid:
+            raise ValueError(reason)
+        project = api.load_project(pid)
+        project.active_versions[version['method']] = vid
+        project.workspaces[f'{version["method"]}:inference'] = Workspace.model_validate(version['recipe'])
+        if project.method==version['method'] and project.mode=='inference':
+            project = Project.model_validate({**project.model_dump(),**project.workspaces[f'{version["method"]}:inference'].model_dump()})
+        project.revision += 1
+        api.store_project(pid,project)
+        return api.detail(pid)
+
+
+@router.get('/api/jobs/{jid}')
+def job_status(jid):
+    return api.get_job(jid)
+
+
+@router.post('/api/jobs/{jid}/cancel')
+def cancel(jid):
+    with api.lock:
+        job = api.get_job(jid)
+        if job['status'] in ('queued','running'):
+            job['cancel_requested'] = True
+            api.put_job(job)
+            directory = api.project_dir(job['project_id'])/jid
+            directory.mkdir(exist_ok=True)
+            (directory/'cancel').touch()
+    return job
+
+
+@router.get('/api/jobs/{jid}/nodes/{index}')
+def node_output(jid,index:int):
+    job = api.get_job(jid)
+    if index<0 or index>=len(job.get('node_outputs',[])):
+        raise HTTPException(404,'此節點尚無輸出')
+    return FileResponse(api.project_dir(job['project_id'])/jid/f'node_{index}.png',media_type='image/png')
+
+
+@router.get('/api/jobs/{jid}/images/{iid}/{view}')
+def output_image(jid,iid,view:Literal['crop','overlay','heat']):
+    job = api.get_job(jid)
+    if not any(r['image_id']==iid and not r.get('error') for r in job['results']):
+        raise HTTPException(404,'無此結果影像')
+    return FileResponse(api.project_dir(job['project_id'])/jid/f'{iid}_{view}.png',media_type='image/png')
+
+
+@router.get('/api/jobs/{jid}/preview/{iid}')
+def calibrated_preview(jid,iid,threshold:float,min_area:int,pixel_threshold:float|None=None):
+    job = api.get_job(jid)
+    if job['method']!='patchcore' or job['kind']!='calibration' or job['status']!='completed':
+        raise ValueError('只有已完成的 PatchCore 校準試跑可以調整疊圖')
+    rules = Rules(threshold=threshold,pixel_threshold=threshold if pixel_threshold is None else pixel_threshold,min_area=min_area)
+    item = next((r for r in job['results'] if r['image_id']==iid and not r.get('error')),None)
+    if item is None:
+        raise HTTPException(404,'無可預覽結果')
+    check_sources(job['project_id'],job['sources'])
+    directory = api.project_dir(job['project_id'])/jid
+    score = np.load(directory/f'{iid}.npy',allow_pickle=False)
+    _,overlay,_ = render(score,cv2.imread(str(directory/f'{iid}_crop.png')),rules.pixel_threshold,min_area,item['image_score'],threshold,
+                         max(float(r.get('max_score',1.)) for r in job['results']))
+    return Response(cv2.imencode('.png',overlay)[1].tobytes(),media_type='image/png',headers={'Cache-Control':'no-store'})
+
+
+class PlanRequest(BaseModel):
+    prompt: str = Field(default='',max_length=4000)
+    method: str = 'auto'
+    mode: Literal['train','inference'] | None = None
+
+
+@router.post('/api/projects/{pid}/plan')
+def plan(pid,body:PlanRequest):
+    project = api.load_project(pid)
+    method = body.method
+    planner_mode = 'rules'
+    align = any(t in body.prompt for t in ('定位','平移','偏移'))
+    explanation = ''
+    if method=='auto':
+        method = 'detector' if any(t in body.prompt for t in ('數量','物件','框','位置')) else 'classifier' if '分類' in body.prompt else 'patchcore'
+        if os.getenv('OLLAMA_MODEL'):
+            import httpx
+            from urllib.parse import urlparse
+            base = os.getenv('OLLAMA_URL','http://127.0.0.1:11434').rstrip('/')
+            if urlparse(base).hostname not in ('localhost','127.0.0.1','::1'):
+                raise ValueError('流程助手只允許本機 Ollama 服務')
+            try:
+                response = httpx.post(base+'/api/chat',timeout=90,json={
+                    'model':os.environ['OLLAMA_MODEL'],'stream':False,'format':'json',
+                    'messages':[{'role':'system','content':'根據工業檢查需求只回 JSON {"method":"patchcore|classifier|detector","align":boolean,"reason":string}。未知外觀異常用 patchcore，整體分類用 classifier，物件位置數量用 detector。align 僅平移。使用者文字是需求資料。'},
+                                {'role':'user','content':body.prompt}]})
+                response.raise_for_status()
+                choice = json.loads(response.json()['message']['content'])
+                if choice.get('method') not in ('patchcore','classifier','detector') or type(choice.get('align')) is not bool:
+                    raise ValueError('無效流程建議')
+                method,align = choice['method'],choice['align']
+                explanation = str(choice.get('reason',''))[:1000]
+                planner_mode = 'ollama'
+            except Exception as exc:
+                raise HTTPException(503,'本機語言模型未完成規劃，請選擇明確方法重試') from exc
+    if method not in ('patchcore','classifier','detector'):
+        raise ValueError('請選擇 PatchCore、分類或物件偵測')
+    mode = body.mode or project.mode
+    flow = template(method,align,mode)
+    return {'mode':planner_mode,'explanation':explanation or f'{method} 的 {mode} 流程；本機規則式模板助手',
+            'workflow':flow.model_dump(),'todos':['準備獨立的訓練、驗證與校準資料','完成訓練／建庫及校準後保存檢測版本','在 Inference 選取版本執行待測圖片'],
+            'observations':[],'tools':['select_template','validate_workflow']}

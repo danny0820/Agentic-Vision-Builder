@@ -3436,3 +3436,330 @@ details summary:hover {
   outline: 2px solid var(--champagne);
   outline-offset: 2px;
 }
+/* Shared Train / Inference editor. Keep inspection data and controls readable. */
+.lifecycle-navigation,
+.lifecycle-methods,
+.lifecycle-feedback {
+  margin: 12px 24px;
+}
+.lifecycle-navigation [role='tablist'] {
+  min-height: 48px;
+}
+.lifecycle-navigation [role='tab'] {
+  min-height: 44px;
+  gap: 8px;
+}
+.lifecycle-methods .workflow-presets {
+  margin: 0;
+}
+.mode-bar {
+  margin: 16px 24px;
+  display: flex;
+  gap: 20px;
+  align-items: center;
+  justify-content: space-between;
+}
+.mode-bar p {
+  margin: 8px 0 0;
+}
+.mode-bar [role='tab'] {
+  min-height: 44px;
+  min-width: 160px;
+}
+.job-progress {
+  margin: 12px 24px;
+  padding: 16px 20px;
+}
+.job-progress .section-row {
+  justify-content: space-between;
+}
+.job-progress p {
+  margin: 4px 0 8px;
+}
+.lifecycle-workspace {
+  display: grid;
+  grid-template-columns: var(--pane-left, 210px) minmax(280px, 1fr) var(
+      --pane-right,
+      360px
+    );
+  gap: 14px;
+  padding: 0 24px 24px;
+  align-items: start;
+}
+.lifecycle-workspace > .panel {
+  min-width: 0;
+  margin: 0;
+}
+.lifecycle-palette,
+.lifecycle-inspector {
+  position: relative;
+  padding: 18px;
+}
+.lifecycle-palette .palette-item {
+  width: 100%;
+  min-height: 44px;
+  margin-bottom: 6px;
+}
+.lifecycle-palette .palette-item[aria-pressed='true'] {
+  color: var(--champagne);
+  border-color: var(--champagne);
+}
+.lifecycle-canvas {
+  overflow: hidden;
+  padding: 0;
+  position: sticky;
+  top: 12px;
+}
+.lifecycle-canvas .canvas-toolbar {
+  flex-wrap: wrap;
+  padding: 14px;
+  min-height: 76px;
+}
+.lifecycle-canvas .canvas-toolbar > strong {
+  font-size: 13px;
+}
+.lifecycle-flow-surface {
+  height: clamp(430px, 62vh, 860px);
+  min-width: 0;
+}
+.lifecycle-inspector > .collapsible-section,
+.training-panel > .collapsible-section {
+  padding-bottom: 18px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--border);
+}
+.lifecycle-inspector .full {
+  margin-top: 10px;
+}
+.lifecycle-inspector label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 14px 0;
+  font-size: 13px;
+}
+.lifecycle-inspector .operation-checkbox,
+.lifecycle-palette .operation-checkbox {
+  flex-direction: row;
+  align-items: center;
+}
+.lifecycle-inspector input:not([type='checkbox']),
+.lifecycle-inspector .choice {
+  width: 100%;
+  min-width: 0;
+}
+.lifecycle-inspector .node-contract {
+  display: grid;
+  grid-template-columns: 38px 1fr;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 16px;
+}
+.node-contract dt {
+  color: var(--muted-foreground);
+}
+.node-contract dd {
+  margin: 0;
+}
+.training-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+}
+.training-fields p {
+  grid-column: 1 / -1;
+}
+.training-fields label {
+  margin: 8px 0;
+}
+.lifecycle-steps {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 16px 0 24px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.lifecycle-steps span {
+  border-bottom: 2px solid var(--border);
+  padding-bottom: 8px;
+  flex: 1;
+}
+.lifecycle-steps .current {
+  color: var(--champagne);
+  border-color: var(--champagne);
+}
+.dataset-counts {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  font-size: 12px;
+  text-align: center;
+}
+.dataset-counts strong {
+  display: block;
+  font-size: 23px;
+  color: var(--ivory);
+}
+.metadata-json {
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 12px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 300px;
+  background: var(--ink);
+  border-radius: 8px;
+}
+.calibration-readout {
+  margin: 14px 0;
+  font-size: 13px;
+}
+.calibration-score-list {
+  max-height: 220px;
+  overflow: auto;
+}
+.calibration-score-list button {
+  justify-content: space-between;
+  white-space: normal;
+  text-align: left;
+}
+.calibration-score-list button span:first-child {
+  overflow-wrap: anywhere;
+}
+.calibration-preview {
+  width: 100%;
+  height: auto;
+  max-height: 300px;
+  object-fit: contain;
+  background: var(--ink);
+  border-radius: 8px;
+  margin: 8px 0;
+}
+.version-lock-note {
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+}
+.lifecycle-settings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  padding: 24px;
+}
+.lifecycle-settings .panel {
+  padding: 24px;
+}
+.model-status {
+  padding-bottom: 20px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--border);
+}
+.lifecycle-settings .assistant {
+  margin-top: 32px;
+}
+.lifecycle-empty {
+  margin: 40px auto;
+  max-width: 720px;
+}
+.lifecycle-results-dialog {
+  width: min(1100px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+}
+.lifecycle-results-dialog .section-row {
+  justify-content: space-between;
+  margin-top: 18px;
+}
+.lifecycle-results-dialog .result-thumbs {
+  max-height: 220px;
+  overflow: auto;
+}
+.lifecycle-result-image {
+  background: var(--ink);
+  padding: 12px;
+  border-radius: 12px;
+}
+.lifecycle-result-image img {
+  width: 100%;
+  height: min(48vh, 540px);
+  object-fit: contain;
+}
+.lifecycle-result-image figcaption {
+  padding: 8px;
+}
+.lifecycle-results-dialog table {
+  border-collapse: collapse;
+  width: 100%;
+  text-align: left;
+  font-size: 13px;
+}
+.lifecycle-results-dialog th,
+.lifecycle-results-dialog td {
+  padding: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.notice.error {
+  color: var(--clay);
+  border-color: color-mix(in srgb, var(--clay) 40%, var(--border));
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1200px) {
+  .lifecycle-workspace {
+    grid-template-columns: minmax(280px, 1fr) var(--pane-right, 340px);
+  }
+  .lifecycle-palette {
+    grid-column: 1 / -1;
+  }
+  .lifecycle-palette .palette-items {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .lifecycle-palette .palette-item {
+    width: auto;
+  }
+  .lifecycle-palette > .panel-resize-handle {
+    display: none;
+  }
+}
+@media (max-width: 800px) {
+  .lifecycle-navigation,
+  .lifecycle-methods,
+  .lifecycle-feedback,
+  .mode-bar,
+  .job-progress {
+    margin: 12px;
+  }
+  .mode-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .lifecycle-workspace,
+  .lifecycle-settings {
+    display: flex;
+    flex-direction: column;
+    padding: 0 12px 20px;
+  }
+  .lifecycle-workspace > *,
+  .lifecycle-settings > * {
+    width: 100%;
+  }
+  .lifecycle-canvas {
+    position: relative;
+    top: 0;
+  }
+  .lifecycle-flow-surface {
+    height: 480px;
+  }
+  .lifecycle-inspector > .panel-resize-handle {
+    display: none;
+  }
+  .lifecycle-results-dialog .section-row {
+    flex-wrap: wrap;
+  }
+}

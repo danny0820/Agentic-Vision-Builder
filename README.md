@@ -1,206 +1,204 @@
-# InspectFlow AI · 本機 MVP
+﻿# InspectFlow AI · 本機 Train／Inference 工作站
 
-這是一個可操作的瑕疵檢測流程工作站，不是概念展示頁。目前為 V0.3，加入正常參考分支、節點側欄設定及可編輯的標註工作區；不包含權限分級。
+InspectFlow AI 使用同一個流程建置頁面，切換 **PatchCore 異常檢測、影像分類、物件偵測**三種方法，以及 **Train 訓練／Inference 檢測**兩種模式。Train 建立並驗證模型產物、校準品質規則、保存檢測版本；Inference 載入已完成版本檢查新圖片。
 
-程式與歷次規劃文件已集中在此資料夾。先讀 [專案說明](專案說明.md)；歷次文件位於 `docs/planning/`，現行功能以本 README 與程式為準。
+目前為 V0.4。本文件與現行程式說明已實作功能；歷次設計文件保留在 `docs/planning/`。完整設計依據為 [PatchCore 與三方法雙模式規劃](docs/planning/InspectFlow_AI_PatchCore流程重規劃.md)。
 
-## 先開始操作
+## 安裝與啟動
 
-### Windows 照片流程測試
+使用 Python 3.12 與 Node.js 22.13 以上，先進入專案目錄。Python 指令在已啟用的虛擬環境執行。
 
-已安裝依賴後，雙擊 `start-inspectflow.cmd`，開啟 `http://127.0.0.1:5173/`。
-建立專案後，在「流程建置」左側直接選擇 DINOv3、影像分類或物件偵測流程；不需要使用 Agent。
-到「資料與標註」上傳 PNG／JPEG／WebP，再按「結果顯示」節點的「執行」，可查看整條流程的輸出。
-分類／偵測快速流程預設只辨識，顯示 `UNSCORED`，不會自行將通用物件當成瑕疵。
-要測試 OK／NG，選取品質判定節點、勾選「啟用 OK／NG 品質判定」，並設定合格類別或物件數量。
-「環境與說明」可實際驗證三個模型，分類／偵測驗證後會列出可辨識類別。
+Windows 命令提示字元：
 
-官方 YOLO11n 分類／偵測示範權重可透過以下命令下載，會存入忽略的 `models/` 並填入 `.env` 空白設定；既有非空設定保留。
-這些模型分別使用 ImageNet／COCO 類別，並未針對使用者的工件瑕疵訓練。
-
-```powershell
-.venv312/Scripts/python.exe scripts/setup_models.py
+```bat
+py -3.12 -m venv .venv312
+.venv312\Scripts\activate.bat
+python -m pip install -r requirements.txt
+python -m pip install -r requirements-model.txt -r requirements-supervised.txt
+npm ci
+python scripts/setup_models.py --all
+python scripts/launch.py
 ```
 
-DINOv3 需先在 [官方模型頁](https://huggingface.co/facebook/dinov3-vits16-pretrain-lvd1689m) 取得帳號存取核准，再於本機終端機登入及下載（勿將 token 貼到對話或提交 Git）：
-
-```powershell
-.venv312/Scripts/hf.exe auth login
-.venv312/Scripts/python.exe scripts/setup_models.py --dino
-```
-
-完成後重啟服務。DINOv3 需要同尺寸正常 Golden 與待測照片；單張試跑僅供查看差異，正式獨立測試仍須先完成校準。
-可用 `.venv312/Scripts/python.exe -m scripts.smoke_models` 驗證已安裝權重的上傳、推論與結果介面；使用暫存資料和官方範例照片，缺少 DINOv3 時明確回報未完成。
-目前已驗證 YOLO 實際推論及 Python 測試；DINOv3 隨機小模型測試僅驗證架構接線，正式權重需要上述授權。
-
-在已完成安裝的這台 Mac，雙擊 **啟動InspectFlow.command**。瀏覽器網址為 http://127.0.0.1:5173/ 。請保留啟動的終端機視窗。
-
-1. 建立專案，切到「資料與標註」。
-2. 沒有圖片時，可在「流程建置」按「載入合成練習流程」。它會明確使用 **像素差異（非 AI）**，讓你先練習節點執行、裁切與差異圖查看，不提供 OK／NG 門檻校準；它不是 DINOv3 展示或工業準確率證據。
-3. 使用自己的資料時，在「資料與標註」上傳多張圖片或資料集資料夾。選擇「YOLO 物件標註」框選物件，或「整圖正常／異常審核」判定整張圖片。整圖模式只有「正常／異常」兩個判定按鈕，點選即儲存並前往下一張待審圖片，不需額外按儲存。全部圖片審核完成後可下載 ZIP，解壓後為「正常」與「異常」兩個資料夾；可重新選圖修改判定後再次下載。
-4. 需要正常參考時，先將圖片審核為正常並切分為「正常參考」，儲存後在流程的正常參考節點選為 Golden。在 ROI 節點設定檢查區域；需要平移對齊時，再框「定位模板」。本版會在整張待測圖搜尋模板，不支援旋轉、尺度或透視。
-5. 為每張校準圖標示真實 OK／NG，保存標記；測試圖片另放「獨立測試」。
-6. 回流程畫布，使用助手產生建議並「套用到畫布」，或自己增刪方塊、連線。按「檢查流程」與「儲存專案」。
-7. 點選方塊會在右側顯示設定。ROI 在一張圖框選並套用後，會以相同比例套用到全部圖片；同尺寸圖片對應相同像素位置。按節點 B 的「執行」會對目前資料集全部圖片，沿接線逐張從影像輸入執行至 B，再自動展開 B 的輸出；正常參考圖節點只處理 Golden。按「顯示」在節點旁展開固定大小的圖片預覽：影像輸入直接顯示目前資料集的全部圖片，不必先執行，預設從所選圖片開始；其他節點只顯示實際產生的輸出，預設顯示最新一張。使用「上一張／下一張」切換圖片，不會重新執行或改變所選圖片。預覽會隨節點移動，按「收合」可隱藏，不使用彈出視窗或圖片縮放控制。右側僅保留節點設定。上游不需要後面模型已就緒。
-8. 只有 DINOv3 流程需要在「DINOv3 異常門檻」節點開啟「校準集試跑與門檻校準」，試跑後人工調整差異門檻及最小面積；保存校準後才能評估獨立測試集。分類與偵測使用自己的類別、信心篩選及品質規則，可在「結果顯示」節點開啟「批次試跑與檢查結果」進行批次評估。
-
-「資料與標註」是頂層獨立工作區，流程節點不提供跳轉入口。資料上傳、標註儲存與移除圖片不會儲存或覆蓋流程草稿；標註選圖也不改變節點試跑圖片。流程與資料仍可使用同一專案的圖片，資料變動仍會使校準失效。YOLO 模式只提供物件框選與類別標註，不顯示整圖品質判定，也不要求先做正常／異常審核才能匯出已標註的物件框。整圖審核可不畫框，既有物件框會保留；下載以整個專案的已儲存審核為準，新增待審圖片後會暫停下載，直到全部完成；篩選使用已儲存的品質，避免審核草稿讓圖片提早離開待審清單。匯出 ZIP 包含圖片、dataset.json 整圖審核資料、COCO 與 YOLO。
-
-試跑與校準沒有獨立頁籤：資料集逐節點執行使用節點的「執行／顯示」，門檻調整與批次校準由異常門檻節點開啟，批次評估、歷史工作及逐張結果由結果顯示節點開啟；操作視窗關閉後，背景工作仍會繼續。
-
-流程與標註分開儲存。標註可新增、選取、移動、八方向縮放、修改類別及像素座標、刪除與復原／重做；支援 B 畫框、V 選取、Delete 刪除、Ctrl+Z 復原、Ctrl+S 保存。圖片及頁籤切換會保留每張圖片的未儲存草稿，離開頁面會提醒；草稿尚未保存時不可切換專案或執行批次評估。重新整理／關閉頁面仍需先保存。未實作自動標記、SAM、多邊形及像素遮罩。
-
-## 已完成與尚未完成
-
-| 功能 | MVP 狀態 |
-|---|---|
-| 多個本機專案、圖片上傳、SQLite 保存、縮圖、軟移除 | 已實作 |
-| 流程拖曳、增刪節點、連線、復原、JSON 匯入／匯出 | 已實作；一條待測路徑，另支援正常參考來源接入 DINOv3；尚不支援任意分支 |
-| Golden、固定 ROI、平移 Template Matching | 已實作；尺寸不符、定位失敗與越界明確報錯 |
-| DINOv3 原始局部特徵比對 | 已實作本機 ViT adapter；需自行提供合法取得的預訓練權重 |
-| 像素差異檢測 | 已實作真正的 OpenCV 計算，名稱與 DINOv3 明確分開 |
-| 批次工作、逐圖進度、取消、節點耗時、結果快取 | 已實作；單背景執行緒，一次一工作，取消在目前圖片完成後生效 |
-| 固定色階熱圖、Threshold／連通區校準、誤判／漏檢瀏覽 | 已實作；門檻校準只限 DINOv3，不重跑特徵模型 |
-| 校準失效、測試集鎖定門檻、群組切分、重複圖片檢查 | 已實作 |
-| OK／NG 標示、可編輯瑕疵框、COCO／YOLO／資料清單匯出 | 已實作；YOLO 排除 reference 與沒有框的 NG／未判定圖片 |
-| 文字需求到流程 | 預設離線規則式模板助手；可選本機 Ollama 需求規劃 |
-| Detector／Classifier 推論 | 已實作本機 Ultralytics adapter、前處理、專用篩選／判定；需提供已訓練模型 |
-| Detector／Classifier 訓練 | 尚未實作訓練 UI；本版提供標記、資料匯出與外部訓練模型推論 |
-| 逐節點執行與輸出 | 已實作上游子流程執行、節點旁圖片預覽、前後張切換、舊輸出提示；同一圖片重跑更新最新輸出，不增加張數，已移除圖片不列入預覽；重新開啟專案會載入最近 20 筆工作的節點輸出 |
-| Agent 影像語意理解、自動多輪試跑修正 | 尚未實作；目前分析文字、資料數量與 Golden 基本統計，套用／試跑由使用者操作 |
-| 多正常參考品、SIFT、相機、SAM、分割與設備串接 | 依路線圖留待後續版本 |
-
-**本 MVP 沒有 PatchCore，也不將 DINOv3 沒有就緒的情況偷偷替換成其他方法。**
-
-## 安裝到另一台電腦
-
-建議 Python 3.12 與 Node.js 22.13 以上。先進入此專案目錄：
+macOS／Linux：
 
 ```sh
 python3.12 -m venv .venv312
-.venv312/bin/python -m pip install -r requirements.txt
+source .venv312/bin/activate
+python -m pip install -r requirements.txt
+python -m pip install -r requirements-model.txt -r requirements-supervised.txt
 npm ci
-.venv312/bin/python scripts/launch.py
+python scripts/setup_models.py --all
+python scripts/launch.py
 ```
 
-Windows 請使用虛擬環境的 `Scripts/python.exe`，前端及後端也可分開啟動；本次未驗證 Windows 啟動器。
+安裝完成後，Windows 可雙擊 `start-inspectflow.cmd`；macOS 可使用 `啟動InspectFlow.command`。開啟 `http://127.0.0.1:5173/`，保留啟動器終端機。啟動器讀取 `.env`，僅啟動 localhost 服務。
+
+模型下載是明確的安裝動作：
 
 ```sh
-# 終端機一
-.venv312/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
-# 終端機二
-npm run dev
+python scripts/setup_models.py --patchcore
+python scripts/setup_models.py --supervised
 ```
 
-前端是 Sites 產生的 React／TypeScript／Vinext（Vite）基底，使用 React Flow 與 Base UI／Shadcn。後端是 FastAPI、Pydantic、SQLite、NumPy、OpenCV；模型為 PyTorch／Transformers。這是依本機推論需求調整的 Sites 介面，不部署到 Cloudflare 執行 DINOv3。
+`--patchcore` 下載官方 **WideResNet50-2 IMAGENET1K_V1** 權重並校驗官方 SHA-256 前綴；`--supervised` 下載 YOLO11n classify／detect 起始模型；`--all` 安裝兩者。檔案存入忽略的 `models/`，來源與完整 SHA-256 記錄於 `models/sources.json`。工具只填入 `.env` 尚未設定的項目，保留既有設定與下載檔案。YOLO 通用模型的 ImageNet／COCO 類別不是工件瑕疵類別，需另外訓練或匯入符合工件的模型。
 
-`npm run build` 可驗證前端建置。**目前交付入口是本機開發伺服器；不是網路對外服務。** 不要直接將 5173／8000 開放到網際網路。
-
-## 啟用真正的 DINOv3
-
-```sh
-.venv312/bin/python -m pip install -r requirements-model.txt
-```
-
-模型需由你依官方條款取得。支援 Hugging Face 格式的 DINOv3 ViT，例如 `facebook/dinov3-vits16-pretrain-lvd1689m`，目錄中需有 config、preprocessor config 與完整 safetensors。不要使用 ConvNeXt 權重、單獨 `.pth` 或其他模型冒充。
-
-在專案新增 `.env`（可參考 `.env.example`）：
+手動準備權重時，依 [.env.example](.env.example) 設定可信任的本機檔案：
 
 ```dotenv
-DINO_MODEL_PATH=/你的完整路徑/dinov3-vits16
-CLASSIFIER_MODEL_PATH=/你的完整路徑/classifier-best.pt
-DETECTOR_MODEL_PATH=/你的完整路徑/detector-best.pt
+PATCHCORE_MODEL_PATH=C:/完整路徑/models/wide_resnet50_2-95faca4d.pth
+CLASSIFIER_MODEL_PATH=C:/完整路徑/models/yolo11n-cls.pt
+DETECTOR_MODEL_PATH=C:/完整路徑/models/yolo11n.pt
 OLLAMA_MODEL=
 OLLAMA_URL=http://127.0.0.1:11434
 ```
 
-停止原服務後用啟動器重新啟動。啟動器讀取 `.env`；手動執行 uvicorn 時，請自行 export 變數。頁面「環境與說明」可查看設定與載入狀態。模型目錄存在只代表已設定，第一次試跑才真正驗證權重。
+修改 `.env` 後重新啟動服務。訓練與檢測不會自動下載模型；缺少權重、相依套件或模型類型不符時會明確報錯。PatchCore 權重必須為 WideResNet50-2 state_dict，以 `weights_only=True` 載入；分類／偵測只接受可信任的本機 Ultralytics `.pt` 模型。
 
-實作會排除 CLS 與 register tokens，保留空間 patch 特徵，計算 `d = (1 - cosine_similarity) / 2`。Golden 與待測圖共用明確的方形 Resize、正規化與輸入尺寸；不進行隱藏中心裁切。原始長寬比會被縮放，因此小瑕疵及長條 ROI 需實測解析度是否足夠。
-
-Golden 特徵快取到 `data/features/`，分數圖、Crop、熱圖及工作快照保存到專案工作目錄。更換 Golden、ROI、定位、輸入尺寸或模型檔案狀態會改變指紋，舊校準不可再使用。模型更新檢查採檔名、大小、mtime，並非全檔密碼學完整性驗證。
-
-移除目前 Golden 時，確認視窗會提示將解除正常參考設定；確認後會一併清除 Golden 並使校準失效，仍保留本機原檔與歷史工作。需要正常參考的節點必須重新選圖後才能執行。
-
-目前沒有下載／使用工業預訓練權重，**不能宣稱 DINOv3 的實際瑕疵召回率**。模型整合測試使用隨機初始化的小型 DINOv3 架構，只验证 token、形狀、正規化、相同比對與快取，不代表檢測效果。
-
-## 分類與物件偵測
+也可分別啟動服務；這時須先自行匯出 `.env` 的環境變數：
 
 ```sh
-.venv312/bin/python -m pip install -r requirements-supervised.txt
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+npm run dev
 ```
 
-在 `.env` 設定 `CLASSIFIER_MODEL_PATH`／`DETECTOR_MODEL_PATH`，使用自己已訓練的對應 Ultralytics classify／detect 模型。啟動器重新啟動才會讀取設定；沒有設定權重時仍能執行 Input、ROI Crop、前處理，但模型節點會明確回報未就緒。不自動下載通用預訓練模型，也不以模擬結果取代推論。
+## 操作順序
 
-- 分類：Input → [平移定位] → ROI Crop → 前處理 → 分類模型 → 分類品質判定 → Result。
-- 偵測：Input → [平移定位] → ROI Crop → 前處理 → 物件偵測 → 信心／類別篩選 → 瑕疵／數量判定 → Result。
-- 前處理完整縮放 ROI 成正方形，輸入尺寸在前處理節點設定；正規化由模型介面負責。模型的訓練前處理必須相容，否則可能降低準確率。
-- 分類品質判定預設合格名稱為 `OK,normal`，請依模型實際類別改寫；最高機率低於「最低信心」則為 UNKNOWN，否則依合格名稱決定 OK／NG。
-- 偵測篩選只保留指定類別與信心足夠的框；留空代表保留全部類別。預期數量為 -1 表示「有選定瑕疵即 NG」；非負整數表示「框數剛好等於預期才 OK」。
-- 偵測輸出含模型輸入座標 `bbox` 與原圖座標 `original_bbox`，不應混用。模型推論本身會做 NMS，adapter 的低信心起點為 0.001。
-- 上述信心值是模型輸出的篩選設定，不是 DINOv3 的異常差異門檻。它們同樣應以獨立驗證資料確認，不代表不需要人工驗證。
-- 只載入可信任的模型檔案；某些 PyTorch 權重格式可包含可執行內容。此本機開發版不是不可信模型的沙盒。
+1. 建立專案，到「資料與標註」上傳 PNG／JPEG／WebP，完成標註及資料切分。
+2. 到「流程建置」選擇方法及 **Train**。設定檢查 ROI、必要的模板平移定位、模型與訓練參數；三種方法各自保留 Train／Inference 草稿。
+3. 執行建庫或訓練，查看工作階段、進度與驗證結果。工作可取消；取消或失敗的產物不能作為完成版本使用。
+4. 使用 **calibration** 資料確認品質規則。PatchCore 分別設定整圖門檻、區域門檻與最小顯示面積；分類／偵測設定類別、信心及品質規則。
+5. 保存檢測版本，再切換 **Inference** 並選取版本。版本固定模型／Memory Bank、ROI、前處理與判定設定。
+6. 上傳新的待測圖片或使用獨立 **test** 資料，執行檢測並查看分數、結果影像、耗時與版本紀錄。測試集不參與訓練、模型選擇或門檻校準。
 
-目前提供官方通用分類／偵測權重下載工具，並已在本機安裝 Ultralytics、驗證真實推論；尚未以使用者的工件驗證模型效果。單元測試使用可控輸出驗證接線、篩選、座標與判定規則；通用模型和測試結果不能宣稱工業精度。
+切換模式不會開始工作或重新訓練。Inference 尚無可用版本時需先完成 Train；修改訓練草稿不會覆寫已保存的檢測版本。要改變已完成版本的 ROI、模型或品質規則，請建立新的 Train 草稿，完成後另存版本。
 
-## 啟用本機語言模型助手
+## 三種流程
 
-先自行安裝並啟動 Ollama，準備可用模型，在 `.env` 設定 `OLLAMA_MODEL` 為該模型名稱，重新啟動 Python 服務。
+### PatchCore：多張正常圖建立 Memory Bank
 
-只有選擇「根據需求選擇」時，才呼叫本機模型。傳入使用者文字與資料統計，沒有傳送工件圖片；回覆只允許 `dinov3`、`detector`、`classifier` 與平移需求，之後仍用同一節點契約生成及驗證。模型失敗會報錯，不偽裝成 AI 已回覆。
+```text
+Train
+正常訓練圖片 → [模板定位] → ROI → 前處理 → WideResNet50-2 特徵提取
+    → Coreset 抽樣 → Memory Bank → 校準 → 保存檢測版本
 
-沒有設定 Ollama 時，介面清楚標示「離線規則模式 · 非 LLM」。請勿將此模式在競賽中描述成完整自主 Agent。已預留真實本機 LLM adapter，但本次沒有已配置的 Ollama 模型可做端到端驗證。
+Inference
+待測圖片 → [版本固定的定位／ROI／前處理] → PatchCore 最近鄰評分
+    → 整圖判定與區域定位 → 結果
+                                      ↑
+                              版本綁定的 Memory Bank
+```
 
-## 資料及校準規則
+- Train 僅使用 `train` 且人工品質標為 `OK` 的圖片。Golden 只在需要模板定位時使用，不是正常特徵集合的替代品。
+- 骨幹固定為 WideResNet50-2，擷取 `layer2`／`layer3` 的 3×3 局部 patch，依官方方法對齊網格並聚合成 1024 維特徵；骨幹權重不更新。
+- 完整 ROI 雙線性縮放至預設 256×256，轉 RGB 並採 ImageNet 正規化，不做中心裁切。可比較 512×512，單次版本內設定固定；長條 ROI 與細小瑕疵需驗證縮放影響。
+- 固定 seed 的 approximate greedy coreset 預設保留 10%。以 128 維投影選樣，保存的是原始 1024 維向量。記憶庫上限 50,000 個向量；超過上限或預設 4 GiB 暫存預算時報錯，不暗中減少資料或更改比例。
+- 原始特徵與抽樣投影使用磁碟暫存，最近鄰採分塊、窮舉的 **1-NN 平方 L2 距離**。Memory Bank 使用安全 NumPy 檔案與 JSON manifest 保存，包含完整模型／向量 SHA-256 及抽樣來源索引。
+- 整圖分數 `image_score = max(patch_score)`，**分數大於整圖門檻即 NG**；分數可能超過 1，也不是瑕疵機率。
+- 局部分數先上採樣至模型尺寸、Gaussian sigma=4 平滑，再還原原 ROI 尺寸。區域門檻使用 `>`，最小連通區面積使用 `>=`，面積單位為原 ROI 像素。區域篩選只影響定位顯示，不會將整圖 NG 改判 OK。
+- 校準固定熱圖色階；待測圖片不會加入記憶庫。全域最近鄰可能接受在其他位置出現過的正常結構，缺件、錯位與微小缺陷仍需工件實測。
 
-- `data/inspectflow.sqlite`：專案、工作、資料標記；`data/<project_id>/`：原圖、分數與衍生影像。
-- UI 移除圖片採軟刪除，原檔及紀錄仍保留；本版沒有 UI 復原入口，需開發者恢復 removed 旗標。
-- 同一圖片內容不可重複上傳至同一專案。同一非空群組不得跨 reference／train／calibration／test，請用群組 ID 表示同一實體零件或相近連拍。
-- 定位失敗、影像尺寸不符等是 `UNKNOWN`，不混入 OK／NG 指標分母。
-- 差異門檻使用 `>`；最小連通區使用 `>=`。面積為原 ROI 像素，不是毫米，也不是整張影像比例。
-- DINOv3 測試集只讀取已保存門檻。不得拿測試集反覆選門檻，再宣稱是獨立測試結果。
-- 修改圖片標示會撤銷已保存校準；原始分數仍可在資料切分未改變時重用，再次人工確認。
-- 流程單一路徑有型態與順序限制：DINOv3 待測路徑是 Input → [Align] → [Crop] → DINOv3 → Threshold → Result，另有 Reference → DINOv3 正常參考分支；像素差異為 Input → [Align] → [Crop] → Pixel Compare → Result（UNSCORED，只供差異查看）；分類／偵測見上節。Golden／ROI 仍為專案設定；Reference 節點輸出正常參考 ROI，DINOv3 內部對兩張 ROI 使用相同縮放／正規化並比對 patch 特徵，不會每張圖重新訓練模型。
-- 單節點試跑只驗證所選節點及其上游，因此允許下游尚未接完；Reference 可獨立執行，不要求選擇待測圖或載入 DINOv3；全流程仍拒絕斷線、循環、重複與錯誤型態。每次會重跑上游，不是任意中途續算。
-- 節點輸出是執行快照。修改圖片或設定後會提示舊輸出，需重新執行；只移動方塊不影響結果。試跑輸出不計入正式校準／測試指標。
-- 每個工作保留流程快照與耗時；移除歷史原圖可能令舊工作原圖預覽不可用，衍生結果仍在磁碟。
+### 影像分類：訓練整張 ROI 的類別
 
-## 驗證
+```text
+Train
+分類標註 train／validation → [定位] → ROI／前處理
+    → 分類模型訓練 → 驗證 → 品質規則／校準 → 保存檢測版本
+
+Inference
+待測圖片 → 版本固定的 ROI／前處理 → 分類模型
+    → 分類品質判定 → 類別、信心與結果
+```
+
+每張 train／validation 圖片需有獨立的 `classification_label`；至少兩個類別，且每個類別都需有訓練與驗證樣本。`label: OK/NG/unknown` 是品質真值，不會自動當成分類類別。分類資料以固定 class_id 映射輸出，避免類別名稱形成檔案路徑。
+
+分類使用 Ultralytics 本機訓練，設定 epochs、batch、學習率、early stopping、seed 與裝置，以 validation 選擇 checkpoint。訓練、驗證、推論皆使用完整 ROI 縮放，避免隱藏中心裁切造成檢查範圍不同。
+
+啟用品質判定時，最高信心低於最低要求為 `UNKNOWN`；達標且類別在合格清單內為 `OK`，其餘為 `NG`。關閉品質判定的辨識版本輸出 `UNSCORED`。分類不輸出瑕疵位置框。
+
+### 物件偵測：訓練框、類別與位置
+
+```text
+Train
+已審核物件框 train／validation → [定位] → ROI／框座標轉換
+    → 偵測模型訓練 → 驗證 → 類別／信心／數量規則 → 保存檢測版本
+
+Inference
+待測圖片 → 版本固定的 ROI／前處理 → 物件偵測
+    → 信心／類別篩選 → 瑕疵／數量判定 → 結果
+```
+
+train／validation 圖片需設為 `detection_reviewed=true`；明確審核過的空框圖片才是負樣本。未審核空框不會被自動當成「沒有物件」。至少一個有框類別，且每個類別都需同時出現在訓練與驗證資料。框座標會依 ROI 同步轉換，完全位於 ROI 外的物件不列入訓練／評估；跨越 ROI 邊界的框會報錯，需調整 ROI 或標註後再執行。偵測指標限定於固定 ROI 及選定類別內，原始人工框仍完整保留。
+
+Ultralytics 實際訓練與驗證後保存 checkpoint。Inference 使用版本固定模型，經 NMS、類別與信心篩選後判定：
+
+| 預期數量 | 判定規則 |
+|---|---|
+| `-1` | 有任何保留的瑕疵框即 NG，沒有則 OK |
+| `0` 或正整數 | 保留框總數恰好等於預期數量才 OK |
+
+目前數量規則計算篩選後框總數，不是每類別各自計數，也不判定裝配位置是否正確。關閉品質判定時為 `UNSCORED`；偵測結果保留原圖座標供預覽與追查。
+
+## 資料、版本與工作規則
+
+| 切分 | 用途 |
+|---|---|
+| `reference` | 已審核正常的可選定位基準 |
+| `train` | PatchCore 正常建庫，或分類／偵測更新模型 |
+| `validation` | 分類／偵測選擇 checkpoint；不挪用 test |
+| `calibration` | 確認整圖／區域門檻及品質規則 |
+| `test` | 完成版本的獨立最終評估 |
+
+- 同一內容圖片不可重複上傳至同一專案；同一非空群組不得跨切分。群組可代表同一實體工件或相近連拍，避免資料洩漏。
+- 工作持有自己的資料／流程快照及產物 ID；每次檢測記錄實際版本。背景工作共用一個重型工作名額，避免同時競爭模型資源。
+- 已保存版本固定 ROI、定位設定、權重、前處理、類別與品質規則。來源標註被更正、來源移除或產物／模型完整性檢查失敗時，受影響版本不能繼續作正式檢測。
+- PatchCore 建庫設定、已選正常來源或模型改變需重建及重校準；只改門檻可以重用同一產物的校準分數。測試集只讀已保存規則。
+- 分類／偵測需完成驗證，品質判定啟用時另需確認品質規則；僅辨識版本維持 `UNSCORED`，不表示已驗證 OK／NG。
+- `UNKNOWN` 表示模型信心不足或本張執行失敗，與未做品質判定的 `UNSCORED` 不同；失敗項目保留原因，不混入 OK／NG 指標分母。
+- `data/inspectflow.sqlite` 保存專案、標註與工作；`data/<project_id>/` 保存影像、訓練資料快照、模型產物與結果。UI 移除圖片採軟刪除，保留本機原檔和歷史紀錄。
+- 舊 DINOv3 專案轉為待建庫的 PatchCore Train 草稿，保留圖片、標註及可用 ROI／定位設定；舊門檻不沿用。已下載的舊模型檔案不會自動刪除。
+
+## 節點與標註操作
+
+流程畫布支援拖曳、增刪節點、連線、復原及 JSON 匯入／匯出。執行順序依方法與模式檢查，支援一條影像路徑及 PatchCore 的記憶庫來源分支，尚不支援任意 DAG。上游影像、ROI 等節點可用於預覽；訓練節點執行建庫／訓練工作。
+
+「顯示」切換已產生的節點預覽，不會重新推論。節點試跑結果為執行快照，設定改變後需重新執行；模型結果不會自動寫成人工真值，也不會因為保存標註就自動重新訓練。
+
+「資料與標註」提供整圖品質審核、分類類別、物件框與偵測審核。物件框可新增、選取、移動、縮放、修改類別、刪除與復原／重做；快捷鍵 B 畫框、V 選取、Delete 刪除、Ctrl+Z 復原、Ctrl+S 保存。ROI 與定位模板在流程中設定，與瑕疵框分開。
+
+ZIP 匯出保留圖片、dataset.json、COCO 與 YOLO。`validation` 對應 YOLO `val`，`calibration` 保持獨立，reference 不作為偵測訓練資料；偵測匯出以明確完成人工物件審核為準。
+
+## 可選的本機流程助手
+
+`.env` 設定 `OLLAMA_MODEL` 後可使用本機 Ollama 產生方法與定位建議；未設定時採離線規則式模板。助手處理文字與資料統計，不傳送工件圖片。流程仍須通過相同節點契約，並由使用者套用與執行。此功能不等同自動多輪調參或自主訓練 Agent。
+
+## 驗證與限制
+
+在已啟用虛擬環境的終端機執行：
 
 ```sh
-.venv312/bin/python -m pytest -q
+python -m pytest -q
 npx tsc --noEmit
-node tests/resize-observer.mjs
-node tests/frame-resize-observer.mjs
+npm run lint
 npm run build
-npm audit
+python scripts/smoke_patchcore.py --model-path models/wide_resnet50_2-95faca4d.pth --size 256
+python -m scripts.smoke_models
 ```
 
-測試會用獨立暫存目錄，不更動你在 UI 裡的資料。包含 API 端到端校準、獨立測試、座標、門檻、資料匯出、未知模型與失效檢查；模型依賴未裝時，DINOv3 架構測試會跳過。已用本機合成資料人工驗證畫框、移動／縮放、改類別、草稿保留、保存與 Reference 獨立輸出；未執行真實工件效能測試。
+測試使用暫存資料。PatchCore 演算法測試覆蓋可手算平方 L2、分塊一致性、coreset 來源與確定性、檔案完整性、預算與取消；模型相依套件缺少時，相關架構測試會跳過。`smoke_patchcore.py` 使用真實本機權重建立小型記憶庫、保存／重載並產生原 ROI 分數圖；`smoke_models` 驗證三種已安裝模型的實際推論，缺少模型會回報未完成。這些檢查不代表工業瑕疵準確率。
 
-WebMCP 在支援瀏覽器中以漸進增強方式提供讀取專案及暫存模板工具；無支援環境時不影響手動使用。本次未在 WebMCP runtime 驗證，不視為已完成驗收的對外功能。
+本機已以官方 WideResNet50-2 V1、PyTorch CPU、256×256 輸入完成兩張合成正常圖建庫及推論整合檢查。此檢查確認資料流與產物可用，實際召回率、誤報率、分類混淆與偵測 mAP 仍需依工件資料的獨立測試集驗證。
 
-尺寸監聽的原生瀏覽器回歸測試：啟動開發伺服器後開啟 `http://127.0.0.1:5173/tests/frame-resize-observer.html`。測試先刻意以原生 ResizeObserver 觸發循環通知，再驗證延後回呼與實際頁面初始化都沒有該通知；預期頁面顯示 `passed: true`。此測試不使用專案資料。
+三種方法另有使用真實本機權重的完整 API 測試，包含建立產物、校準、保存／啟用版本與獨立測試推論。安裝模型後，先設定環境變數 `INSPECTFLOW_RUN_TRAINING_SMOKE=1`，再執行 `python -m pytest -q tests/test_patchcore_api_smoke.py tests/test_lifecycle.py tests/test_supervised_training.py`。分類／偵測會實際訓練一個 epoch，測試圖片及輸出放在暫存目錄。這些較重的測試預設跳過。
 
-## 參考與原創範圍
+此輪改造完成型別、Lint、正式建置、後端與前端邏輯測試，以及 localhost 首頁／API 啟動檢查。自動化工作階段沒有可控制的瀏覽器，畫面點選、拖曳及版面驗收仍需在本機操作確認。
 
-參考其他專案的公開製作方式，但此 MVP 的後端執行器、資料契約、校準 API 與操作介面為本次撰寫，沒有複製第三方應用原始碼。
+目前沒有相機／PLC 串接、旋轉／縮放／透視定位、SAM、多邊形或像素遮罩標註、任意流程分支、多人權限及正式對外部署。服務保持 localhost；前端為 React／TypeScript／Vinext，後端為 FastAPI／SQLite／OpenCV，模型使用 PyTorch／Torchvision／Ultralytics。
 
-- [Ultralytics Predict 文件](https://docs.ultralytics.com/modes/predict/)：分類機率、物件框與本機推論介面。
-- [Roboflow Workflows](https://docs.roboflow.com/workflows)：可組合視覺處理方塊與本機執行概念。
-- [ComputerVisionFlowUI](https://github.com/FlorianVal/ComputerVisionFlowUI)：React Flow＋視覺節點預覽的參考方向。
-- [DINOv3 官方實作](https://github.com/facebookresearch/dinov3)與 [Transformers DINOv3 文件](https://huggingface.co/docs/transformers/model_doc/dinov3)：局部 token 與模型載入。
-- [DINOv3-Sentry](https://github.com/massimilianoviola/dinov3-sentry)：正常特徵比對與面積觸發思路；未移植其 memory bank 演算法。
+## 參考
 
-套件與模型各自保有其授權。商用或競賽公開原始碼前，另行確認模型與依賴條款；目前不附帶第三方預訓練權重。
+- [PatchCore 官方實作](https://github.com/amazon-science/patchcore-inspection)：局部特徵聚合、coreset 與最近鄰評分方法。
+- [Torchvision WideResNet50-2](https://docs.pytorch.org/vision/main/models/generated/torchvision.models.wide_resnet50_2.html)：骨幹架構及 ImageNet 權重。
+- [Ultralytics Train](https://docs.ultralytics.com/modes/train/)、[Classify](https://docs.ultralytics.com/tasks/classify/)、[Detect](https://docs.ultralytics.com/tasks/detect/)：本機訓練、驗證與推論介面。
 
-## V0.3：節點與標註操作
-
-- 新建 DINOv3 流程帶有獨立 Reference → DINOv3 連線。舊流程保持相容，可按「補上正常參考節點」加入來源，不會覆寫既有 ROI 或門檻。
-- DINOv3 是正常圖特徵比對，不是通用物件偵測器。單張 Golden、相同取像尺寸、對位與照明穩定是目前方法的限制；更強的多參考記憶庫與工業效能評估不在本版內。
-- Label 是人工真值：OK／NG 用於品質評估，瑕疵框和類別可匯出做外部偵測模型訓練。保存標註不會自動訓練 DINOv3 或 YOLO。
-- 匯出 ZIP 保留全部原圖、dataset.json 與 coco.json，另包含 yolo/data.yaml、images/{train,val,test}、labels/{train,val,test}。calibration 對應 val；reference 排除；OK 無框會輸出空標籤；NG／unknown 無框不會被當成負樣本。空切分及沒有類別的資料集仍需補齊才能用來訓練。
-- 標註 ROI 與瑕疵標記分離：檢查 ROI／定位模板在節點右側設定；瑕疵框在「資料與標註」編輯。
-- 標註幾何檢查：`node tests/annotation-geometry.mjs`。
-
-互動方式參考 [Roboflow Workflows](https://docs.roboflow.com/workflows) 與 [Roboflow Annotate](https://docs.roboflow.com/annotate/use-roboflow-annotate) 官方公開說明；這是本機工作站的對應實作，不宣稱完整複製 Roboflow 的雲端訓練、任意 DAG、多人審核、SAM 或自動標記能力。
+套件與模型各自保有其授權；預訓練權重不納入版本控制。任何工業效能聲明應附上資料切分、版本、品質規則與獨立測試結果。
