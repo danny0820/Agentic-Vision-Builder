@@ -1054,6 +1054,7 @@ function Studio() {
             value={tab}
             onValueChange={(v) => setTab(String(v))}
             className="navigation"
+            data-tab={tab}
           >
             <TabsList variant="line">
               <TabsTrigger value="flow">
@@ -1068,6 +1069,7 @@ function Studio() {
                 <Settings2 />
                 模型與設定
               </TabsTrigger>
+              <span className="navigation-glider" aria-hidden="true" />
             </TabsList>
           </Tabs>
           {tab === 'flow' && (

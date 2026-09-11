@@ -369,6 +369,45 @@ p {
 .secondary:not(:disabled):active {
   box-shadow: inset 0 2px 6px color-mix(in srgb, var(--ink) 35%, transparent);
 }
+
+/*
+ * Tactile primary action adapted from the layered Uiverse button reference:
+ * https://uiverse.io/zymantas-katinas/pink-lizard-56
+ */
+button.primary {
+  transform: translateY(-3px);
+  box-shadow:
+    inset 0 1px color-mix(in srgb, var(--ivory) 48%, transparent),
+    0 3px 0 color-mix(in srgb, var(--champagne) 46%, var(--ink)),
+    0 7px 12px color-mix(in srgb, var(--ink) 62%, transparent);
+  transition:
+    transform 600ms cubic-bezier(0.3, 0.7, 0.4, 1),
+    background 160ms,
+    border-color 160ms,
+    color 160ms,
+    box-shadow 600ms cubic-bezier(0.3, 0.7, 0.4, 1);
+}
+button.primary:not(:disabled):hover {
+  transform: translateY(-5px);
+  box-shadow:
+    inset 0 1px color-mix(in srgb, var(--ivory) 55%, transparent),
+    0 5px 0 color-mix(in srgb, var(--champagne) 42%, var(--ink)),
+    0 10px 18px color-mix(in srgb, var(--champagne) 13%, transparent);
+  transition-duration: 250ms;
+  transition-timing-function: cubic-bezier(0.3, 0.7, 0.4, 1.5);
+}
+button.primary:not(:disabled):active {
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 2px 5px color-mix(in srgb, var(--ink) 26%, transparent),
+    0 1px 0 color-mix(in srgb, var(--champagne) 42%, var(--ink)),
+    0 3px 7px color-mix(in srgb, var(--ink) 54%, transparent);
+  transition-duration: 34ms;
+}
+button.primary:disabled {
+  transform: none;
+  box-shadow: inset 0 1px color-mix(in srgb, var(--ivory) 22%, transparent);
+}
 .is-loading > svg:not(.button-spinner) {
   display: none;
 }
@@ -407,35 +446,114 @@ p {
   border-radius: 8px;
   padding: 12px;
 }
+/*
+ * Glass selector adapted from the Uiverse radio reference:
+ * https://uiverse.io/chase2k25/slimy-chipmunk-97
+ */
 .navigation {
   margin: 0 32px 24px;
-  border-bottom: 1px solid var(--border);
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.navigation::-webkit-scrollbar {
+  display: none;
 }
 .navigation [role='tablist'] {
-  gap: 26px;
-  height: 48px;
-  padding: 0;
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(138px, 1fr));
+  gap: 0;
+  width: max-content;
+  min-width: min(100%, 456px);
+  height: 56px;
+  overflow: hidden;
+  padding: 4px;
+  border: 1px solid color-mix(in srgb, var(--ivory) 10%, transparent);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--ivory) 6%, transparent);
+  box-shadow:
+    inset 1px 1px 4px color-mix(in srgb, var(--ivory) 14%, transparent),
+    inset -1px -1px 6px color-mix(in srgb, var(--ink) 58%, transparent),
+    0 4px 12px color-mix(in srgb, var(--ink) 32%, transparent);
+  backdrop-filter: blur(12px);
 }
 .navigation [role='tab'] {
-  min-height: 44px;
-  padding: 10px 4px;
+  z-index: 2;
+  min-height: 48px;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--muted-foreground);
   font-size: 13px;
   gap: 8px;
-  color: var(--muted-foreground);
+  transition:
+    color 300ms ease-in-out,
+    transform 300ms ease;
 }
-.navigation [role='tab'][aria-selected='true'] {
-  color: var(--champagne);
+.navigation [role='tab']:hover {
+  color: var(--ivory);
+}
+.navigation [role='tab'][data-active] {
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink);
+  text-shadow: 0 1px color-mix(in srgb, var(--ivory) 28%, transparent);
 }
 .navigation [role='tab']::after {
-  bottom: 0;
-  background: var(--champagne);
-  height: 2px;
+  display: none;
+}
+.navigation-glider {
+  position: absolute;
+  z-index: 1;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc((100% - 8px) / 3);
+  border-radius: 12px;
+  pointer-events: none;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--champagne) 38%, transparent),
+    var(--champagne)
+  );
+  box-shadow:
+    0 0 18px color-mix(in srgb, var(--champagne) 24%, transparent),
+    inset 0 0 10px color-mix(in srgb, var(--ivory) 24%, transparent);
+  transform: translateX(0);
+  transition:
+    transform 500ms cubic-bezier(0.37, 1.35, 0.66, 0.98),
+    background 400ms ease-in-out,
+    box-shadow 400ms ease-in-out;
+}
+.navigation[data-tab='data'] .navigation-glider {
+  transform: translateX(100%);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--sage) 34%, transparent),
+    var(--sage)
+  );
+  box-shadow:
+    0 0 18px color-mix(in srgb, var(--sage) 24%, transparent),
+    inset 0 0 10px color-mix(in srgb, var(--ivory) 22%, transparent);
+}
+.navigation[data-tab='settings'] .navigation-glider {
+  transform: translateX(200%);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--clay) 32%, transparent),
+    var(--clay)
+  );
+  box-shadow:
+    0 0 18px color-mix(in srgb, var(--clay) 22%, transparent),
+    inset 0 0 10px color-mix(in srgb, var(--ivory) 22%, transparent);
 }
 .navigation [role='tab'] span {
   border-radius: 5px;
-  background: var(--secondary);
-  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--ink) 20%, transparent);
+  color: currentColor;
   padding: 1px 6px;
   font-size: 11px;
 }
@@ -551,7 +669,10 @@ label:has(> input[type='checkbox']) {
   color: var(--champagne);
 }
 
-/* Workflow cards: original styling inspired by Uiverse gradient and grouped cards. */
+/*
+ * Workflow cards adapted from the Uiverse glow-card reference:
+ * https://uiverse.io/SouravBandyopadhyay/rude-tiger-29
+ */
 .work-grid {
   display: grid;
   grid-template-columns: var(--pane-left, 190px) minmax(0, 1fr) var(
@@ -574,6 +695,12 @@ label:has(> input[type='checkbox']) {
 }
 .workflow-card {
   --preset-tone: var(--champagne);
+  --preset-gradient: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--preset-tone) 58%, var(--ivory)),
+    var(--preset-tone),
+    color-mix(in srgb, var(--preset-tone) 66%, var(--ink))
+  );
   position: relative;
   isolation: isolate;
   overflow: hidden;
@@ -581,30 +708,52 @@ label:has(> input[type='checkbox']) {
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 22px;
+  padding: 22px 22px 22px 28px;
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: 16px;
   text-align: left;
   background: linear-gradient(115deg, var(--card), var(--ink));
+  box-shadow:
+    inset 1px 1px color-mix(in srgb, var(--ivory) 5%, transparent),
+    0 8px 22px color-mix(in srgb, var(--ink) 52%, transparent);
 }
 .workflow-card-classifier {
   --preset-tone: var(--sage);
 }
 .workflow-card-detector {
-  --preset-tone: var(--ivory);
+  --preset-tone: var(--clay);
 }
 .workflow-card::before {
   content: '';
   position: absolute;
-  z-index: -1;
-  inset: 0;
+  z-index: 0;
+  top: 0;
+  left: 0;
+  width: 18rem;
+  height: 18rem;
+  pointer-events: none;
   background: radial-gradient(
-    ellipse at 0% 0%,
-    color-mix(in srgb, var(--preset-tone) 9%, transparent),
-    transparent 65%
+    circle closest-side at center,
+    var(--preset-tone),
+    transparent
   );
-  opacity: 0.5;
-  transition: opacity 180ms;
+  opacity: 0.04;
+  transform: translate(-52%, -52%);
+  transition: opacity 300ms ease;
+}
+.workflow-card::after {
+  content: '';
+  position: absolute;
+  z-index: 3;
+  top: 12px;
+  bottom: 12px;
+  left: 8px;
+  width: 4px;
+  border-radius: 999px;
+  pointer-events: none;
+  background: var(--preset-gradient);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--preset-tone) 42%, transparent);
+  transition: transform 300ms ease;
 }
 .workflow-card:not(:disabled):hover,
 .workflow-card[aria-pressed='true'] {
@@ -615,7 +764,20 @@ label:has(> input[type='checkbox']) {
 }
 .workflow-card:not(:disabled):hover::before,
 .workflow-card[aria-pressed='true']::before {
-  opacity: 1;
+  opacity: 0.16;
+}
+.workflow-card:not(:disabled):hover::after,
+.workflow-card[aria-pressed='true']::after {
+  transform: translateX(3px);
+}
+.workflow-card > span {
+  position: relative;
+  z-index: 2;
+  transition: transform 300ms ease;
+}
+.workflow-card:not(:disabled):hover > span,
+.workflow-card[aria-pressed='true'] > span {
+  transform: translateX(3px);
 }
 .preset-icon {
   display: grid;
@@ -1442,7 +1604,18 @@ details summary:hover {
     margin: 0 16px 18px;
   }
   .navigation [role='tablist'] {
-    gap: 18px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0;
+    width: 100%;
+    min-width: 0;
+  }
+  .navigation [role='tab'] {
+    min-width: 0;
+    padding-inline: 6px;
+    font-size: 12px;
+  }
+  .navigation [role='tab'] > svg {
+    display: none;
   }
   .work-grid {
     display: flex;
