@@ -528,7 +528,7 @@ export default function ThresholdTuner({
             <span>調整滑桿只更新判定，不重跑 DINO。關閉視窗不會套用門檻。</span>
             <button
               type="button"
-              className="primary"
+              className="primary save-action"
               disabled={!ready || locked}
               onClick={() => void saveThreshold()}
             >

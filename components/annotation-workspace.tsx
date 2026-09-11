@@ -5,6 +5,7 @@ import ResizableWorkspace, {
 } from '@/components/resizable-workspace';
 import { useImageFit } from '@/hooks/use-image-fit';
 import CollapsibleSection from '@/components/collapsible-section';
+import { Choice } from '@/components/inspection-controls';
 import { useRef, useState, type PointerEvent, type KeyboardEvent } from 'react';
 import {
   ArrowLeft,
@@ -378,23 +379,28 @@ export default function AnnotationWorkspace(props: Props) {
               placeholder="檔名"
             />
           </label>
-          <label>
+          <label htmlFor="annotation-image-filter">
             篩選
-            <select value={filter} onChange={(e) => setFilter(e.target.value)}>
-              <option value="all">全部圖片</option>
-              {mode === 'review' && (
-                <>
-                  <option value="unlabeled">尚未判定</option>
-                  <option value="OK">正常 OK</option>
-                  <option value="NG">異常 NG</option>
-                </>
-              )}
-              {Object.entries(splits).map(([v, name]) => (
-                <option key={v} value={v}>
-                  {name}
-                </option>
-              ))}
-            </select>
+            <Choice
+              id="annotation-image-filter"
+              label="篩選圖片"
+              value={filter}
+              onChange={setFilter}
+              options={[
+                { value: 'all', label: '全部圖片' },
+                ...(mode === 'review'
+                  ? [
+                      { value: 'unlabeled', label: '尚未判定' },
+                      { value: 'OK', label: '正常 OK' },
+                      { value: 'NG', label: '異常 NG' },
+                    ]
+                  : []),
+                ...Object.entries(splits).map(([value, label]) => ({
+                  value,
+                  label,
+                })),
+              ]}
+            />
           </label>
           <div className="label-thumbnails">
             {visible.map((i) => {
@@ -682,7 +688,7 @@ export default function AnnotationWorkspace(props: Props) {
             {mode === 'yolo' && (
               <div className="label-savebar">
                 <button
-                  className="primary"
+                  className="primary save-action"
                   disabled={
                     busy || annotation.boxes.some((b) => !b.label.trim())
                   }
@@ -825,24 +831,24 @@ export default function AnnotationWorkspace(props: Props) {
                       此圖已被流程指定為正常參考；更改切分前，請先在流程解除參考設定並儲存。
                     </p>
                   )}
-                  <label>
+                  <label htmlFor="annotation-data-split">
                     資料切分
-                    <select
+                    <Choice
+                      id="annotation-data-split"
+                      label="資料切分"
                       value={annotation.split}
                       disabled={busy || asset.id === project.golden_id}
-                      onChange={(e) =>
+                      onChange={(value) =>
                         commit({
                           ...annotation,
-                          split: e.target.value as Annotation['split'],
+                          split: value as Annotation['split'],
                         })
                       }
-                    >
-                      {Object.entries(splits).map(([v, name]) => (
-                        <option key={v} value={v}>
-                          {name}
-                        </option>
-                      ))}
-                    </select>
+                      options={Object.entries(splits).map(([value, label]) => ({
+                        value,
+                        label,
+                      }))}
+                    />
                   </label>
                   <label>
                     零件／批次群組

@@ -10,6 +10,7 @@ import {
   DialogDescription,
 } from '@/components/ui/dialog';
 import StudioButton from '@/components/studio-button';
+import { Choice } from '@/components/inspection-controls';
 import RegionEditor from '@/components/region-editor';
 import ResizableWorkspace, {
   PanelResizeHandle,
@@ -241,20 +242,19 @@ function OperationForm({
     }
   }
   const referencePicker = (
-    <label>
+    <label htmlFor="operation-golden-image">
       正常參考圖（Golden）
-      <select
+      <Choice
+        id="operation-golden-image"
+        label="正常參考圖"
         value={goldenId}
         disabled={locked}
-        onChange={(e) => setGoldenId(e.target.value)}
-      >
-        <option value="">請選擇正常參考圖</option>
-        {references.map((i) => (
-          <option value={i.id} key={i.id}>
-            {i.name}
-          </option>
-        ))}
-      </select>
+        onChange={setGoldenId}
+        options={[
+          { value: '', label: '請選擇正常參考圖' },
+          ...references.map((i) => ({ value: i.id, label: i.name })),
+        ]}
+      />
       <small>僅顯示已標為 OK 且分組為「正常參考」的圖片。</small>
     </label>
   );
@@ -275,20 +275,19 @@ function OperationForm({
       {spatial ? (
         <ResizableWorkspace className="operation-region-layout">
           <section className="operation-canvas" aria-label="區域框選工作區">
-            <label>
+            <label htmlFor="operation-preview-image">
               {kind === 'align' ? '定位預覽圖片' : '框選用圖片'}
-              <select
+              <Choice
+                id="operation-preview-image"
+                label={kind === 'align' ? '定位預覽圖片' : '框選用圖片'}
                 value={imageId}
                 disabled={locked}
-                onChange={(e) => setImageId(e.target.value)}
-              >
-                <option value="">請選擇待測圖片</option>
-                {previewImages.map((i) => (
-                  <option value={i.id} key={i.id}>
-                    {i.name}
-                  </option>
-                ))}
-              </select>
+                onChange={setImageId}
+                options={[
+                  { value: '', label: '請選擇待測圖片' },
+                  ...previewImages.map((i) => ({ value: i.id, label: i.name })),
+                ]}
+              />
             </label>
             {image ? (
               <fieldset disabled={locked} className="operation-editor">
@@ -481,16 +480,15 @@ function OperationForm({
             </StudioButton>
           )}
           {['dinov3', 'preprocess'].includes(kind) && (
-            <label>
+            <label htmlFor="operation-model-input-size">
               模型輸入尺寸
-              <select
-                value={data.size || 256}
+              <Choice
+                id="operation-model-input-size"
+                label="模型輸入尺寸"
+                value={String(data.size || 256)}
                 disabled={locked}
-                onChange={(e) =>
-                  setData({ ...data, size: Number(e.target.value) })
-                }
-              >
-                {[
+                onChange={(value) => setData({ ...data, size: Number(value) })}
+                options={[
                   ...new Set([
                     128,
                     224,
@@ -503,12 +501,11 @@ function OperationForm({
                   ]),
                 ]
                   .sort((a, b) => a - b)
-                  .map((size) => (
-                    <option key={size} value={size}>
-                      {size} × {size}
-                    </option>
-                  ))}
-              </select>
+                  .map((size) => ({
+                    value: String(size),
+                    label: `${size} × ${size}`,
+                  }))}
+              />
             </label>
           )}
           {['detection_filter', 'classification_decision'].includes(kind) && (
@@ -606,7 +603,7 @@ function OperationForm({
           </StudioButton>
           <StudioButton
             type="submit"
-            className="primary"
+            className="primary save-action"
             busy={saving}
             disabled={
               locked ||

@@ -981,7 +981,7 @@ function Studio() {
           </StudioButton>
           {project && (
             <StudioButton
-              className="primary"
+              className="primary save-action"
               busy={busy}
               disabled={busy}
               onClick={() =>
@@ -1904,7 +1904,7 @@ function Studio() {
                           />
                         </label>
                         <StudioButton
-                          className="primary full"
+                          className="primary save-action full"
                           disabled={
                             busy ||
                             dirty ||
