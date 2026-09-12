@@ -95,6 +95,65 @@ assert.equal(
   trainingRecipeIssue({ ...recipe, threshold: 100 }, { recipe }),
   null,
 );
+const processingRecipe = {
+  ...recipe,
+  workflow: {
+    nodes: [
+      {
+        id: 'adjust',
+        data: { kind: 'image_adjust', brightness: 10, contrast: 1 },
+      },
+      { id: 'blur', data: { kind: 'denoise', blur_kernel: 3 } },
+    ],
+    edges: [{ id: 'ab', source: 'adjust', target: 'blur' }],
+  },
+};
+assert.equal(
+  trainingRecipeIssue(processingRecipe, { recipe: processingRecipe }),
+  null,
+);
+assert.ok(
+  trainingRecipeIssue(
+    {
+      ...processingRecipe,
+      workflow: {
+        ...processingRecipe.workflow,
+        nodes: processingRecipe.workflow.nodes.map((n) =>
+          n.id === 'adjust' ? { ...n, data: { ...n.data, brightness: 30 } } : n,
+        ),
+      },
+    },
+    { recipe: processingRecipe },
+  ),
+  'Changing image processing must require retraining',
+);
+assert.equal(
+  trainingRecipeIssue(
+    {
+      ...processingRecipe,
+      workflow: {
+        ...processingRecipe.workflow,
+        nodes: [...processingRecipe.workflow.nodes].reverse(),
+      },
+    },
+    { recipe: processingRecipe },
+  ),
+  null,
+  'Node array order must not change an identical connected recipe',
+);
+assert.ok(
+  trainingRecipeIssue(
+    {
+      ...processingRecipe,
+      workflow: {
+        ...processingRecipe.workflow,
+        edges: [{ id: 'ba', source: 'blur', target: 'adjust' }],
+      },
+    },
+    { recipe: processingRecipe },
+  ),
+  'Processing order changes the trained recipe',
+);
 const images = [
   { id: 'train', sha: 'aaa', name: 'normal' },
   { id: 'copy', sha: 'aaa', name: 'duplicate' },

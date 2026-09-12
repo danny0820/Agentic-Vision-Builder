@@ -31,7 +31,7 @@ export type TrainingNodeAction = NonNullable<
 export function patchcoreTrainingIssue(selected: string[]): string | null {
   return selected.length
     ? null
-    : '請在流程的「正常訓練圖片」清單選圖，再建立 Memory Bank。';
+    : '請先在訓練資料節點上傳正常圖片，再建立 Memory Bank。';
 }
 
 export function assignUploadedImages(
@@ -95,6 +95,16 @@ export function refreshWorkspaceImages<T extends Workspace>(
         ? workspace.golden_id
         : null,
     image_sets: reconcileImageSets(sets, sets, sets, available),
+    ...(workspace.image_collections
+      ? {
+          image_collections: reconcileImageSets(
+            workspace.image_collections,
+            workspace.image_collections,
+            workspace.image_collections,
+            available,
+          ),
+        }
+      : {}),
   };
 }
 
@@ -119,8 +129,50 @@ export function trainingRecipeIssue(
   if (!artifact?.recipe) return null;
   const signature = (workspace: Partial<Workspace>) => {
     const nodes = workspace.workflow?.nodes || [];
+    const edges = workspace.workflow?.edges || [];
+    const ordered: typeof nodes = [];
+    const seen = new Set<string>();
+    const visit = (node: (typeof nodes)[number]) => {
+      if (seen.has(node.id)) return;
+      seen.add(node.id);
+      for (const edge of edges.filter((edge) => edge.target === node.id)) {
+        const source = nodes.find((candidate) => candidate.id === edge.source);
+        if (source) visit(source);
+      }
+      ordered.push(node);
+    };
+    nodes.forEach(visit);
+    const processing = ordered.flatMap<Record<string, string | number>>(
+      ({ data }) => {
+        switch (data.kind) {
+          case 'image_adjust':
+            return [
+              {
+                kind: data.kind,
+                brightness: data.brightness ?? 0,
+                contrast: data.contrast ?? 1,
+              },
+            ];
+          case 'denoise':
+            return [{ kind: data.kind, blur_kernel: data.blur_kernel ?? 3 }];
+          case 'grayscale':
+            return [{ kind: data.kind }];
+          case 'clahe':
+            return [
+              {
+                kind: data.kind,
+                clip_limit: data.clip_limit ?? 2,
+                tile_grid_size: data.tile_grid_size ?? 8,
+              },
+            ];
+          default:
+            return [];
+        }
+      },
+    );
     const align = nodes.find((n) => n.data.kind === 'align');
     return JSON.stringify({
+      processing,
       roi: nodes.some((n) => n.data.kind === 'crop') ? workspace.roi : null,
       align: align
         ? {
@@ -136,7 +188,7 @@ export function trainingRecipeIssue(
   };
   return signature(project) === signature(artifact.recipe)
     ? null
-    : '目前 ROI、定位或輸入尺寸與此產物不同。校準及保存版本使用此產物建庫時的設定；若要套用目前流程的變更，請重新建庫。';
+    : '目前影像處理、ROI、定位或輸入尺寸與此產物不同。校準及保存版本沿用產物設定；若要套用變更，請重新訓練。';
 }
 
 export function calibrationImageIssue(

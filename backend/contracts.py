@@ -2,10 +2,11 @@
 import hashlib
 import json
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Method = Literal['patchcore', 'classifier', 'detector', 'pixel_compare']
 Mode = Literal['train', 'inference']
+IMAGE_PROCESSING_KINDS = frozenset({'image_adjust', 'denoise', 'grayscale', 'clahe'})
 
 
 class Rect(BaseModel):
@@ -50,6 +51,7 @@ class TrainingConfig(BaseModel):
 class NodeData(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
     kind: Literal['input', 'reference', 'align', 'crop', 'preprocess', 'patchcore',
+                  'image_adjust', 'denoise', 'grayscale', 'clahe',
                   'pixel_compare', 'threshold', 'result', 'detector', 'classifier',
                   'detection_filter', 'detection_decision', 'classification_decision',
                   'train_input', 'train_patchcore', 'feature_extract', 'coreset', 'memory_bank',
@@ -63,6 +65,18 @@ class NodeData(BaseModel):
     expected_count: int = Field(default=-1, ge=-1, le=10000)
     decision_enabled: bool = True
     iou: float = Field(default=.7, gt=0, le=1)
+    brightness: int = Field(default=0, ge=-100, le=100)
+    contrast: float = Field(default=1., ge=.1, le=3)
+    blur_kernel: int = Field(default=3, ge=1, le=15)
+    clip_limit: float = Field(default=2., ge=.1, le=10)
+    tile_grid_size: int = Field(default=8, ge=2, le=16)
+
+    @field_validator('blur_kernel')
+    @classmethod
+    def odd_blur_kernel(cls, value):
+        if value % 2 == 0:
+            raise ValueError('降噪核心大小必須是 1 到 15 的奇數')
+        return value
 
 
 class Node(BaseModel):
@@ -138,6 +152,8 @@ class Workspace(BaseModel):
     min_area: int = Field(default=30, ge=1, le=10000000)
     training: TrainingConfig = Field(default_factory=TrainingConfig)
     image_sets: ImageSets = Field(default_factory=ImageSets)
+    # None identifies legacy workspaces whose selections are also collections.
+    image_collections: ImageSets | None = None
 
 
 class Project(Workspace):
@@ -155,6 +171,8 @@ class Project(Workspace):
 LABELS = {
     'input': '影像輸入', 'reference': '定位基準圖', 'align': '模板定位（平移）',
     'crop': 'ROI 裁切', 'preprocess': '模型前處理', 'patchcore': 'PatchCore 最近鄰評分',
+    'image_adjust': '亮度／對比', 'denoise': '高斯降噪',
+    'grayscale': '灰階轉換', 'clahe': '局部對比增強（CLAHE）',
     'pixel_compare': '像素差異（非 AI）', 'threshold': '異常判定與區域定位', 'result': '結果顯示',
     'detector': '物件偵測模型', 'classifier': '分類模型', 'detection_filter': '偵測信心／類別篩選',
     'detection_decision': '瑕疵／數量判定', 'classification_decision': '分類品質判定',
@@ -264,6 +282,16 @@ def validate_flow(flow: Workflow, executable=False, target_id=None, _bank_connec
     if len(order) != len(nodes) or outgoing[order[-1]]:
         raise ValueError('流程不可循環或有未連接節點')
     kinds = [nodes[i].data.kind for i in order]
+    for index, kind in enumerate(kinds):
+        if kind in IMAGE_PROCESSING_KINDS and (
+            index == 0
+            or kinds[index-1] not in IMAGE_PROCESSING_KINDS | {'input', 'train_input', 'align', 'crop'}
+            or any(later in ('align', 'crop') for later in kinds[index+1:])
+        ):
+            raise ValueError('影像處理節點必須放在定位／ROI 之後、模型前處理之前')
+    # Optional pixel operations do not relax the exact model, decision, or
+    # training chains. Their own placement was checked above.
+    core_kinds = [kind for kind in kinds if kind not in IMAGE_PROCESSING_KINDS]
     mode = 'train' if kinds[0] == 'train_input' else 'inference'
     candidates = []
     for method in ('patchcore', 'classifier', 'detector', 'pixel_compare'):
@@ -274,7 +302,7 @@ def validate_flow(flow: Workflow, executable=False, target_id=None, _bank_connec
         if 'crop' not in kinds:
             chain = [k for k in chain if k != 'crop']
         candidates.append(chain)
-    if not any(kinds == candidate[:len(kinds)] if target_id is not None else kinds == candidate for candidate in candidates):
+    if not any(core_kinds == candidate[:len(core_kinds)] if target_id is not None else core_kinds == candidate for candidate in candidates):
         raise ValueError('節點型態或順序錯誤；請使用對應方法與 Train／Inference 流程')
     if 'patchcore' in kinds and not _bank_connected:
         raise ValueError('PatchCore 評分需要連接已完成的 Memory Bank')

@@ -99,6 +99,8 @@ for (const kind of [
 const calibration = render('validation');
 assert.match(calibration, /校準圖片/);
 assert.match(calibration, /選擇產物/);
+assert.match(calibration, /檢視圖片與調整門檻/);
+assert.doesNotMatch(calibration, /class="calibration-preview"/);
 assert.doesNotMatch(
   calibration,
   /Coreset 比例|版本名稱|本機初始權重路徑|訓練資料與設定/,
@@ -169,3 +171,119 @@ for (const method of ['classifier', 'detector']) {
 }
 
 console.log('Node sidebar: selection isolation and training controls passed.');
+
+const CalibrationPreview =
+  require('../components/calibration-preview.tsx').default;
+const previewProps = {
+  images: [
+    {
+      image: {
+        id: 'a',
+        name: 'sample.png',
+        url: '/original.png',
+        width: 20,
+        height: 20,
+      },
+      result: {
+        image_id: 'a',
+        name: 'sample.png',
+        image_score: 8,
+        max_score: 12,
+        decision: 'NG',
+        heat: '/heat.png',
+      },
+    },
+  ],
+  method: 'patchcore',
+  selectedId: 'a',
+  jobId: 'calibration-job',
+  ready: true,
+  disabled: false,
+  threshold: 8,
+  pixelThreshold: 4,
+  minArea: 3,
+  onSelect: noop,
+  onThreshold: noop,
+  onPixelThreshold: noop,
+  onMinArea: noop,
+  onClose: noop,
+};
+const renderPreview = (overrides = {}) =>
+  renderToStaticMarkup(
+    React.createElement(CalibrationPreview, { ...previewProps, ...overrides }),
+  );
+const preview = renderPreview();
+assert.match(preview, /每張圖片異常分數/);
+assert.match(preview, /aria-label="圖片 sample.png，異常分數 8，OK"/);
+assert.match(preview, /aria-label="分布圖整圖門檻"/);
+assert.match(preview, /放大校準視窗/);
+assert.match(preview, /aria-label="整圖異常門檻滑桿"/);
+assert.match(preview, /aria-label="區域異常門檻滑桿"/);
+assert.match(preview, /max="13\.2/);
+assert.match(preview, /目前圖片判定">OK · 8\.0000/);
+assert.match(renderPreview({ threshold: 7 }), /目前圖片判定">NG · 8\.0000/);
+assert.match(preview, /threshold=8&amp;pixel_threshold=4&amp;min_area=3/);
+assert.match(preview, /aria-label="檢視 sample.png"/);
+const beforeCalibration = renderPreview({ ready: false });
+assert.doesNotMatch(beforeCalibration, /\/preview\/a\?/);
+assert.match(beforeCalibration, /sample.png 原圖/);
+assert.match(beforeCalibration, /執行校準集後即可拖拉門檻/);
+assert.doesNotMatch(renderPreview({ method: 'classifier' }), /異常門檻滑桿/);
+const AnomalyScoreChart =
+  require('../components/anomaly-score-chart.tsx').default;
+const chart = renderToStaticMarkup(
+  React.createElement(AnomalyScoreChart, {
+    ...previewProps,
+    images: [
+      previewProps.images[0],
+      {
+        image: { id: 'b', name: 'second.png' },
+        result: { image_score: 0, max_score: 10 },
+      },
+      {
+        image: { id: 'c', name: 'failed.png' },
+        result: { image_score: 12, error: 'failed' },
+      },
+      { image: { id: 'd', name: 'waiting.png' } },
+      { image: { id: 'e', name: 'invalid.png' }, result: { image_score: NaN } },
+      { image: { id: 'f', name: 'anomaly.png' }, result: { image_score: 16 } },
+    ],
+  }),
+);
+assert.equal((chart.match(/class="chart-point-dot"/g) || []).length, 3);
+assert.match(chart, /圖片 second.png，異常分數 0，OK/);
+assert.match(chart, /圖片 anomaly.png，異常分數 16，NG/);
+assert.doesNotMatch(chart, /圖片 failed.png，異常分數/);
+assert.match(chart, /3 張尚無有效分數/);
+assert.match(chart, /aria-valuenow="8"/);
+assert.match(chart, /OK 2 · NG 1/);
+const thresholdLine = chart.match(
+  /class="chart-threshold-line" x1="([^"]+)" x2="([^"]+)" y1="([^"]+)" y2="([^"]+)"/,
+);
+assert.ok(thresholdLine);
+assert.equal(
+  thresholdLine[1],
+  thresholdLine[2],
+  'Threshold line must be vertical',
+);
+assert.notEqual(thresholdLine[3], thresholdLine[4]);
+const scoreDots = [
+  ...chart.matchAll(
+    /<circle cx="([^"]+)" cy="([^"]+)" r="[^"]+" class="chart-point-dot"/g,
+  ),
+];
+assert.ok(
+  Number(scoreDots[1][1]) < Number(scoreDots[0][1]),
+  'Zero score must lie left of score 8',
+);
+assert.ok(
+  Number(scoreDots[2][1]) > Number(scoreDots[0][1]),
+  'Score 16 must lie right of score 8',
+);
+assert.ok(
+  Number(scoreDots[2][2]) < Number(scoreDots[0][2]),
+  'Higher image indices must lie above lower indices',
+);
+console.log(
+  'Calibration preview: raw scores above 1, threshold equality, separate region threshold, and raw-image fallback passed.',
+);

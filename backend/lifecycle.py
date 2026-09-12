@@ -16,7 +16,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from .contracts import (Project, TrainingConfig, Workspace, Node, NodeData,
+from .contracts import (IMAGE_PROCESSING_KINDS, Project, TrainingConfig, Workspace, Node, NodeData, Edge,
                         template, validate_flow, digest, fingerprint)
 from .vision import NotReady, prepare_image, run_image, render, apply_quality
 from .flow_data import selected_images, external_training_samples
@@ -130,6 +130,7 @@ def workspace_project(project,method,mode):
 
 
 def inference_recipe(project,method,config):
+    processing = [n for n in validate_flow(project.workflow) if n.data.kind in IMAGE_PROCESSING_KINDS]
     flow = template(method,any(n.data.kind=='align' for n in project.workflow.nodes),'inference')
     by_kind = {n.data.kind:n.data for n in project.workflow.nodes}
     if 'crop' not in by_kind:
@@ -138,7 +139,6 @@ def inference_recipe(project,method,config):
         child = next(e.target for e in flow.edges if e.source==crop_node.id)
         flow.nodes = [n for n in flow.nodes if n.id!=crop_node.id]
         flow.edges = [e for e in flow.edges if e.source!=crop_node.id and e.target!=crop_node.id]
-        from .contracts import Edge
         flow.edges.append(Edge(id='no-crop',source=parent,target=child))
     for node in flow.nodes:
         if node.data.kind in by_kind:
@@ -147,6 +147,29 @@ def inference_recipe(project,method,config):
             node.data.size = config['size']
         if node.data.kind in ('classification_decision','detection_decision'):
             node.data.decision_enabled = False
+    if processing:
+        target = next(n for n in flow.nodes if n.data.kind in ('preprocess', 'pixel_compare'))
+        incoming = next(e for e in flow.edges if e.target == target.id)
+        previous = incoming.source
+        flow.edges.remove(incoming)
+        used_ids = {n.id for n in flow.nodes}
+        for index, source in enumerate(processing):
+            node = source.model_copy(deep=True)
+            suffix = 0
+            while node.id in used_ids:
+                node.id = f'processing-{index}-{suffix}'
+                suffix += 1
+            used_ids.add(node.id)
+            flow.nodes.append(node)
+            flow.edges.append(Edge(id=f'processing-edge-{index}', source=previous, target=node.id))
+            previous = node.id
+        flow.edges.append(Edge(id='processing-end', source=previous, target=target.id))
+        image_order = [n for n in validate_flow(flow) if n.data.kind != 'memory_bank']
+        for index, node in enumerate(image_order):
+            node.position = {'x': 60 + index * 270, 'y': 240}
+        for bank in (n for n in flow.nodes if n.data.kind == 'memory_bank'):
+            model = next(n for n in image_order if n.data.kind == 'patchcore')
+            bank.position = {'x': model.position['x'] - 270, 'y': 20}
     return Project.model_validate({**project.model_dump(),'method':method,'mode':'inference','workflow':flow.model_dump(),
                                    'training':config,'workspaces':{},'active_versions':{},'calibration':None,'calibrations':{}})
 
@@ -835,11 +858,29 @@ def node_output(jid,index:int):
     return FileResponse(api.project_dir(job['project_id'])/jid/f'node_{index}.png',media_type='image/png')
 
 
+def calibration_heat_max(job):
+    """One observed scale for the whole calibration batch, independent of rules."""
+    maximum = 1e-12
+    for row in job.get('results', []):
+        value = row.get('max_score')
+        if not row.get('error') and isinstance(value, (int, float)) and np.isfinite(value):
+            maximum = max(maximum, value)
+    return maximum
+
+
 @router.get('/api/jobs/{jid}/images/{iid}/{view}')
 def output_image(jid,iid,view:Literal['crop','overlay','heat']):
     job = api.get_job(jid)
     if not any(r['image_id']==iid and not r.get('error') for r in job['results']):
         raise HTTPException(404,'無此結果影像')
+    if view=='heat' and job['method']=='patchcore' and job['kind']=='calibration':
+        # Uncalibrated default thresholds can saturate every pixel. Render from
+        # saved scores so old batches also use the same scale as their preview.
+        score = np.load(api.project_dir(job['project_id'])/jid/f'{iid}.npy',allow_pickle=False)
+        if not np.isfinite(score).all():
+            raise ValueError('差異圖包含無效數值')
+        heat = cv2.applyColorMap((np.clip(score/calibration_heat_max(job),0,1)*255).astype(np.uint8),cv2.COLORMAP_TURBO)
+        return Response(cv2.imencode('.png',heat)[1].tobytes(),media_type='image/png',headers={'Cache-Control':'no-store'})
     return FileResponse(api.project_dir(job['project_id'])/jid/f'{iid}_{view}.png',media_type='image/png')
 
 
@@ -856,7 +897,7 @@ def calibrated_preview(jid,iid,threshold:float,min_area:int,pixel_threshold:floa
     directory = api.project_dir(job['project_id'])/jid
     score = np.load(directory/f'{iid}.npy',allow_pickle=False)
     _,overlay,_ = render(score,cv2.imread(str(directory/f'{iid}_crop.png')),rules.pixel_threshold,min_area,item['image_score'],threshold,
-                         max(float(r.get('max_score',1.)) for r in job['results']))
+                         calibration_heat_max(job))
     return Response(cv2.imencode('.png',overlay)[1].tobytes(),media_type='image/png',headers={'Cache-Control':'no-store'})
 
 

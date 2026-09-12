@@ -8,10 +8,13 @@ import {
   type Ref,
 } from 'react';
 import { Play, Upload, Save, CheckCircle2, Database } from 'lucide-react';
+import NodeOutputAnchor from '@/components/node-output-anchor';
+import CalibrationPreview from '@/components/calibration-preview';
 import { Choice } from '@/components/inspection-controls';
 import StudioButton from '@/components/studio-button';
 import CollapsibleSection from '@/components/collapsible-section';
 import FlowImagePicker from '@/components/flow-image-picker';
+import { nodeImages } from '@/lib/node-images';
 import {
   patchcoreTrainingIssue,
   latestTrainingArtifactId,
@@ -34,6 +37,7 @@ import {
   type ImageSets,
   type QualityRules,
   type Kind,
+  type Asset,
 } from '@/lib/inspection';
 
 export type TrainingPanelHandle = {
@@ -43,6 +47,10 @@ export type TrainingPanelHandle = {
 type Props = {
   ref?: Ref<TrainingPanelHandle>;
   selectedKind: Kind | null;
+  previewNodeId?: string | null;
+  previewOpen?: boolean;
+  onPreviewOpen?: () => void;
+  onPreviewClose?: () => void;
   project: Project;
   artifacts: TrainingArtifact[];
   job: Job | null;
@@ -57,6 +65,7 @@ type Props = {
   onUpload: () => void;
   onCalibrationUpload: () => void;
   onCalibrationFolder: () => void;
+  onRemoveImages?: (images: Asset[]) => void;
   onInference: () => void;
   onBusyChange: (busy: boolean) => void;
 };
@@ -224,10 +233,20 @@ export default function TrainingPanel({ ref, ...props }: Props) {
       max: values.length ? Math.max(...values) : null,
     };
   });
-  const sample =
-    (report?.results || activeCalibration?.results || []).find(
-      (r) => r.image_id === selectedImage,
-    ) || (report?.results || activeCalibration?.results || [])[0];
+  const calibrationResults =
+    report?.results || activeCalibration?.results || [];
+  const previewIds = new Set([
+    ...project.image_sets.calibration,
+    ...calibrationResults.map((result) => result.image_id),
+  ]);
+  const calibrationImages = nodeImages(project, 'calibration');
+  const previewImages = calibrationImages
+    .filter((image) => previewIds.has(image.id))
+    .map((image) => ({
+      image,
+      result: calibrationResults.find((result) => result.image_id === image.id),
+    }));
+  const previewImageId = selectedImage || previewImages[0]?.image.id || '';
 
   async function action(
     fn: () => Promise<void>,
@@ -428,6 +447,31 @@ export default function TrainingPanel({ ref, ...props }: Props) {
 
   return (
     <section className="training-panel" aria-label="節點設定">
+      {selectedKind === 'validation' &&
+        props.previewOpen &&
+        props.previewNodeId && (
+          <NodeOutputAnchor nodeId={props.previewNodeId} constrain>
+            <CalibrationPreview
+              initialExpanded
+              key={`${artifact?.id}:${calibrationJobId}`}
+              images={previewImages}
+              selectedId={previewImageId}
+              onSelect={setSelectedImage}
+              method={project.method}
+              jobId={calibrationJobId}
+              ready={!!completedCalibration}
+              disabled={locked}
+              threshold={threshold}
+              pixelThreshold={pixelThreshold}
+              minArea={minArea}
+              onThreshold={setThreshold}
+              onPixelThreshold={setPixelThreshold}
+              onMinArea={setMinArea}
+              onClose={() => props.onPreviewClose?.()}
+            />
+          </NodeOutputAnchor>
+        )}
+
       {error && feedbackAction === selectedAction && (
         <p ref={errorRef} tabIndex={-1} role="alert" className="notice error">
           {error}
@@ -702,12 +746,12 @@ export default function TrainingPanel({ ref, ...props }: Props) {
             <output className="muted">
               {project.image_sets.calibration.length
                 ? calibrationIssue
-                : '請選擇校準圖片'}
+                : '請上傳校準圖片'}
             </output>
           )}
           <FlowImagePicker
             label="校準圖片"
-            images={project.images.filter(
+            images={calibrationImages.filter(
               (image) =>
                 image.id !== project.golden_id &&
                 !calibrationImageIssue([image.id], project.images, artifact),
@@ -718,47 +762,25 @@ export default function TrainingPanel({ ref, ...props }: Props) {
               props.onImages({ ...project.image_sets, calibration })
             }
           />
-          {project.method === 'patchcore' ? (
-            <div className="training-fields">
-              <label>
-                整圖異常門檻
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={threshold}
-                  disabled={locked}
-                  onChange={(e) => setThreshold(Number(e.target.value))}
-                />
-              </label>
-              <label>
-                區域異常門檻
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={pixelThreshold}
-                  disabled={locked}
-                  onChange={(e) => setPixelThreshold(Number(e.target.value))}
-                />
-              </label>
-              <label>
-                顯示最小面積（px）
-                <input
-                  type="number"
-                  min="1"
-                  step="1"
-                  value={minArea}
-                  disabled={locked}
-                  onChange={(e) => setMinArea(Number(e.target.value))}
-                />
-              </label>
-              <p className="muted">
-                平方 L2 分數可超過 1。整圖門檻決定
-                OK／NG，區域門檻與面積僅控制定位顯示。
-              </p>
-            </div>
-          ) : (
+          {props.onRemoveImages && calibrationImages.length > 0 && (
+            <StudioButton
+              className="danger-quiet full"
+              disabled={locked}
+              onClick={() => props.onRemoveImages?.(calibrationImages)}
+            >
+              刪除此節點全部圖片
+            </StudioButton>
+          )}
+          <StudioButton
+            className="secondary full"
+            disabled={!previewImages.length}
+            onClick={props.onPreviewOpen}
+          >
+            {project.method === 'patchcore'
+              ? '檢視圖片與調整門檻'
+              : '檢視校準圖片'}
+          </StudioButton>
+          {project.method !== 'patchcore' && (
             <>
               <label className="operation-checkbox">
                 <input
@@ -865,8 +887,11 @@ export default function TrainingPanel({ ref, ...props }: Props) {
                     type="button"
                     className="secondary full"
                     key={r.image_id}
-                    onClick={() => setSelectedImage(r.image_id)}
-                    aria-pressed={sample?.image_id === r.image_id}
+                    onClick={() => {
+                      setSelectedImage(r.image_id);
+                      props.onPreviewOpen?.();
+                    }}
+                    aria-pressed={previewImageId === r.image_id}
                   >
                     <span>{r.name}</span>
                     <span>
@@ -876,32 +901,6 @@ export default function TrainingPanel({ ref, ...props }: Props) {
                   </button>
                 ))}
               </div>
-              {sample && (
-                <>
-                  <p>
-                    {sample.name}
-                    {sample.error && ` · ${sample.error}`}
-                  </p>
-                  {sample.heat && (
-                    <img
-                      className="calibration-preview"
-                      src={sample.heat}
-                      alt={`${sample.name} 固定色階異常熱圖`}
-                    />
-                  )}
-                  {(sample.overlay || project.method === 'patchcore') && (
-                    <img
-                      className="calibration-preview"
-                      src={
-                        project.method === 'patchcore'
-                          ? `/api/jobs/${calibrationJobId}/preview/${sample.image_id}?threshold=${threshold}&pixel_threshold=${pixelThreshold}&min_area=${minArea}`
-                          : sample.overlay
-                      }
-                      alt={`${sample.name} 校準判定疊圖`}
-                    />
-                  )}
-                </>
-              )}
             </div>
           )}
           <StudioButton

@@ -17,12 +17,13 @@ export default function WorkflowPresets({
   onSelect: (kind: (typeof presets)[number]['kind']) => void;
 }) {
   return (
-    <section className="workflow-presets" aria-label="切換檢測方法">
+    <section className="workflow-presets" aria-label="預建流程">
       {presets.map(({ kind, title, icon: Icon }) => (
         <StudioButton
           key={kind}
           className="workflow-method"
-          aria-label={`切換${title}流程`}
+          aria-label={`載入${title}預建流程`}
+          title={`載入${title}預建流程`}
           aria-pressed={selected === kind}
           disabled={disabled}
           onClick={() => onSelect(kind)}

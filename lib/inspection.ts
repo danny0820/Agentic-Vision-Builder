@@ -57,6 +57,10 @@ export type Kind =
   | 'reference'
   | 'align'
   | 'crop'
+  | 'image_adjust'
+  | 'denoise'
+  | 'grayscale'
+  | 'clahe'
   | 'preprocess'
   | 'patchcore'
   | 'train_input'
@@ -81,6 +85,11 @@ export type InspectNode = Node<
     kind: Kind;
     label: string;
     size?: number;
+    brightness?: number;
+    contrast?: number;
+    blur_kernel?: number;
+    clip_limit?: number;
+    tile_grid_size?: number;
     match_threshold?: number;
     confidence?: number;
     class_names?: string[];
@@ -95,12 +104,14 @@ export type Rect = { x: number; y: number; w: number; h: number };
 export type Box = Rect & { label: string };
 export type Asset = {
   sha?: string;
+  group_id?: string;
   id: string;
   name: string;
   url: string;
   width: number;
   height: number;
 };
+export type ImageSource = Pick<Asset, 'id' | 'sha' | 'group_id'>;
 export type Result = {
   image_score?: number;
   predicted_class?: string;
@@ -180,6 +191,7 @@ export type NodeOutput = {
 };
 export type Project = {
   image_sets: ImageSets;
+  image_collections?: ImageSets | null;
   migration_required?: boolean;
   method: Method;
   mode: WorkspaceMode;
@@ -218,6 +230,7 @@ export type Workspace = Pick<
   | 'min_area'
   | 'training'
   | 'image_sets'
+  | 'image_collections'
 >;
 export type ImageSets = {
   train: string[];
@@ -230,7 +243,7 @@ export const emptyImageSets = (): ImageSets => ({
   test: [],
 });
 export type TrainingArtifact = {
-  sources?: { id: string; sha?: string; name: string }[];
+  sources?: (ImageSource & { name: string })[];
   imported?: boolean;
   id: string;
   method: Method;
@@ -241,6 +254,7 @@ export type TrainingArtifact = {
   recipe?: Partial<Workspace>;
 };
 export type InspectionVersion = {
+  calibration_sources?: ImageSource[];
   id: string;
   name: string;
   method: Method;
@@ -281,6 +295,10 @@ export const labels: Record<Kind, string> = {
   reference: '定位參考圖',
   align: '模板定位',
   crop: 'ROI 裁切',
+  image_adjust: '亮度／對比',
+  denoise: '影像降噪',
+  grayscale: '灰階轉換',
+  clahe: '局部對比增強',
   patchcore: 'PatchCore 最近鄰評分',
   train_input: '訓練資料',
   feature_extract: 'PatchCore 特徵提取',
@@ -409,6 +427,27 @@ export const nodeContracts: Record<
     input: '原始或對齊影像',
     output: '檢查 ROI 影像',
     description: '訓練與檢測使用同一檢查範圍。ROI 決定要檢查的影像區域。',
+  },
+  image_adjust: {
+    input: '上游影像',
+    output: '調整亮度與對比的影像',
+    description:
+      '統一調整亮度與對比，補償拍攝光線差異。訓練與檢測使用相同設定。',
+  },
+  denoise: {
+    input: '上游影像',
+    output: '平滑降噪影像',
+    description: '以高斯模糊降低細小雜訊。範圍越大越平滑，也可能抹除細小瑕疵。',
+  },
+  grayscale: {
+    input: '上游彩色影像',
+    output: '保留三通道的灰階影像',
+    description: '移除色彩、保留明暗與紋理，輸出仍保留模型所需的三通道格式。',
+  },
+  clahe: {
+    input: '上游影像',
+    output: '增強局部對比的影像',
+    description: '以 CLAHE 改善局部明暗與紋理辨識，適合照明不均的影像。',
   },
   preprocess: {
     input: '檢查 ROI 影像',

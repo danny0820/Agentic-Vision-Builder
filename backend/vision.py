@@ -2,7 +2,7 @@
 import time
 import cv2
 import numpy as np
-from .contracts import Project, Rect, validate_flow
+from .contracts import IMAGE_PROCESSING_KINDS, Project, Rect, validate_flow
 
 
 class NotReady(ValueError):
@@ -45,6 +45,24 @@ def align_image(project, image, golden, threshold):
     return result, (dx, dy), float(match)
 
 
+def process_image(image, data):
+    """Photometric operations shared by training, previews and frozen inference."""
+    if data.kind == 'image_adjust':
+        # Saturate signed values; convertScaleAbs would turn negative pixels bright.
+        return cv2.addWeighted(image, data.contrast, image, 0, data.brightness)
+    if data.kind == 'denoise':
+        return cv2.GaussianBlur(image, (data.blur_kernel, data.blur_kernel), 0)
+    if data.kind == 'grayscale':
+        return cv2.cvtColor(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+    if data.kind == 'clahe':
+        lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+        equalizer = cv2.createCLAHE(clipLimit=data.clip_limit,
+                                    tileGridSize=(data.tile_grid_size, data.tile_grid_size))
+        lab[:, :, 0] = equalizer.apply(lab[:, :, 0])
+        return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+    raise ValueError('不支援此影像處理節點')
+
+
 def prepare_image(project, image, golden=None, on_node=None, on_node_start=None):
     """Same native-resolution ROI recipe for training and inference."""
     if image is None:
@@ -52,7 +70,7 @@ def prepare_image(project, image, golden=None, on_node=None, on_node_start=None)
     current = image.copy()
     shift, offset = (0, 0), (0, 0)
     for node in validate_flow(project.workflow):
-        if node.data.kind not in ('input','train_input','align','crop','preprocess'):
+        if node.data.kind not in IMAGE_PROCESSING_KINDS | {'input','train_input','align','crop','preprocess'}:
             continue
         if on_node_start:
             on_node_start(node)
@@ -63,6 +81,8 @@ def prepare_image(project, image, golden=None, on_node=None, on_node_start=None)
             extra = {'match_score':match,'translation':list(shift)}
         if node.data.kind == 'crop':
             current, offset = crop(current, project.roi)
+        if node.data.kind in IMAGE_PROCESSING_KINDS:
+            current = process_image(current, node.data)
         preview = current
         if node.data.kind == 'preprocess':
             preview = cv2.resize(current,(node.data.size,node.data.size))
@@ -154,6 +174,11 @@ def run_image(project: Project, golden, image, target_id=None, on_node=None, mod
             scale = (w/node.data.size, h/node.data.size)
             current = cv2.resize(current, (node.data.size,node.data.size))
             extra = {'resize':'full_roi_square','original_roi_size':[w,h]}
+        elif kind in IMAGE_PROCESSING_KINDS:
+            current = process_image(current, node.data)
+            if reference is not None:
+                reference = process_image(reference, node.data)
+            roi_image = current.copy()
         elif kind == 'memory_bank':
             if not model_resource:
                 raise NotReady('請先建立並選取 Memory Bank 版本')

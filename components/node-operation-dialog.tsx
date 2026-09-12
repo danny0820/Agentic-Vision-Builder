@@ -14,6 +14,8 @@ import { Choice } from '@/components/inspection-controls';
 import RegionEditor from '@/components/region-editor';
 import FlowImagePicker from '@/components/flow-image-picker';
 import { reconcileImageSets } from '@/lib/training-flow';
+import { inferenceSelection } from '@/lib/inference-selection';
+import { nodeImages } from '@/lib/node-images';
 import ResizableWorkspace, {
   PanelResizeHandle,
 } from '@/components/resizable-workspace';
@@ -22,6 +24,7 @@ import {
   type InspectNode,
   type Project,
   type Asset,
+  type ImageSource,
   type Rect,
   type Kind,
 } from '@/lib/inspection';
@@ -38,6 +41,7 @@ type Props = {
   project: Project;
   node: InspectNode;
   selectedImage: string;
+  inferenceSources?: ImageSource[];
   disabled: boolean;
   uploadProgress: string;
   modelMessage?: string;
@@ -57,6 +61,10 @@ const taskNames: Partial<Record<Kind, string>> = {
   patchcore: '模型設定',
   train_input: '管理訓練圖片',
   preprocess: '前處理設定',
+  image_adjust: '調整亮度與對比',
+  denoise: '降噪設定',
+  grayscale: '灰階設定',
+  clahe: '局部對比設定',
   pixel_compare: '比對設定',
   detector: '模型設定',
   classifier: '模型設定',
@@ -65,10 +73,86 @@ const taskNames: Partial<Record<Kind, string>> = {
   classification_decision: '判定規則',
 };
 
+type ImageOperationField = {
+  key:
+    | 'brightness'
+    | 'contrast'
+    | 'blur_kernel'
+    | 'clip_limit'
+    | 'tile_grid_size';
+  label: string;
+  defaultValue: number;
+  min: number;
+  max: number;
+  step: number | 'any';
+  hint: string;
+};
+
+const imageOperationFields: Partial<Record<Kind, ImageOperationField[]>> = {
+  image_adjust: [
+    {
+      key: 'brightness',
+      label: '亮度偏移',
+      defaultValue: 0,
+      min: -100,
+      max: 100,
+      step: 1,
+      hint: '0 保持原亮度；負值變暗，正值變亮。',
+    },
+    {
+      key: 'contrast',
+      label: '對比倍率',
+      defaultValue: 1,
+      min: 0.1,
+      max: 3,
+      step: 'any',
+      hint: '1 保持原對比；較高數值會拉大明暗差異。',
+    },
+  ],
+  denoise: [
+    {
+      key: 'blur_kernel',
+      label: '高斯模糊範圍（px）',
+      defaultValue: 3,
+      min: 1,
+      max: 15,
+      step: 2,
+      hint: '使用 1–15 的奇數；1 不模糊。範圍越大，細小紋理越容易消失。',
+    },
+  ],
+  clahe: [
+    {
+      key: 'clip_limit',
+      label: '對比限制',
+      defaultValue: 2,
+      min: 0.1,
+      max: 10,
+      step: 'any',
+      hint: '較高數值會增強細節，也可能放大雜訊。',
+    },
+    {
+      key: 'tile_grid_size',
+      label: '分區數量（每邊）',
+      defaultValue: 8,
+      min: 2,
+      max: 16,
+      step: 1,
+      hint: '8 表示分成 8 × 8 區，分別調整局部對比。',
+    },
+  ],
+};
+
 export default function NodeOperationDialog(props: Props) {
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const { node, project } = props;
+  const inference = inferenceSelection(
+    nodeImages(project, 'test'),
+    props.inferenceSources || [],
+    props.selectedImage,
+    project.image_sets.test,
+    project.golden_id,
+  );
   const summary =
     node.data.kind === 'crop'
       ? `目前 ROI：${Math.round(project.roi.w * 100)}% × ${Math.round(project.roi.h * 100)}%`
@@ -77,7 +161,9 @@ export default function NodeOperationDialog(props: Props) {
           ? '已設定定位模板'
           : '尚未框選定位模板'
         : ['input', 'train_input'].includes(node.data.kind)
-          ? `已選 ${project.image_sets[node.data.kind === 'train_input' ? 'train' : 'test'].length} 張圖片`
+          ? node.data.kind === 'train_input'
+            ? `共 ${nodeImages(project, 'train').length} 張圖片`
+            : `已選 ${inference.imageIds.length} 張圖片`
           : node.data.kind === 'reference'
             ? `參考圖：${project.images.find((i) => i.id === project.golden_id)?.name || '尚未選擇'}`
             : null;
@@ -107,7 +193,9 @@ export default function NodeOperationDialog(props: Props) {
             ? '拖曳框選檢查範圍，ROI 依比例套用至流程圖片。'
             : node.data.kind === 'align'
               ? '在參考圖上框選定位特徵，僅校正平移。'
-              : '完成後套用設定。'}
+              : node.data.kind === 'train_input'
+                ? '上傳的圖片全部用於正常建庫。'
+                : '完成後套用設定。'}
         </DialogDescription>
         {open && (
           <OperationForm
@@ -126,6 +214,7 @@ function OperationForm({
   project,
   node,
   selectedImage,
+  inferenceSources,
   disabled,
   uploadProgress,
   modelMessage,
@@ -146,11 +235,12 @@ function OperationForm({
   const kind = node.data.kind;
   const spatial = kind === 'crop' || kind === 'align';
   const usesGolden = kind === 'reference' || kind === 'align';
-  const previewImages = project.images.filter(
-    (image) => image.id !== project.golden_id,
-  );
+  const previewImages = nodeImages(
+    project,
+    project.mode === 'train' ? 'train' : 'test',
+  ).filter((image) => image.id !== project.golden_id);
   const [data, setData] = useState(() => ({ ...node.data }));
-  const [initialSets] = useState(project.image_sets);
+  const [initialSets, setInitialSets] = useState(project.image_sets);
   const [draftSets, setImageSets] = useState(project.image_sets);
   const imageSets = reconcileImageSets(
     initialSets,
@@ -174,8 +264,28 @@ function OperationForm({
     (data.normal_classes || ['OK', 'normal']).join(', '),
   );
   const [error, setError] = useState('');
+  const inferenceInput = kind === 'input' && project.mode === 'inference';
+  const inference = inferenceSelection(
+    nodeImages(project, 'test'),
+    inferenceSources || [],
+    imageId,
+    imageSets.test,
+    project.golden_id,
+  );
+  const galleryImages =
+    kind === 'train_input'
+      ? nodeImages(project, 'train')
+      : inferenceInput
+        ? inference.images
+        : previewImages;
+  const inputImageId = inferenceInput
+    ? inference.imageId
+    : kind === 'train_input' && !galleryImages.some((i) => i.id === imageId)
+      ? galleryImages[0]?.id || ''
+      : imageId;
+  const eligibleInputIds = new Set(inference.images.map((image) => image.id));
   const image = project.images.find(
-    (i) => i.id === (usesGolden ? goldenId : imageId),
+    (i) => i.id === (usesGolden ? goldenId : inputImageId),
   );
   const references = project.images;
   const locked = saving || disabled;
@@ -217,7 +327,9 @@ function OperationForm({
     setSaving(true);
     const patch: ProjectChanges = {};
     if (kind === 'train_input' || kind === 'input')
-      patch.image_sets = imageSets;
+      patch.image_sets = inferenceInput
+        ? { ...imageSets, test: inference.imageIds }
+        : imageSets;
     if (usesGolden)
       patch.golden_id = project.images.some((asset) => asset.id === goldenId)
         ? goldenId
@@ -225,6 +337,8 @@ function OperationForm({
     if (kind === 'crop' && rect) patch.roi = rect;
     if (kind === 'align' && rect) patch.template_roi = rect;
     const nextData = { ...data };
+    for (const field of imageOperationFields[kind] || [])
+      nextData[field.key] ??= field.defaultValue;
     if (kind === 'detection_filter')
       nextData.class_names = classes
         .split(',')
@@ -242,10 +356,12 @@ function OperationForm({
         selectedImage: project.images.some(
           (i) =>
             i.id ===
-            (['input', 'train_input'].includes(kind) ? imageId : selectedImage),
+            (['input', 'train_input'].includes(kind)
+              ? inputImageId
+              : selectedImage),
         )
           ? ['input', 'train_input'].includes(kind)
-            ? imageId
+            ? inputImageId
             : selectedImage
           : '',
       });
@@ -417,20 +533,23 @@ function OperationForm({
       ) : ['input', 'train_input'].includes(kind) ? (
         <ResizableWorkspace className="operation-input-layout">
           <section className="operation-gallery">
-            <FlowImagePicker
-              label={kind === 'train_input' ? '正常訓練圖片' : '批次檢測圖片'}
-              images={previewImages}
-              selected={
-                kind === 'train_input' ? imageSets.train : imageSets.test
-              }
-              disabled={locked}
-              onChange={(ids) =>
-                setImageSets({
-                  ...imageSets,
-                  [kind === 'train_input' ? 'train' : 'test']: ids,
-                })
-              }
-            />
+            {kind !== 'train_input' && (
+              <FlowImagePicker
+                label="批次檢測圖片"
+                images={inferenceInput ? inference.images : previewImages}
+                selected={inferenceInput ? inference.imageIds : imageSets.test}
+                disabled={locked}
+                onChange={(ids) => {
+                  // Edits after an upload apply to the current collection,
+                  // including newly uploaded selections, not only the open-time set.
+                  setInitialSets(project.image_sets);
+                  setImageSets({
+                    ...imageSets,
+                    test: ids,
+                  });
+                }}
+              />
+            )}
             <PanelResizeHandle side="left" label="圖片清單" />
             <div className="operation-buttons">
               <StudioButton
@@ -453,29 +572,32 @@ function OperationForm({
               <StudioButton
                 type="button"
                 className="danger-quiet"
-                disabled={locked || !project.images.length}
-                onClick={() => onRemoveAll(project.images)}
+                disabled={locked || !galleryImages.length}
+                onClick={() => onRemoveAll(galleryImages)}
               >
                 <Trash2 size={16} />
                 全部刪除
               </StudioButton>
             </div>
-            {kind === 'train_input' && (
-              <p className="muted">
-                上傳的圖片會自動加入正常訓練清單，不需要逐張勾選。
-              </p>
-            )}
+            {inferenceInput &&
+              inference.images.length < nodeImages(project, 'test').length && (
+                <p className="muted">
+                  已排除此版本的訓練、校準及重複來源圖片。
+                </p>
+              )}
             {uploadProgress && (
               <output aria-live="polite">{uploadProgress}</output>
             )}
             <div className="operation-image-list">
-              {project.images.map((i) => (
+              {galleryImages.map((i) => (
                 <div className="image-list-item" key={i.id}>
                   <button
                     className="image-select"
                     type="button"
-                    aria-pressed={i.id === imageId}
-                    disabled={locked}
+                    aria-pressed={i.id === inputImageId}
+                    disabled={
+                      locked || (inferenceInput && !eligibleInputIds.has(i.id))
+                    }
                     onClick={() => setImageId(i.id)}
                   >
                     <img src={i.url} alt="" loading="lazy" />
@@ -507,15 +629,42 @@ function OperationForm({
                 <img src={image.url} alt={image.name} />
               </>
             ) : (
-              <div className="operation-empty">
-                上傳圖片後可在此預覽；執行節點會處理資料集中的全部圖片。
-              </div>
+              <div className="operation-empty">尚未上傳圖片。</div>
             )}
           </section>
         </ResizableWorkspace>
       ) : (
         <div className="operation-fields">
           {usesGolden && referencePicker}
+          {(imageOperationFields[kind] || []).map((field) => (
+            <label key={field.key} htmlFor={`operation-${field.key}`}>
+              {field.label}
+              <input
+                id={`operation-${field.key}`}
+                type="number"
+                required
+                min={field.min}
+                max={field.max}
+                step={field.step}
+                value={
+                  Number.isNaN(data[field.key])
+                    ? ''
+                    : (data[field.key] ?? field.defaultValue)
+                }
+                aria-describedby={`operation-${field.key}-hint`}
+                disabled={locked}
+                onChange={(e) =>
+                  setData({ ...data, [field.key]: e.target.valueAsNumber })
+                }
+              />
+              <small id={`operation-${field.key}-hint`}>{field.hint}</small>
+            </label>
+          ))}
+          {kind === 'grayscale' && (
+            <p className="muted">
+              移除色彩，保留明暗與紋理。此節點不需要額外設定。
+            </p>
+          )}
           {['patchcore', 'detector', 'classifier'].includes(kind) &&
             modelMessage && <p className="muted">{modelMessage}</p>}
           {['detector', 'classifier'].includes(kind) && (
@@ -638,31 +787,44 @@ function OperationForm({
         </div>
       )}
       <footer className="operation-footer">
-        {['input', 'train_input'].includes(kind) && (
+        {kind === 'input' && (
           <p>圖片上傳與刪除立即生效；選取清單於套用後保存。</p>
         )}
         <div className="operation-buttons">
-          <StudioButton
-            type="button"
-            className="secondary"
-            disabled={saving}
-            onClick={close}
-          >
-            取消
-          </StudioButton>
-          <StudioButton
-            type="submit"
-            className="primary save-action"
-            busy={saving}
-            disabled={
-              locked ||
-              !validRegion ||
-              (usesGolden && !goldenId) ||
-              (kind === 'input' && !image)
-            }
-          >
-            套用並保存
-          </StudioButton>
+          {kind === 'train_input' ? (
+            <StudioButton
+              type="button"
+              className="primary"
+              disabled={locked}
+              onClick={close}
+            >
+              完成
+            </StudioButton>
+          ) : (
+            <>
+              <StudioButton
+                type="button"
+                className="secondary"
+                disabled={saving}
+                onClick={close}
+              >
+                取消
+              </StudioButton>
+              <StudioButton
+                type="submit"
+                className="primary save-action"
+                busy={saving}
+                disabled={
+                  locked ||
+                  !validRegion ||
+                  (usesGolden && !goldenId) ||
+                  (kind === 'input' && !image)
+                }
+              >
+                套用並保存
+              </StudioButton>
+            </>
+          )}
         </div>
       </footer>
     </form>

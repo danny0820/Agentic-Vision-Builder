@@ -217,6 +217,10 @@ def save_project(pid, body: Project):
         for selection in body.image_sets.model_dump().values():
             for iid in selection:
                 image_row(pid,iid)
+        if body.image_collections is not None:
+            for collection in body.image_collections.model_dump().values():
+                for iid in collection:
+                    image_row(pid,iid)
         body.active_versions = old.active_versions
         body.calibrations = old.calibrations
         body.calibration = old.calibrations.get(body.method)
@@ -326,6 +330,9 @@ def remove_images(pid,image_ids):
                 workspace.golden_id = None
             for split,values in workspace.image_sets.model_dump().items():
                 setattr(workspace.image_sets,split,[value for value in values if value not in ids])
+            if workspace.image_collections is not None:
+                for split,values in workspace.image_collections.model_dump().items():
+                    setattr(workspace.image_collections,split,[value for value in values if value not in ids])
         for iid in ids:
             prune_calibrations(pid,project,iid)
         project.revision += 1
