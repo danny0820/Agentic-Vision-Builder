@@ -114,7 +114,7 @@ def test_real_one_epoch_training_and_saved_checkpoint_inference(tmp_path, method
         cv2.imwrite(str(source), image)
         samples.append({
             'image_path': str(source), 'split': 'train' if index < 8 else 'validation',
-            'annotation': {'classification_label': ['normal', 'scratch'][class_id],
+            'target': {'classification_label': ['normal', 'scratch'][class_id],
                            'label': 'unknown', 'detection_reviewed': True,
                            'boxes': [{'x': 24 / 112, 'y': 12 / 64, 'w': 48 / 112, 'h': 36 / 64,
                                       'label': ['normal', 'scratch'][class_id]}]},

@@ -3,11 +3,13 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useRef,
   useState,
   type CSSProperties,
   type HTMLAttributes,
 } from 'react';
+import { observeElementSize } from '@/lib/observe-element-size';
 
 type Side = 'left' | 'right';
 const ResizeContext = createContext<(side: Side, width: number) => void>(
@@ -21,23 +23,66 @@ export default function ResizableWorkspace({
 }: HTMLAttributes<HTMLDivElement>) {
   const root = useRef<HTMLDivElement>(null);
   const [widths, setWidths] = useState<Partial<Record<Side, number>>>({});
+  useEffect(() => {
+    const container = root.current;
+    if (!container) return;
+    return observeElementSize(container, () => {
+      const visibleWidths: Partial<Record<Side, number>> = {};
+      for (const side of ['left', 'right'] as const) {
+        const handle = container.querySelector<HTMLElement>(
+          `[data-resize-side="${side}"]`,
+        );
+        if (handle?.getClientRects().length && handle.parentElement) {
+          visibleWidths[side] =
+            handle.parentElement.getBoundingClientRect().width;
+        }
+      }
+      setWidths((previous) => {
+        let next = previous;
+        for (const side of ['left', 'right'] as const) {
+          const requested = previous[side];
+          const visible = visibleWidths[side];
+          if (requested && visible && requested > visible + 1) {
+            next = { ...next, [side]: visible };
+          }
+        }
+        return next;
+      });
+    });
+  }, []);
+
   function resize(side: Side, width: number) {
     const container = root.current;
     if (!container) return;
+    const handle = container.querySelector<HTMLElement>(
+      `[data-resize-side="${side}"]`,
+    );
+    const pane = handle?.parentElement;
+    if (!pane || !handle.getClientRects().length) return;
     const other = container.querySelector<HTMLElement>(
       `[data-resize-side="${side === 'left' ? 'right' : 'left'}"]`,
     );
-    const otherWidth = other?.getClientRects().length
-      ? other.parentElement?.getBoundingClientRect().width || 0
-      : 0;
+    const otherRect = other?.getClientRects().length
+      ? other.parentElement?.getBoundingClientRect()
+      : undefined;
+    const sameRow =
+      otherRect &&
+      Math.abs(otherRect.top - pane.getBoundingClientRect().top) < 1;
+    const otherWidth = sameRow ? otherRect.width : 0;
     const style = getComputedStyle(container);
     const padding =
       parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
     const gaps = (parseFloat(style.columnGap) || 0) * (otherWidth ? 2 : 1);
-    const available = container.clientWidth - padding - gaps - otherWidth - 280;
+    const minimum =
+      parseFloat(getComputedStyle(pane).getPropertyValue('--pane-min-width')) ||
+      160;
+    const available = Math.max(
+      0,
+      container.clientWidth - padding - gaps - otherWidth - 280,
+    );
     setWidths((previous) => ({
       ...previous,
-      [side]: Math.max(160, Math.min(Math.max(160, available), width)),
+      [side]: Math.min(available, Math.max(minimum, width)),
     }));
   }
   return (

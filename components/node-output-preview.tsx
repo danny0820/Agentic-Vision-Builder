@@ -19,7 +19,12 @@ export default function NodeOutputPreview({
   initialImageId,
 }: {
   kind: Kind;
-  entries: { output: PreviewImage; name: string; stale: boolean }[];
+  entries: {
+    output: PreviewImage;
+    name: string;
+    stale: boolean;
+    previousRun?: boolean;
+  }[];
   running: boolean;
   onClose: () => void;
   initialImageId?: string;
@@ -54,8 +59,10 @@ export default function NodeOutputPreview({
           <OutputImage key={entry.output.url} output={entry.output} />
         ) : (
           <output className="node-output-empty">
-            {kind === 'input'
-              ? '尚無待測圖片'
+            {['input', 'train_input'].includes(kind)
+              ? kind === 'train_input'
+                ? '尚未選取訓練圖片；請在流程的訓練圖片清單選圖。'
+                : '尚無待測圖片'
               : running
                 ? '等待此節點輸出圖片…'
                 : '此節點尚無待測圖輸出'}
@@ -68,6 +75,24 @@ export default function NodeOutputPreview({
           {entry.stale && (
             <span className="stale-output">設定已變更 · 舊輸出</span>
           )}
+          {!entry.stale && entry.previousRun && (
+            <span className="stale-output">較早工作輸出</span>
+          )}
+        </div>
+      )}
+      {entry?.output.payload && (
+        <div className="node-output-values">
+          {typeof entry.output.payload.image_score === 'number' && (
+            <span>整圖分數 {entry.output.payload.image_score.toFixed(4)}</span>
+          )}
+          {typeof entry.output.payload.decision === 'string' && (
+            <span>{decisionLabel(entry.output.payload.decision)}</span>
+          )}
+          {entry.output.payload.decision === 'NG' &&
+            Array.isArray(entry.output.payload.regions) &&
+            entry.output.payload.regions.length === 0 && (
+              <span>整圖 NG，目前顯示條件下無定位框</span>
+            )}
         </div>
       )}
       <div className="node-output-navigation">
@@ -106,7 +131,9 @@ function OutputImage({ output }: { output: PreviewImage }) {
       : output.kind === 'result' && decision === 'NG'
         ? { label: decisionLabel(decision), tone: 'NG' }
         : null;
-  return failed ? (
+  return !output.url ? (
+    <output className="node-output-empty">此節點輸出為資料，沒有圖片</output>
+  ) : failed ? (
     <output className="node-output-empty">無法載入這張輸出圖片</output>
   ) : (
     <>

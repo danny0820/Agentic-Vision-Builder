@@ -23,7 +23,7 @@ def test_every_node_executes_required_upstream(method, monkeypatch):
     for index, node in enumerate(project.workflow.nodes):
         captured = []
         _, _, meta = run_image(project, image, image, target_id=node.id,
-                               on_node=lambda n, preview, trace: captured.append((n.id, preview.copy())),
+                               on_node=lambda n, preview, trace: captured.append((n.id, preview.copy() if preview is not None else None)),
                                model_resource=resource)
         expected = [n.id for n in project.workflow.nodes[:index + 1]]
         if method == 'patchcore':
@@ -34,7 +34,8 @@ def test_every_node_executes_required_upstream(method, monkeypatch):
                 expected.insert(expected.index(model.id), 'bank')
         assert [trace['id'] for trace in meta['traces']] == expected
         assert [node_id for node_id, _ in captured] == expected
-        assert all(preview.size for _, preview in captured)
+        assert all(preview.size for _, preview in captured if preview is not None)
+        assert [nid for nid, preview in captured if preview is None] == (['bank'] if method=='patchcore' and 'bank' in expected else [])
 
 
 @pytest.mark.parametrize('method', ['classifier', 'detector'])

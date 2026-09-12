@@ -16,9 +16,10 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from .contracts import (Annotation, Project, TrainingConfig, Workspace, Node, NodeData,
+from .contracts import (Project, TrainingConfig, Workspace, Node, NodeData,
                         template, validate_flow, digest, fingerprint)
 from .vision import NotReady, prepare_image, run_image, render, apply_quality
+from .flow_data import selected_images, external_training_samples
 
 router = APIRouter()
 api = None
@@ -66,24 +67,24 @@ def records(table,pid):
 
 
 def source_snapshot(img):
-    return {k:copy.deepcopy(img[k]) for k in ('id','sha','annotation','width','height','name')}
+    return {k:copy.deepcopy(img[k]) for k in ('id','sha','width','height','name','external_path','split','target','group_id') if k in img}
 
 
 def check_sources(pid,sources):
     current = {i['id']:i for i in api.list_images(pid)}
     for src in sources:
         item = current.get(src['id'])
-        if item is None or item['sha'] != src['sha'] or item['annotation'] != src['annotation']:
-            raise ValueError('模型或校準來源已移除／更正，請重新訓練或校準')
-        file = api.project_dir(pid)/f'{src["id"]}.png'
+        if not src.get('external_path') and (item is None or item['sha'] != src['sha']):
+            raise ValueError('模型或校準來源圖片已移除／變更，請重新訓練或校準')
+        file = Path(src['external_path']) if src.get('external_path') else api.project_dir(pid)/f'{src["id"]}.png'
         if not file.is_file() or sha(file) != src['sha']:
             raise ValueError('來源影像內容已變更，請重新加入資料並建立版本')
 
 
 def no_leakage(sources,targets):
     hashes = {i['sha'] for i in sources}
-    groups = {i['annotation']['group'] for i in sources if i['annotation']['group']}
-    if any(i['sha'] in hashes or i['annotation']['group'] and i['annotation']['group'] in groups for i in targets):
+    groups = {i['group_id'] for i in sources if i.get('group_id')}
+    if any(i['sha'] in hashes or i.get('group_id') and i['group_id'] in groups for i in targets):
         raise ValueError('建庫／訓練／驗證／校準／測試資料重複或群組重疊')
 
 
@@ -153,7 +154,27 @@ def inference_recipe(project,method,config):
 def new_job(pid,method,kind,snapshot,split,total):
     return {'id':api.uid(),'project_id':pid,'kind':kind,'method':method,'status':'queued','progress':0,
             'total':total,'stage':'queued','split':split,'snapshot':snapshot.model_dump(),'results':[],
-            'node_outputs':[],'created':time.time()}
+            'node_outputs':[],'node_states':{},'created':time.time()}
+
+
+def begin_node(job,node):
+    if api.get_job(job['id']).get('cancel_requested'):
+        raise InterruptedError('已取消工作')
+    job.update(current_node_id=node.id,current_node_kind=node.data.kind)
+    job.setdefault('node_states',{})[node.id] = 'running'
+    api.put_job(job)
+
+
+def capture_node(job,directory,iid,node,preview,trace):
+    index = len(job['node_outputs'])
+    output = {**trace,'image_id':iid}
+    if preview is not None:
+        if not cv2.imwrite(str(directory/f'node_{index}.png'),preview):
+            raise ValueError('無法保存節點輸出圖片，請檢查磁碟空間')
+        output['url'] = f'/api/jobs/{job["id"]}/nodes/{index}'
+    job['node_outputs'].append(output)
+    job.setdefault('node_states',{})[node.id] = 'completed'
+    api.put_job(job)
 
 
 @router.get('/api/health')
@@ -189,10 +210,11 @@ def start_training(pid,body:TrainRequest):
         require_idle()
         project = workspace_project(api.load_project(pid),body.method,'train')
         order = validate_flow(project.workflow)
-        required = 'feature_extract' if body.method=='patchcore' else 'train_'+body.method
+        required = 'train_'+body.method
         if not any(n.data.kind==required for n in order) or order[0].data.kind!='train_input':
             raise ValueError('請使用此方法的完整 Train 流程')
-        config = (body.config or project.training).model_dump()
+        config = TrainingConfig.model_validate({**project.training.model_dump(),
+            **(body.config.model_dump(exclude_unset=True) if body.config else {})}).model_dump()
         if body.method=='patchcore' and config['size']>512:
             raise ValueError('PatchCore 輸入尺寸上限為 512，請調整以符合特徵記憶體預算')
         env = {'patchcore':'PATCHCORE_MODEL_PATH','classifier':'CLASSIFIER_MODEL_PATH','detector':'DETECTOR_MODEL_PATH'}[body.method]
@@ -208,22 +230,25 @@ def start_training(pid,body:TrainRequest):
             if config['device'] not in ('cpu','cuda','cuda:0','0'):
                 raise ValueError('分類／偵測訓練目前支援 CPU 或 CUDA GPU 0')
         all_images = api.list_images(pid)
-        samples = [i for i in all_images if i['annotation']['split'] in (('train',) if body.method=='patchcore' else ('train','validation'))]
+        samples = (selected_images(project,all_images,'train') if body.method=='patchcore'
+                   else external_training_samples(config['dataset_path'],body.method))
         if not samples:
-            raise ValueError('請先加入訓練資料並設定 train／validation 分組')
-        if body.method=='patchcore' and any(i['annotation']['label']!='OK' or i['annotation']['boxes'] for i in samples):
-            raise ValueError('PatchCore 建庫只接受已確認 OK 且沒有矛盾瑕疵框的 train 圖片')
+            raise ValueError('請在流程的訓練圖片清單選取正常圖片，再建立 Memory Bank。')
         golden_sources = []
         if any(n.data.kind=='align' for n in order):
             golden_sources = [i for i in all_images if i['id']==project.golden_id]
-            if not golden_sources or golden_sources[0]['annotation']['label']!='OK' or golden_sources[0]['annotation']['split']!='reference':
-                raise ValueError('請選取已確認 OK 的定位基準')
+            if not golden_sources:
+                raise ValueError('請在流程選取定位基準圖片')
             if project.template_roi is None:
                 raise ValueError('請設定定位模板')
         for split in ('train','validation'):
-            no_leakage([i for i in samples if i['annotation']['split']==split], [i for i in samples if i['annotation']['split']!=split])
+            no_leakage([i for i in samples if i.get('split')==split], [i for i in samples if i.get('split')!=split])
         no_leakage(golden_sources,samples)
         recipe = inference_recipe(project,body.method,config)
+        project.training = TrainingConfig.model_validate(config)
+        for node in project.workflow.nodes:
+            if node.data.kind=='preprocess':
+                node.data.size = config['size']
         job = new_job(pid,body.method,'training',project,'train',len(samples))
         job.update(config=config,sources=[source_snapshot(i) for i in samples+golden_sources],recipe=recipe.model_dump())
         api.put_job(job)
@@ -240,12 +265,27 @@ def execute_training(jid,samples):
     artifact_dir = directory/'artifact'
     artifact_dir.mkdir(exist_ok=True)
     project = Project.model_validate(job['recipe'])
-    job.update(status='running',stage='prepare')
+    training_project = Project.model_validate(job['snapshot'])
+    job.update(status='running',stage='prepare',started_at=time.time())
     api.put_job(job)
     def cancelled():
         return api.get_job(jid).get('cancel_requested',False)
     def progress(event):
+        previous_stage = job['stage']
+        stage = event.get('stage',previous_stage)
+        kind = 'train_'+job['method']
+        current = next((n for n in training_project.workflow.nodes if n.data.kind==kind),None)
+        if current:
+            previous = job.get('current_node_id')
+            if previous and previous!=current.id:
+                job['node_states'][previous] = 'completed'
+            job.update(current_node_id=current.id,current_node_kind=kind)
+            job['node_states'][current.id] = 'running'
         job.update({k:v for k,v in event.items() if k in ('stage','progress','total','message','epoch','metrics')})
+        if stage=='features':
+            job['total'] = len(samples)
+        if stage=='completed':
+            job['stage'] = 'save_bank' if job['method']=='patchcore' else 'save_model'
         api.put_job(job)
     try:
         check_sources(pid,job['sources'])
@@ -254,7 +294,8 @@ def execute_training(jid,samples):
         source_dir = directory/'sources'
         source_dir.mkdir(exist_ok=True)
         for src in job['sources']:
-            shutil.copyfile(api.project_dir(pid)/f'{src["id"]}.png',source_dir/f'{src["id"]}.png')
+            source_path = Path(src['external_path']) if src.get('external_path') else api.project_dir(pid)/f'{src["id"]}.png'
+            shutil.copyfile(source_path,source_dir/f'{src["id"]}.png')
             if sha(source_dir/f'{src["id"]}.png')!=src['sha']:
                 raise ValueError('來源在快照期間變更')
         golden = cv2.imread(str(source_dir/f'{project.golden_id}.png')) if project.golden_id else None
@@ -263,7 +304,14 @@ def execute_training(jid,samples):
                 if cancelled():
                     raise InterruptedError('已取消')
                 img = cv2.imread(str(source_dir/f'{src["id"]}.png'))
-                yield src,prepare_image(project,img,golden)
+                job.update(current_image_id=src['id'],current_image_name=src['name'])
+                prepared = prepare_image(training_project,img,golden,
+                    on_node=lambda node,preview,trace:capture_node(job,directory,src['id'],node,preview,trace),
+                    on_node_start=lambda node:begin_node(job,node))
+                feature = next((n for n in training_project.workflow.nodes if n.data.kind=='train_patchcore'),None)
+                if feature:
+                    begin_node(job,feature)
+                yield src,prepared
         if job['method']=='patchcore':
             from .patchcore import fit
             metadata = fit((image for _,(image,_) in prepared_images()),artifact_dir,job['config'],progress,cancelled)
@@ -273,7 +321,7 @@ def execute_training(jid,samples):
             processed.mkdir(exist_ok=True)
             dataset_samples = []
             for src,(image,offset) in prepared_images():
-                ann = copy.deepcopy(src['annotation'])
+                ann = copy.deepcopy(src.get('target',{}))
                 if job['method']=='detector':
                     boxes = []
                     for box in ann['boxes']:
@@ -283,12 +331,12 @@ def execute_training(jid,samples):
                         if x2<=0 or y2<=0 or x>=w or y>=h:
                             continue
                         if x<-.001 or y<-.001 or x2>w+.001 or y2>h+.001:
-                            raise ValueError(f'{src["name"]} 的物件框跨越 ROI 邊界，請調整 ROI／標註')
+                            raise ValueError(f'{src["name"]} 的物件框跨越 ROI 邊界，請調整 ROI 或外部資料集的框座標')
                         boxes.append({'x':max(0,x)/w,'y':max(0,y)/h,'w':(min(w,x2)-max(0,x))/w,'h':(min(h,y2)-max(0,y))/h,'label':box['label']})
                     ann['boxes'] = boxes
                 path = processed/f'{src["id"]}.png'
                 cv2.imwrite(str(path),image)
-                dataset_samples.append({'image_path':str(path),'split':ann['split'],'annotation':ann})
+                dataset_samples.append({'image_path':str(path),'split':src['split'],'target':ann})
             dataset = prepare_dataset(job['method'],dataset_samples,directory/'dataset',job['config'])
             output = directory/'worker'
             request = {'method':job['method'],'dataset':dataset,'config':job['config'],'output_dir':str(output),
@@ -350,6 +398,10 @@ def execute_training(jid,samples):
                         'metadata':metadata,'config':job['config'],'recipe':job['recipe'],'sources':job['sources'],'imported':False}
             atomic_json(artifact_dir/'artifact.json',artifact)
             # Cancellation/source edits cannot interleave with final publication.
+            for node in training_project.workflow.nodes:
+                if node.data.kind not in ('validation','publish'):
+                    job['node_states'][node.id] = 'completed'
+            job.update(current_node_id=None,current_node_kind=None,finished_at=time.time())
             job.update(status='completed',stage='completed',progress=job['total'],artifact_id=artifact['id'],metrics=metadata.get('metrics',{}))
             with api.db() as connection:
                 connection.execute('INSERT INTO artifacts VALUES(?,?,?)',
@@ -359,6 +411,10 @@ def execute_training(jid,samples):
     except Exception as exc:
         status = 'running' if isinstance(exc,WorkerCleanupError) else ('cancelled' if cancelled() or isinstance(exc,InterruptedError) else 'failed')
         job.update(status=status,stage='cleanup_required' if status=='running' else 'finished',error=str(exc)[:1200])
+        if job.get('current_node_id'):
+            job['node_states'][job['current_node_id']] = 'cancelled' if status=='cancelled' else 'failed'
+        if status!='running':
+            job['finished_at'] = time.time()
     api.put_job(job)
 
 
@@ -467,9 +523,10 @@ def calibration_run(pid,body:CalibrationRun):
         artifact = record('artifacts',pid,body.artifact_id)
         resource = artifact_resource(pid,artifact)
         project = Project.model_validate(artifact['recipe'])
-        images = [i for i in api.list_images(pid) if i['annotation']['split']=='calibration']
+        workspace = workspace_project(api.load_project(pid),artifact['method'],'train')
+        images = selected_images(workspace,api.list_images(pid),'calibration')
         if not images:
-            raise ValueError('請加入獨立 calibration 分組圖片')
+            raise ValueError('請在流程選取校準圖片')
         no_leakage(artifact['sources'],images)
         return enqueue_inference(pid,project,images,resource,'calibration','calibration')
 
@@ -488,6 +545,7 @@ def start_run(pid,body:RunRequest):
     with api.lock:
         require_idle()
         project = api.load_project(pid)
+        selection_project = project.model_copy(deep=True)
         images = api.list_images(pid)
         resource = None
         version = None
@@ -503,7 +561,7 @@ def start_run(pid,body:RunRequest):
             resource = artifact_resource(pid,record('artifacts',pid,version['artifact_id']))
             resource.update(calibrated=not version.get('recognition_only'),heat_max=version.get('heat_max',1.))
         order = validate_flow(project.workflow,target_id=body.target_id)
-        model_kinds = {'patchcore','classifier','detector','feature_extract','coreset','train_classifier','train_detector','validation','publish'}
+        model_kinds = {'patchcore','classifier','detector','train_patchcore','feature_extract','coreset','train_classifier','train_detector','validation','publish'}
         if project.method!='pixel_compare' and (body.target_id is None or any(n.data.kind in model_kinds for n in order)) and not resource:
             raise ValueError('請先在 Train 完成訓練／校準，再選取可用檢測版本；訓練節點請使用開始訓練')
         if body.all_images and (body.image_id or body.image_ids):
@@ -511,6 +569,7 @@ def start_run(pid,body:RunRequest):
         if body.image_id and body.image_ids:
             raise ValueError('不可同時指定單張與多張圖片')
         used_sources = (resource or {}).get('sources',[]) + (version or {}).get('calibration_sources',[])
+        training_preview = project.mode=='train' and body.target_id and order[0].data.kind=='train_input'
         if body.image_ids or body.image_id:
             selected = body.image_ids or [body.image_id]
             if len(set(selected))!=len(selected):
@@ -521,18 +580,16 @@ def start_run(pid,body:RunRequest):
             images = [lookup[i] for i in selected]
         elif body.all_images:
             excluded = {i['id'] for i in used_sources}
-            images = [i for i in images if i['id'] not in excluded and i['id']!=project.golden_id
-                      and (body.target_id or i['annotation']['split']==body.split)]
+            images = (selected_images(selection_project,images,'train') if training_preview else
+                      [i for i in images if i['id'] not in excluded and i['id']!=project.golden_id])
         else:
-            images = [i for i in images if i['annotation']['split']==body.split and i['id']!=project.golden_id]
+            images = selected_images(selection_project,images,'train' if training_preview else body.split)
         if not images:
-            raise ValueError('尚無可執行圖片；請選取待測資料，建庫／校準來源不作獨立測試')
+            raise ValueError('尚無流程輸入圖片；請在流程頁面匯入或選取圖片')
         if resource:
             no_leakage(used_sources,images)
         elif project.golden_id:
             no_leakage([source_snapshot(i) for i in api.list_images(pid) if i['id']==project.golden_id],images)
-        if not body.target_id and any(i['annotation']['split']!=body.split for i in images):
-            raise ValueError('執行圖片必須符合選取的資料分組；獨立測試只接受 test')
         return enqueue_inference(pid,project,images,resource,'inference','preview' if body.target_id else body.split,body.target_id,version_id)
 
 
@@ -542,7 +599,7 @@ def execute_inference(jid):
     project = Project.model_validate(job['snapshot'])
     directory = api.project_dir(pid)/jid
     directory.mkdir(exist_ok=True)
-    job.update(status='running',stage='inference')
+    job.update(status='running',stage='inference',started_at=time.time())
     api.put_job(job)
     try:
         check_sources(pid,job['sources'])
@@ -556,38 +613,21 @@ def execute_inference(jid):
             artifact_resource(pid,record('artifacts',pid,resource['id']))
         for index,src in enumerate(job['sources']):
             if api.get_job(jid).get('cancel_requested'):
-                job['status'] = 'cancelled'
+                job.update(status='cancelled',finished_at=time.time(),current_node_id=None,current_node_kind=None)
                 api.put_job(job)
                 return
             start = time.perf_counter()
             iid = src['id']
-            ann = src['annotation']
-            result = {'image_id':iid,'name':src['name'],'actual':ann['label'],'actual_class':ann.get('classification_label'),
-                      'detection_reviewed':ann.get('detection_reviewed',False),
-                      'actual_boxes':[{'bbox':[b['x']*src['width'],b['y']*src['height'],(b['x']+b['w'])*src['width'],(b['y']+b['h'])*src['height']], 'label':b['label']} for b in ann['boxes']]}
+            job.update(current_image_id=iid,current_image_name=src['name'],node_states={})
+            result = {'image_id':iid,'name':src['name'],'actual':'unknown','actual_class':None,
+                      'detection_reviewed':False,'actual_boxes':[]}
             try:
                 check_sources(pid,[src])
                 image = cv2.imread(str(api.project_dir(pid)/f'{iid}.png'))
                 def capture(node,preview,trace):
-                    if job['split']!='preview':
-                        return
-                    out_index = len(job['node_outputs'])
-                    cv2.imwrite(str(directory/f'node_{out_index}.png'),preview)
-                    job['node_outputs'].append({**trace,'image_id':iid,'url':f'/api/jobs/{jid}/nodes/{out_index}'})
-                    api.put_job(job)
-                score,cropped,meta = run_image(project,golden,image,target_id=job.get('target_id'),on_node=capture,model_resource=resource)
-                if job['method']=='detector' and ann.get('detection_reviewed'):
-                    result['source_actual_boxes'] = copy.deepcopy(result['actual_boxes'])
-                    x,y,x2,y2 = meta['roi_bounds']
-                    scoped = []
-                    for box in result['actual_boxes']:
-                        bx,by,bx2,by2 = box['bbox']
-                        if bx2<=x or by2<=y or bx>=x2 or by>=y2:
-                            continue
-                        if bx<x-.001 or by<y-.001 or bx2>x2+.001 or by2>y2+.001:
-                            raise ValueError('物件標註跨越檢查 ROI 邊界，請調整 ROI／標註後重新驗證')
-                        scoped.append(box)
-                    result['actual_boxes'] = scoped
+                    capture_node(job,directory,iid,node,preview,trace)
+                score,cropped,meta = run_image(project,golden,image,target_id=job.get('target_id'),on_node=capture,model_resource=resource,
+                                             on_node_start=lambda node:begin_node(job,node))
                 if score is not None:
                     np.save(directory/f'{iid}.npy',score,allow_pickle=False)
                 overlay = meta.pop('overlay_image')
@@ -601,6 +641,8 @@ def execute_inference(jid):
                     result[name] = f'/api/jobs/{jid}/images/{iid}/{name}'
             except Exception as exc:
                 result.update(decision='UNKNOWN',error=str(exc)[:800])
+                if job.get('current_node_id'):
+                    job['node_states'][job['current_node_id']] = 'cancelled' if isinstance(exc,InterruptedError) else 'failed'
             result['ms'] = round((time.perf_counter()-start)*1000,2)
             job['results'].append(result)
             job['progress'] = index+1
@@ -610,9 +652,10 @@ def execute_inference(jid):
             valid,reason = version_valid(pid,record('versions',pid,job['version_id']))
             if not valid:
                 raise ValueError(reason)
-        job.update(status='cancelled' if api.get_job(jid).get('cancel_requested') else 'completed',stage='completed')
+        job.update(status='cancelled' if api.get_job(jid).get('cancel_requested') else 'completed',stage='completed',
+                   current_node_id=None,current_node_kind=None,finished_at=time.time())
     except Exception as exc:
-        job.update(status='failed',error=str(exc)[:1000])
+        job.update(status='failed',error=str(exc)[:1000],finished_at=time.time())
     api.put_job(job)
 
 
@@ -674,14 +717,10 @@ def save_calibration(jid,body:Rules):
         report = evaluated(job,body)
         if any(r.get('error') for r in report['results']):
             raise ValueError('校準資料有執行失敗，請修正後重新試跑')
-        if body.decision_enabled or job['method']=='patchcore':
-            actuals = {r['actual'] for r in report['results']}
-            if not {'OK','NG'}<=actuals:
-                raise ValueError('品質校準至少需要有真值的 OK 與 NG 圖片各一張')
         heat_max = max((float(r.get('max_score',0)) for r in report['results']),default=1.)
         heat_max = max(heat_max,body.pixel_threshold,1e-12)
         calibration = {'job_id':jid,'artifact_id':job['artifact_id'],'method':job['method'],'rules':body.model_dump(),'report':report,'heat_max':heat_max,
-                       'sources':job['sources'],'created':time.time()}
+                       'sources':job['sources'],'created':time.time(),'validation_mode':'manual'}
         job['calibration'] = calibration
         api.put_job(job)
         project = api.load_project(job['project_id'])
@@ -791,6 +830,8 @@ def node_output(jid,index:int):
     job = api.get_job(jid)
     if index<0 or index>=len(job.get('node_outputs',[])):
         raise HTTPException(404,'此節點尚無輸出')
+    if not job['node_outputs'][index].get('url'):
+        raise HTTPException(404,'此節點輸出為資料，請查看節點產物資訊')
     return FileResponse(api.project_dir(job['project_id'])/jid/f'node_{index}.png',media_type='image/png')
 
 

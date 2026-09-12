@@ -7,9 +7,6 @@ import {
   ReactFlowProvider,
   Background,
   Controls,
-  MiniMap,
-  NodeToolbar,
-  Position,
   applyNodeChanges,
   applyEdgeChanges,
   addEdge,
@@ -21,20 +18,19 @@ import {
 } from '@xyflow/react';
 import {
   Workflow,
-  Images,
   Settings2,
   Play,
   Save,
   Plus,
   Undo2,
   Download,
-  Upload,
   ScanLine,
   RefreshCw,
   Trash2,
   LockKeyhole,
   ArrowRight,
   XCircle,
+  X,
   Sparkles,
 } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -44,20 +40,27 @@ import {
   DialogTitle,
   DialogDescription,
 } from '@/components/ui/dialog';
-import { Progress } from '@/components/ui/progress';
+import JobActivity from '@/components/job-activity';
 import StudioButton from '@/components/studio-button';
 import WorkflowPresets from '@/components/workflow-presets';
 import NodeIcon from '@/components/node-icon';
 import { Choice } from '@/components/inspection-controls';
 import NodeOperationDialog from '@/components/node-operation-dialog';
-import AnnotationWorkspace from '@/components/annotation-workspace';
+import FlowImagePicker from '@/components/flow-image-picker';
 import NodeOutputPreview from '@/components/node-output-preview';
+import NodeOutputAnchor from '@/components/node-output-anchor';
 import InspectionNode, {
   NodeExecutionContext,
 } from '@/components/inspection-node';
-import TrainingPanel from '@/components/training-panel';
+import TrainingPanel, {
+  type TrainingPanelHandle,
+} from '@/components/training-panel';
+import {
+  trainingNodeAction,
+  refreshWorkspaceImages,
+  assignUploadedImages,
+} from '@/lib/training-flow';
 import InspectionReport from '@/components/inspection-report';
-import CollapsibleSection from '@/components/collapsible-section';
 import ResizableWorkspace, {
   PanelResizeHandle,
 } from '@/components/resizable-workspace';
@@ -65,9 +68,9 @@ import { latestNodeOutputs } from '@/lib/node-preview-history';
 import {
   api,
   labels,
-  nodeContracts,
   decisionLabel,
   defaultTraining,
+  emptyImageSets,
   methods,
   type Project,
   type Method,
@@ -77,7 +80,6 @@ import {
   type Kind,
   type InspectNode,
   type Asset,
-  type Annotation,
   type Job,
   type TrainingArtifact,
   type InspectionVersion,
@@ -107,6 +109,7 @@ function workspaceOf(p: Project, workflow = p.workflow): Workspace {
     pixel_threshold: p.pixel_threshold ?? p.threshold,
     min_area: p.min_area,
     training: { ...defaultTraining, ...p.training },
+    image_sets: { ...emptyImageSets(), ...p.image_sets },
   };
 }
 function normalize(p: Project): Project {
@@ -115,6 +118,7 @@ function normalize(p: Project): Project {
     method: p.method || 'patchcore',
     mode: p.mode || 'train',
     training: { ...defaultTraining, ...p.training },
+    image_sets: { ...emptyImageSets(), ...p.image_sets },
     workspaces: p.workspaces || {},
     active_versions: p.active_versions || {},
     pixel_threshold: p.pixel_threshold ?? p.threshold,
@@ -150,17 +154,18 @@ function Studio() {
   const [selected, setSelected] = useState<string | null>(null);
   const [shown, setShown] = useState<string | null>(null);
   const [selectedImage, setSelectedImage] = useState('');
-  const [annotationDrafts, setAnnotationDrafts] = useState<
-    Record<string, Annotation>
-  >({});
   const [job, setJob] = useState<Job | null>(null);
   const [artifacts, setArtifacts] = useState<TrainingArtifact[]>([]);
   const [versions, setVersions] = useState<InspectionVersion[]>([]);
+  const [trainingArtifact, setTrainingArtifact] = useState<{
+    key: string;
+    id: string;
+  } | null>(null);
   const [history, setHistory] = useState<Record<string, Flow[]>>({});
   const [viewports, setViewports] = useState<Record<string, Viewport>>({});
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
-  const [remove, setRemove] = useState<Asset | null>(null);
+  const [remove, setRemove] = useState<Asset[] | null>(null);
   const [uploadProgress, setUploadProgress] = useState('');
   const [resultImage, setResultImage] = useState('');
   const [resultFilter, setResultFilter] = useState('all');
@@ -172,8 +177,11 @@ function Studio() {
   const [resultsOpen, setResultsOpen] = useState(false);
   const uploadRef = useRef<HTMLInputElement>(null);
   const folderRef = useRef<HTMLInputElement>(null);
+  const calibrationUploadRef = useRef<HTMLInputElement>(null);
+  const calibrationFolderRef = useRef<HTMLInputElement>(null);
   const importRef = useRef<HTMLInputElement>(null);
   const actionLock = useRef(false);
+  const trainingPanelRef = useRef<TrainingPanelHandle>(null);
   const { fitView } = useReactFlow();
   const running = active(job),
     locked = busy || running,
@@ -182,12 +190,17 @@ function Studio() {
   const workspaceKey = project
     ? `${project.id}:${project.method}:${project.mode}`
     : '';
+  const selectTrainingArtifact = useCallback(
+    (id: string) => {
+      setTrainingArtifact({ key: workspaceKey, id });
+    },
+    [workspaceKey],
+  );
   const node = flow.nodes.find((n) => n.id === selected),
-    outputNode = flow.nodes.find((n) => n.id === shown);
+    outputNode = flow.nodes.find((n) => n.id === shown && n.id === selected);
   const version = versions.find(
     (v) => v.id === project?.active_versions[project.method],
   );
-  const hasDrafts = !!project?.images.some((i) => !!annotationDrafts[i.id]);
   const projectRef = useRef(project);
   useEffect(() => {
     projectRef.current = project;
@@ -236,14 +249,23 @@ function Studio() {
     setProject((p) =>
       p?.id === pid
         ? {
-            ...p,
+            ...refreshWorkspaceImages(
+              p,
+              remote.images.map((i) => i.id),
+            ),
             images: remote.images,
+            workspaces: Object.fromEntries(
+              Object.entries(p.workspaces).map(([key, ws]) => [
+                key,
+                refreshWorkspaceImages(
+                  ws,
+                  remote.images.map((i) => i.id),
+                ),
+              ]),
+            ),
             revision: remote.revision,
             calibration: remote.calibration,
             jobs: remote.jobs,
-            golden_id: remote.images.some((i) => i.id === p.golden_id)
-              ? p.golden_id
-              : null,
           }
         : p,
     );
@@ -319,30 +341,38 @@ function Studio() {
     return () => controller.abort();
   }, [accept, refreshResources]);
   useEffect(() => {
-    if (!dirty && !hasDrafts) return;
+    if (!dirty) return;
     const listener = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener('beforeunload', listener);
     return () => window.removeEventListener('beforeunload', listener);
-  }, [dirty, hasDrafts]);
+  }, [dirty]);
   const jobId = job?.id;
   useEffect(() => {
     if (!jobId || !running) return;
     let disposed = false;
-    const timer = setInterval(() => {
-      void api<Job>(`/jobs/${jobId}`)
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = () => {
+      void api<Job>(`/jobs/${jobId}`, 'GET', undefined, controller.signal)
         .then(async (next) => {
           if (disposed) return;
           rememberJob(next);
           if (next.error) setError(next.error);
           if (!active(next)) await refreshResources();
+          else if (!disposed) timer = setTimeout(poll, 800);
         })
         .catch((e) => {
-          if (!disposed) setError(String(e));
+          if (!disposed) {
+            setError(String(e));
+            timer = setTimeout(poll, 1500);
+          }
         });
-    }, 800);
+    };
+    timer = setTimeout(poll, 300);
     return () => {
       disposed = true;
-      clearInterval(timer);
+      controller.abort();
+      clearTimeout(timer);
     };
   }, [jobId, running, rememberJob, refreshResources]);
   async function switchWorkspace(method: Method, mode: WorkspaceMode) {
@@ -398,6 +428,14 @@ function Studio() {
   function nodesChanged(changes: NodeChange<InspectNode>[]) {
     const selection = changes.find((c) => c.type === 'select' && c.selected);
     if (selection?.type === 'select') setSelected(selection.id);
+    else if (
+      changes.some(
+        (c) => c.type === 'select' && c.id === selected && !c.selected,
+      )
+    ) {
+      setSelected(null);
+      setShown(null);
+    }
     const allowed = changes.filter(
       (c) => editable || c.type === 'dimensions' || c.type === 'select',
     );
@@ -459,49 +497,30 @@ function Studio() {
     const target = flow.nodes.find((n) => n.id === id);
     setSelected(id);
     if (!target) return;
-    if (isTrain && ['validation', 'publish'].includes(target.data.kind)) {
-      document
-        .querySelector('.training-panel')
-        ?.scrollIntoView({ block: 'nearest' });
-      setMessage('請在右側「品質規則與校準」或「保存檢測版本」完成此階段。');
+    const trainingAction = isTrain
+      ? trainingNodeAction(target.data.kind)
+      : null;
+    if (trainingAction) {
+      trainingPanelRef.current?.run(trainingAction);
       return;
     }
     await action(async () => {
       const saved = await save();
-      if (
-        isTrain &&
-        [
-          'feature_extract',
-          'coreset',
-          'memory_bank',
-          'train_classifier',
-          'train_detector',
-        ].includes(target.data.kind)
-      ) {
-        if (hasDrafts) throw Error('請先保存標註草稿');
-        rememberJob(
-          await api<Job>(`/projects/${saved.id}/train`, 'POST', {
-            method: saved.method,
-            config: saved.training,
-          }),
-        );
-        setMessage('已啟動完整訓練工作；訓練節點共用同一份資料快照。');
-      } else {
-        rememberJob(
-          await api<Job>(`/projects/${saved.id}/run`, 'POST', {
-            target_id: id,
-            all_images: true,
-            version_id: saved.active_versions[saved.method],
-          }),
-        );
-        setShown(id);
-      }
+      rememberJob(
+        await api<Job>(`/projects/${saved.id}/run`, 'POST', {
+          target_id: id,
+          ...(isTrain && target.data.kind !== 'reference'
+            ? { split: 'train' }
+            : { all_images: true }),
+          version_id: saved.active_versions[saved.method],
+        }),
+      );
+      setShown(id);
     });
   }
   async function runInference(split?: 'test') {
     if (!project) return;
     await action(async () => {
-      if (hasDrafts) throw Error('請先保存標註草稿，再評估測試集');
       const saved = await save();
       if (!version?.valid) throw Error('請先選用有效的檢測版本');
       rememberJob(
@@ -515,7 +534,12 @@ function Studio() {
       setResultsOpen(true);
     });
   }
-  async function upload(files: File[]) {
+  async function upload(
+    files: File[],
+    purpose: 'train' | 'calibration' | undefined = isTrain
+      ? 'train'
+      : undefined,
+  ) {
     if (!project || !files.length) return;
     await action(async () => {
       const supported = files.filter((f) =>
@@ -535,7 +559,7 @@ function Studio() {
             ids.push(
               (
                 await api<{ id: string }>(
-                  `/projects/${project.id}/images?split=${isTrain ? 'train' : 'test'}`,
+                  `/projects/${project.id}/images`,
                   'POST',
                   form,
                 )
@@ -545,10 +569,20 @@ function Studio() {
             failures.push(`${file.name}：${String(e)}`);
           }
         }
-        await refreshDataset(project.id);
+        const remote = await refreshDataset(project.id);
+        if (purpose && ids.length) {
+          await persist({
+            ...project,
+            images: remote.images,
+            revision: remote.revision,
+            image_sets: assignUploadedImages(project.image_sets, ids, purpose),
+          });
+        }
         if (ids.length) setSelectedImage(ids[0]);
         setMessage(
-          `已匯入 ${ids.length} 張圖片，請在資料與標註設定類別、品質答案與資料切分。`,
+          purpose
+            ? `已匯入 ${ids.length} 張圖片並自動加入${purpose === 'calibration' ? '校準' : '訓練'}清單。`
+            : `已匯入 ${ids.length} 張流程圖片。`,
         );
         if (failures.length) setError(failures.join('；'));
       } finally {
@@ -559,43 +593,72 @@ function Studio() {
   const methodArtifacts = artifacts.filter((a) => a.method === project?.method),
     methodVersions = versions.filter((v) => v.method === project?.method),
     methodJobs = project?.jobs.filter((j) => j.method === project.method) || [];
-  const outputEntries =
+  const resourceArtifact = isTrain
+    ? running && job?.kind === 'training' && job.method === project?.method
+      ? undefined
+      : trainingArtifact?.key === workspaceKey
+        ? methodArtifacts.find((a) => a.id === trainingArtifact.id)
+        : job?.method === project?.method &&
+            (job.kind === 'training' || job.kind === 'calibration')
+          ? methodArtifacts.find((a) => a.id === job.artifact_id)
+          : methodArtifacts[0]
+    : methodArtifacts.find((a) => a.id === version?.artifact_id);
+  const validationJob = methodJobs.find(
+    (j) => j.kind === 'calibration' && j.artifact_id === resourceArtifact?.id,
+  );
+  const recordedOutputs =
     project && outputNode
-      ? ['input', 'train_input'].includes(outputNode.data.kind)
-        ? project.images
-            .filter((i) =>
-              outputNode.data.kind === 'input'
-                ? i.id !== project.golden_id
-                : i.annotation.split === 'train',
-            )
-            .map((i) => ({
-              output: {
-                image_id: i.id,
-                url: i.url,
-                kind: outputNode.data.kind,
-              },
-              name: i.name,
-              stale: false,
-            }))
-        : latestNodeOutputs(
-            project.jobs.filter(
-              (j) =>
-                j.method === project.method &&
-                (!j.snapshot?.mode || j.snapshot.mode === project.mode),
-            ),
-            outputNode.id,
-            outputNode.data.kind,
-            new Set(project.images.map((i) => i.id)),
-            project.golden_id,
-          ).map(({ output, job: j }) => ({
-            output,
-            name:
-              project.images.find((i) => i.id === output.image_id)?.name ||
-              output.image_id,
-            stale:
-              !j.snapshot ||
-              signature(project, flow) !==
-                signature(j.snapshot, j.snapshot.workflow),
+      ? latestNodeOutputs(
+          project.jobs.filter(
+            (j) =>
+              j.method === project.method &&
+              (!j.snapshot?.mode || j.snapshot.mode === project.mode),
+          ),
+          outputNode.id,
+          outputNode.data.kind,
+          new Set([
+            ...project.images
+              .filter(
+                (i) => !isTrain || project.image_sets.train.includes(i.id),
+              )
+              .map((i) => i.id),
+            ...(isTrain &&
+            job?.kind === 'training' &&
+            job.method === project.method
+              ? job.sources?.map((source) => source.id) || []
+              : []),
+          ]),
+          project.golden_id,
+        ).map(({ output, job: j }) => ({
+          output,
+          previousRun: !!job && job.id !== j.id,
+          name:
+            project.images.find((i) => i.id === output.image_id)?.name ||
+            j.sources?.find((source) => source.id === output.image_id)?.name ||
+            output.image_id,
+          stale:
+            j.version_id && project.mode === 'inference'
+              ? j.version_id !== version?.id
+              : !j.snapshot ||
+                signature(project, flow) !==
+                  signature(j.snapshot, j.snapshot.workflow),
+        }))
+      : [];
+  const outputEntries = recordedOutputs.length
+    ? recordedOutputs
+    : project &&
+        outputNode &&
+        ['input', 'train_input'].includes(outputNode.data.kind)
+      ? project.images
+          .filter((i) =>
+            outputNode.data.kind === 'input'
+              ? i.id !== project.golden_id
+              : project.image_sets.train.includes(i.id),
+          )
+          .map((i) => ({
+            output: { image_id: i.id, url: i.url, kind: outputNode.data.kind },
+            name: i.name,
+            stale: false,
           }))
       : [];
   const results = job?.results || [],
@@ -614,7 +677,7 @@ function Studio() {
         'crop',
         'preprocess',
         ...(project?.method === 'patchcore'
-          ? (['feature_extract', 'coreset', 'memory_bank'] as Kind[])
+          ? (['train_patchcore'] as Kind[])
           : ([
               project?.method === 'classifier'
                 ? 'train_classifier'
@@ -629,11 +692,11 @@ function Studio() {
       <header className="topbar">
         <div className="brand">
           <ScanLine />
-          InspectFlow AI<span>LOCAL</span>
+          InspectFlow AI
         </div>
         <div className="top-status">
           <i className={health ? 'online' : ''} />
-          {health ? '本機服務已連線' : '尚未連線'}
+          {health ? '已連線' : '尚未連線'}
         </div>
       </header>
       <div className="workspace-title">
@@ -660,7 +723,7 @@ function Studio() {
           </StudioButton>
         </div>
         <div className="toolbar">
-          <span className="muted">{dirty ? '草稿尚未儲存' : '草稿已儲存'}</span>
+          <span className="muted">{dirty ? '尚未儲存' : '已儲存'}</span>
           <StudioButton
             className="primary save-action"
             disabled={locked || !project}
@@ -704,6 +767,28 @@ function Studio() {
         {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
         onChange={(e) => {
           void upload(Array.from(e.target.files || []));
+          e.target.value = '';
+        }}
+      />
+      <input
+        hidden
+        type="file"
+        ref={calibrationUploadRef}
+        multiple
+        accept="image/png,image/jpeg,image/webp"
+        onChange={(e) => {
+          void upload(Array.from(e.target.files || []), 'calibration');
+          e.target.value = '';
+        }}
+      />
+      <input
+        hidden
+        type="file"
+        ref={calibrationFolderRef}
+        multiple
+        {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+        onChange={(e) => {
+          void upload(Array.from(e.target.files || []), 'calibration');
           e.target.value = '';
         }}
       />
@@ -779,10 +864,6 @@ function Studio() {
                 <Workflow size={16} />
                 流程建置
               </TabsTrigger>
-              <TabsTrigger value="data">
-                <Images size={16} />
-                資料與標註{hasDrafts ? ' · 未儲存' : ''}
-              </TabsTrigger>
               <TabsTrigger value="settings">
                 <Settings2 size={16} />
                 模型與設定
@@ -791,17 +872,17 @@ function Studio() {
           </Tabs>
           {tab === 'flow' && (
             <>
-              <div className="lifecycle-methods">
-                <WorkflowPresets
-                  selected={project.method}
-                  disabled={locked}
-                  onSelect={(method) =>
-                    void action(() => switchWorkspace(method, project.mode))
-                  }
-                />
-              </div>
-              <section className="mode-bar" aria-label="流程模式">
-                <div>
+              <div className="flow-controls">
+                <div className="lifecycle-methods">
+                  <WorkflowPresets
+                    selected={project.method}
+                    disabled={locked}
+                    onSelect={(method) =>
+                      void action(() => switchWorkspace(method, project.mode))
+                    }
+                  />
+                </div>
+                <section className="mode-bar" aria-label="流程模式">
                   <Tabs
                     value={project.mode}
                     onValueChange={(mode) =>
@@ -812,44 +893,105 @@ function Studio() {
                   >
                     <TabsList aria-label="切換 Train 或 Inference">
                       <TabsTrigger value="train" disabled={locked}>
-                        Train 訓練
+                        訓練
                       </TabsTrigger>
                       <TabsTrigger value="inference" disabled={locked}>
-                        Inference 檢測
+                        檢測
                       </TabsTrigger>
                     </TabsList>
                   </Tabs>
-                  <p className="muted">
-                    {isTrain
-                      ? '建立訓練流程 → 校準品質規則 → 保存可重現的檢測版本'
-                      : '選用已完成的檢測版本，依固定設定執行新圖片或獨立測試集'}
-                  </p>
-                </div>
-                <div className="toolbar">
+                </section>
+              </div>
+              {!isTrain && (
+                <div className="inference-version-control">
+                  <label htmlFor="inference-version">
+                    檢測版本
+                    <Choice
+                      id="inference-version"
+                      label="選用檢測版本"
+                      value={version?.id || ''}
+                      disabled={locked}
+                      onChange={(id) =>
+                        void action(async () => {
+                          const next = await api<Project>(
+                            `/projects/${project.id}/versions/${id}/activate`,
+                            'POST',
+                          );
+                          accept({ ...project, ...next });
+                          setSelected(null);
+                          setShown(null);
+                          setMessage('已載入檢測版本與完整流程設定');
+                        })
+                      }
+                      options={[
+                        {
+                          value: '',
+                          label: methodVersions.length
+                            ? '請選擇版本'
+                            : '尚無完成版本',
+                        },
+                        ...methodVersions.map((v) => ({
+                          value: v.id,
+                          label: `${v.name}${v.valid ? '' : '（無效）'}`,
+                        })),
+                      ]}
+                    />
+                  </label>
+                  {!version?.valid && (
+                    <p className="notice">
+                      {version?.reason || '請先完成訓練並保存檢測版本。'}
+                    </p>
+                  )}
                   <StudioButton
                     className="secondary"
                     disabled={locked}
-                    onClick={() => uploadRef.current?.click()}
+                    onClick={() =>
+                      void action(async () => {
+                        const saved = await save(),
+                          recipe = version?.recipe;
+                        if (recipe) {
+                          const template = await api<Flow>(
+                            `/templates/${project.method}?mode=train${recipe.workflow.nodes.some((n) => n.data.kind === 'align') ? '&align=true' : ''}`,
+                          );
+                          const sourceWorkspace = {
+                            ...workspaceOf(recipe),
+                            workflow: template,
+                            training: {
+                              ...defaultTraining,
+                              ...version.config,
+                            },
+                          };
+                          await persist(
+                            {
+                              ...saved,
+                              ...sourceWorkspace,
+                              mode: 'train',
+                              workspaces: {
+                                ...saved.workspaces,
+                                [`${saved.method}:train`]: sourceWorkspace,
+                              },
+                            },
+                            template,
+                          );
+                        } else await switchWorkspace(project.method, 'train');
+                        setSelected(null);
+                        setShown(null);
+                        setMessage('已建立 Train 草稿，既有檢測版本保留不變。');
+                      })
+                    }
                   >
-                    <Upload size={16} />
-                    上傳圖片
-                  </StudioButton>
-                  <StudioButton
-                    className="secondary"
-                    disabled={locked}
-                    onClick={() => folderRef.current?.click()}
-                  >
-                    上傳資料夾
+                    <ArrowRight size={15} />
+                    {version ? '編輯此版本' : '前往訓練'}
                   </StudioButton>
                 </div>
-              </section>
+              )}
               {project.migration_required && (
                 <p className="notice lifecycle-feedback">
                   舊異常流程已轉為 PatchCore
                   訓練草稿。請重新建庫與校準，歷史結果仍保留。
                 </p>
               )}
-              {job && (
+              {job && (running || job.error) && (
                 <section
                   className="job-progress panel"
                   aria-label="工作進度"
@@ -862,11 +1004,10 @@ function Studio() {
                           ? '訓練工作'
                           : job.kind === 'calibration'
                             ? '校準工作'
-                            : '檢測工作'}{' '}
-                        · {job.stage || job.status}
+                            : '檢測工作'}
                       </strong>
                       <p className="muted">
-                        {job.progress} / {job.total} · {job.id.slice(0, 8)}
+                        工作 {job.id.slice(0, 8)}
                         {job.version_id &&
                           ` · 版本 ${job.version_id.slice(0, 8)}`}
                       </p>
@@ -899,10 +1040,7 @@ function Studio() {
                       </StudioButton>
                     </div>
                   </div>
-                  <Progress
-                    value={job.total ? (job.progress / job.total) * 100 : 0}
-                    aria-label="工作完成比例"
-                  />
+                  <JobActivity job={job} />
                   {job.error && (
                     <p role="alert" className="notice error">
                       {job.error}
@@ -910,15 +1048,12 @@ function Studio() {
                   )}
                 </section>
               )}
-              <ResizableWorkspace className="lifecycle-workspace">
+              <ResizableWorkspace
+                className={`lifecycle-workspace${node ? ' has-selection' : ''}`}
+              >
                 <aside className="panel lifecycle-palette">
                   <PanelResizeHandle side="left" label="節點清單" />
                   <h2>{isTrain ? '訓練節點' : '版本流程節點'}</h2>
-                  <p className="muted">
-                    {isTrain
-                      ? '點選節點設定；可拖曳節點與重新接線。'
-                      : '核心設定已固定於檢測版本。'}
-                  </p>
                   <div className="palette-items">
                     {palette.map((kind) => {
                       const item = flow.nodes.find((n) => n.data.kind === kind);
@@ -929,8 +1064,10 @@ function Studio() {
                           aria-pressed={selected === item?.id}
                           disabled={!item && !editable}
                           onClick={() => {
-                            if (item) setSelected(item.id);
-                            else if (kind === 'align')
+                            if (item) {
+                              setSelected(item.id);
+                              setShown(null);
+                            } else if (kind === 'align')
                               void action(() => setAlignment(true));
                             else
                               changeFlow({
@@ -995,9 +1132,17 @@ function Studio() {
                   <div className="canvas-toolbar">
                     <strong>
                       {methods.find((m) => m.value === project.method)?.label} ·{' '}
-                      {isTrain ? 'Train' : 'Inference'}
+                      {isTrain ? '訓練' : '檢測'}
                     </strong>
                     <div className="toolbar">
+                      {job && !running && (
+                        <StudioButton
+                          className="secondary"
+                          onClick={() => setResultsOpen(true)}
+                        >
+                          工作與結果
+                        </StudioButton>
+                      )}
                       <StudioButton
                         className="secondary"
                         disabled={!editable || !history[workspaceKey]?.length}
@@ -1055,8 +1200,14 @@ function Studio() {
                     >
                       <ReactFlow
                         key={`${project.id}:${project.method}:${project.mode}`}
-                        nodes={flow.nodes}
-                        edges={flow.edges}
+                        nodes={flow.nodes.map((item) => ({
+                          ...item,
+                          selected: item.id === selected,
+                        }))}
+                        edges={flow.edges.map((edge) => ({
+                          ...edge,
+                          animated: false,
+                        }))}
                         nodeTypes={nodeTypes}
                         onNodesChange={nodesChanged}
                         onEdgesChange={edgesChanged}
@@ -1066,7 +1217,14 @@ function Studio() {
                             edges: addEdge(connection, flow.edges),
                           })
                         }
-                        onNodeClick={(_, item) => setSelected(item.id)}
+                        onNodeClick={(_, item) => {
+                          setSelected(item.id);
+                          setShown(null);
+                        }}
+                        onPaneClick={() => {
+                          setSelected(null);
+                          setShown(null);
+                        }}
                         nodesDraggable={!!editable}
                         nodesConnectable={!!editable}
                         deleteKeyCode={
@@ -1087,21 +1245,16 @@ function Studio() {
                       >
                         <Background gap={24} />
                         <Controls showInteractive={false} />
-                        <MiniMap pannable zoomable />
                         {outputNode && (
-                          <NodeToolbar
-                            nodeId={outputNode.id}
-                            isVisible
-                            position={Position.Bottom}
-                            offset={16}
-                          >
-                            {isTrain &&
-                            ![
-                              'train_input',
-                              'align',
-                              'crop',
-                              'preprocess',
-                            ].includes(outputNode.data.kind) ? (
+                          <NodeOutputAnchor nodeId={outputNode.id}>
+                            {(isTrain &&
+                              ![
+                                'train_input',
+                                'align',
+                                'crop',
+                                'preprocess',
+                              ].includes(outputNode.data.kind)) ||
+                            outputNode.data.kind === 'memory_bank' ? (
                               <section
                                 className="node-output-preview nodrag nopan nowheel"
                                 aria-label={`${labels[outputNode.data.kind]}產物資訊`}
@@ -1119,30 +1272,93 @@ function Studio() {
                                   </button>
                                 </div>
                                 <div className="node-resource-preview">
+                                  <p className="muted">
+                                    {outputNode.data.kind === 'train_patchcore'
+                                      ? '建庫輸出為特徵記憶庫，沒有獨立訓練圖片。可在上游查看 ROI 與前處理圖片。'
+                                      : outputNode.data.kind ===
+                                          'feature_extract'
+                                        ? '輸出為局部特徵向量，沒有可直接顯示的訓練圖片。'
+                                        : outputNode.data.kind === 'coreset'
+                                          ? '輸出為代表性特徵及來源索引，沒有獨立圖片。'
+                                          : outputNode.data.kind ===
+                                              'memory_bank'
+                                            ? '此節點輸出記憶庫資料；異常熱圖請查看 PatchCore 評分節點。'
+                                            : '此階段顯示已完成的驗證或版本資料。'}
+                                  </p>
                                   <p>
                                     {running
                                       ? `工作進度：${job?.stage || job?.status} · ${job?.progress}/${job?.total}`
                                       : '最近完成的產物／已保存設定'}
                                   </p>
-                                  <pre className="metadata-json">
-                                    {JSON.stringify(
-                                      outputNode.data.kind === 'validation'
-                                        ? project.calibration?.report || {
-                                            status: '尚未完成校準',
-                                          }
-                                        : outputNode.data.kind === 'publish'
-                                          ? methodVersions.map((v) => ({
-                                              id: v.id,
-                                              name: v.name,
-                                              valid: v.valid,
-                                            }))
-                                          : methodArtifacts[0]?.metadata || {
-                                              status: '尚無已完成訓練產物',
-                                            },
-                                      null,
-                                      2,
-                                    )}
-                                  </pre>
+                                  <details>
+                                    <summary>產物詳情</summary>
+                                    <pre className="metadata-json">
+                                      {JSON.stringify(
+                                        outputNode.data.kind === 'validation'
+                                          ? validationJob
+                                            ? {
+                                                status: validationJob.status,
+                                                progress:
+                                                  validationJob.progress,
+                                                total: validationJob.total,
+                                                error: validationJob.error,
+                                                rules_saved:
+                                                  validationJob.calibration
+                                                    ?.job_id ===
+                                                    validationJob.id ||
+                                                  project.calibration
+                                                    ?.job_id ===
+                                                    validationJob.id,
+                                                results:
+                                                  validationJob.calibration
+                                                    ?.report?.results ||
+                                                  validationJob.results,
+                                              }
+                                            : {
+                                                status:
+                                                  '尚未執行校準；請按此節點的「校準」。',
+                                              }
+                                          : outputNode.data.kind === 'publish'
+                                            ? methodVersions.map((v) => ({
+                                                id: v.id,
+                                                name: v.name,
+                                                valid: v.valid,
+                                              }))
+                                            : resourceArtifact
+                                              ? {
+                                                  artifact_id:
+                                                    resourceArtifact.id,
+                                                  artifact_status:
+                                                    resourceArtifact.status,
+                                                  artifact_created: time(
+                                                    resourceArtifact.created,
+                                                  ),
+                                                  ...resourceArtifact.metadata,
+                                                  ...(job?.kind ===
+                                                    'training' &&
+                                                  job.method ===
+                                                    project.method &&
+                                                  job.error
+                                                    ? {
+                                                        latest_training_error:
+                                                          job.error,
+                                                      }
+                                                    : {}),
+                                                }
+                                              : {
+                                                  status: '尚無已完成訓練產物',
+                                                  error:
+                                                    job?.kind === 'training' &&
+                                                    job.method ===
+                                                      project.method
+                                                      ? job.error
+                                                      : undefined,
+                                                },
+                                        null,
+                                        2,
+                                      )}
+                                    </pre>
+                                  </details>
                                 </div>
                               </section>
                             ) : (
@@ -1150,168 +1366,51 @@ function Studio() {
                                 key={`${outputNode.id}:${project.mode}`}
                                 kind={outputNode.data.kind}
                                 entries={outputEntries}
-                                running={running}
+                                running={
+                                  running && job?.method === project.method
+                                }
                                 initialImageId={selectedImage}
                                 onClose={() => setShown(null)}
                               />
                             )}
-                          </NodeToolbar>
+                          </NodeOutputAnchor>
                         )}
                       </ReactFlow>
                     </NodeExecutionContext.Provider>
                   </div>
-                  {!isTrain && (
+                  {!isTrain && version && (
                     <p className="version-lock-note">
                       <LockKeyhole size={15} />
-                      {version
-                        ? `「${version.name}」的模型、ROI、前處理與判定規則已固定`
-                        : '請在右側選擇有效檢測版本'}
+                      {`「${version.name}」的模型、ROI、前處理與判定規則已固定`}
                     </p>
                   )}
                 </section>
-                <aside className="panel lifecycle-inspector">
-                  <PanelResizeHandle side="right" label="節點與訓練設定" />
-                  {!isTrain && (
-                    <CollapsibleSection title="檢測版本">
-                      <label htmlFor="inference-version">
-                        已完成版本
-                        <Choice
-                          id="inference-version"
-                          label="選用檢測版本"
-                          value={version?.id || ''}
-                          disabled={locked}
-                          onChange={(id) =>
-                            void action(async () => {
-                              const next = await api<Project>(
-                                `/projects/${project.id}/versions/${id}/activate`,
-                                'POST',
-                              );
-                              accept({ ...project, ...next });
-                              setSelected(null);
-                              setShown(null);
-                              setMessage('已載入檢測版本與完整流程設定');
-                            })
-                          }
-                          options={[
-                            {
-                              value: '',
-                              label: methodVersions.length
-                                ? '請選擇版本'
-                                : '尚無完成版本',
-                            },
-                            ...methodVersions.map((v) => ({
-                              value: v.id,
-                              label: `${v.name}${v.valid ? '' : '（無效）'}`,
-                            })),
-                          ]}
-                        />
-                      </label>
-                      {version && (
-                        <p className="muted">
-                          {time(version.created)} ·{' '}
-                          {version.recognition_only
-                            ? '僅辨識 UNSCORED'
-                            : '品質判定'}
-                          {version.reason && ` · ${version.reason}`}
-                        </p>
-                      )}
-                      {!version?.valid && (
-                        <p className="notice">
-                          {version?.reason ||
-                            '先到 Train 完成訓練與校準，並保存檢測版本。'}
-                        </p>
-                      )}
-                      <label htmlFor="inference-image">
-                        待測圖片
-                        <Choice
-                          id="inference-image"
-                          label="待測圖片"
-                          value={selectedImage}
-                          onChange={setSelectedImage}
-                          disabled={locked}
-                          options={[
-                            { value: '', label: '請選擇圖片' },
-                            ...project.images
-                              .filter((i) => i.id !== project.golden_id)
-                              .map((i) => ({ value: i.id, label: i.name })),
-                          ]}
-                        />
-                      </label>
+                <aside
+                  className="panel lifecycle-inspector"
+                  aria-label="節點操作"
+                >
+                  <PanelResizeHandle side="right" label="節點操作" />
+                  <div className="inspector-heading">
+                    <h2>
+                      {node && <NodeIcon kind={node.data.kind} />}
+                      {node ? labels[node.data.kind] : '節點操作'}
+                    </h2>
+                    {node && (
                       <StudioButton
-                        className="primary full"
-                        disabled={locked || !version?.valid || !selectedImage}
-                        onClick={() => void runInference()}
+                        className="secondary icon-button"
+                        aria-label="關閉節點操作"
+                        onClick={() => {
+                          setSelected(null);
+                          setShown(null);
+                        }}
                       >
-                        <Play size={16} />
-                        檢測目前圖片
+                        <X size={16} />
                       </StudioButton>
-                      <StudioButton
-                        className="secondary full"
-                        disabled={locked || !version?.valid || hasDrafts}
-                        onClick={() => void runInference('test')}
-                      >
-                        評估獨立測試集
-                      </StudioButton>
-                      <StudioButton
-                        className="secondary full"
-                        disabled={locked}
-                        onClick={() =>
-                          void action(async () => {
-                            const saved = await save(),
-                              recipe = version?.recipe;
-                            if (recipe) {
-                              const template = await api<Flow>(
-                                `/templates/${project.method}?mode=train${recipe.workflow.nodes.some((n) => n.data.kind === 'align') ? '&align=true' : ''}`,
-                              );
-                              const sourceWorkspace = {
-                                ...workspaceOf(recipe),
-                                workflow: template,
-                                training: {
-                                  ...defaultTraining,
-                                  ...version.config,
-                                },
-                              };
-                              await persist(
-                                {
-                                  ...saved,
-                                  ...sourceWorkspace,
-                                  mode: 'train',
-                                  workspaces: {
-                                    ...saved.workspaces,
-                                    [`${saved.method}:train`]: sourceWorkspace,
-                                  },
-                                },
-                                template,
-                              );
-                            } else
-                              await switchWorkspace(project.method, 'train');
-                            setSelected(null);
-                            setShown(null);
-                            setMessage(
-                              '已建立 Train 草稿，既有檢測版本保留不變。',
-                            );
-                          })
-                        }
-                      >
-                        <ArrowRight size={15} />
-                        {version
-                          ? '從此版本建立 Train 草稿'
-                          : '前往 Train 訓練'}
-                      </StudioButton>
-                    </CollapsibleSection>
-                  )}
-                  <CollapsibleSection
-                    title={node ? labels[node.data.kind] : '節點操作'}
-                  >
+                    )}
+                  </div>
+                  <div className="inspector-body">
                     {node ? (
                       <>
-                        <p>{nodeContracts[node.data.kind].description}</p>
-                        <dl className="node-contract">
-                          <dt>輸入</dt>
-                          <dd>{nodeContracts[node.data.kind].input}</dd>
-                          <dt>輸出</dt>
-                          <dd>{nodeContracts[node.data.kind].output}</dd>
-                        </dl>
                         {[
                           'input',
                           'train_input',
@@ -1337,7 +1436,8 @@ function Studio() {
                             modelMessage={health?.[project.method]?.message}
                             onUpload={() => uploadRef.current?.click()}
                             onFolder={() => folderRef.current?.click()}
-                            onRemove={setRemove}
+                            onRemove={(asset) => setRemove([asset])}
+                            onRemoveAll={setRemove}
                             onModelSettings={() => setTab('settings')}
                             onApply={async (changes) => {
                               let training = project.training;
@@ -1366,20 +1466,86 @@ function Studio() {
                             }}
                           />
                         )}
-                        <div className="toolbar">
+                        {!isTrain && node.data.kind === 'input' && (
+                          <div className="inference-input-controls">
+                            <label htmlFor="inference-image">
+                              待測圖片
+                              <Choice
+                                id="inference-image"
+                                label="待測圖片"
+                                value={selectedImage}
+                                onChange={setSelectedImage}
+                                disabled={locked}
+                                options={[
+                                  { value: '', label: '請選擇圖片' },
+                                  ...project.images
+                                    .filter((i) => i.id !== project.golden_id)
+                                    .map((i) => ({
+                                      value: i.id,
+                                      label: i.name,
+                                    })),
+                                ]}
+                              />
+                            </label>
+                            <StudioButton
+                              className="primary full"
+                              disabled={
+                                locked || !version?.valid || !selectedImage
+                              }
+                              onClick={() => void runInference()}
+                            >
+                              <Play size={16} />
+                              檢測目前圖片
+                            </StudioButton>
+                            <FlowImagePicker
+                              label="批次檢測圖片"
+                              images={project.images.filter(
+                                (image) => image.id !== project.golden_id,
+                              )}
+                              selected={project.image_sets.test}
+                              disabled={locked}
+                              onChange={(test) => {
+                                setProject({
+                                  ...project,
+                                  image_sets: { ...project.image_sets, test },
+                                });
+                                setDirty(true);
+                              }}
+                            />
+                            <StudioButton
+                              className="secondary full"
+                              disabled={locked || !version?.valid}
+                              onClick={() => void runInference('test')}
+                            >
+                              檢測選取圖片
+                            </StudioButton>
+                          </div>
+                        )}
+                        <div className="toolbar inspector-actions">
+                          {!(
+                            isTrain &&
+                            trainingNodeAction(node.data.kind) &&
+                            node.data.kind !== 'memory_bank'
+                          ) && (
+                            <StudioButton
+                              className="secondary"
+                              disabled={locked}
+                              onClick={() => void runUntil(node.id)}
+                            >
+                              <Play size={15} />
+                              執行至此
+                            </StudioButton>
+                          )}
                           <StudioButton
                             className="secondary"
-                            disabled={locked}
-                            onClick={() => void runUntil(node.id)}
+                            aria-expanded={shown === node.id}
+                            onClick={() =>
+                              setShown((current) =>
+                                current === node.id ? null : node.id,
+                              )
+                            }
                           >
-                            <Play size={15} />
-                            執行至此
-                          </StudioButton>
-                          <StudioButton
-                            className="secondary"
-                            onClick={() => setShown(node.id)}
-                          >
-                            顯示輸出
+                            {shown === node.id ? '收合輸出' : '顯示輸出'}
                           </StudioButton>
                           {isTrain && (
                             <StudioButton
@@ -1404,106 +1570,68 @@ function Studio() {
                             </StudioButton>
                           )}
                         </div>
-                        {!isTrain && (
-                          <p className="muted">
-                            ROI、模型與規則由檢測版本提供，需修改時請建立 Train
-                            草稿。
-                          </p>
+                        {!isTrain && node.data.kind !== 'input' && (
+                          <p className="muted">設定由檢測版本鎖定。</p>
                         )}
                       </>
                     ) : (
-                      <p>點選畫布或左側清單的節點，查看輸入、輸出及設定。</p>
+                      <p className="inspector-empty">點選節點以設定</p>
                     )}
-                  </CollapsibleSection>
-                  {isTrain && (
-                    <TrainingPanel
-                      key={`${project.id}:${project.method}`}
-                      project={{ ...project, workflow: flow }}
-                      artifacts={methodArtifacts}
-                      job={job}
-                      disabled={locked}
-                      hasDrafts={hasDrafts}
-                      prepare={save}
-                      onConfig={(training) => {
-                        setProject({ ...project, training });
-                        setFlow({
-                          ...flow,
-                          nodes: flow.nodes.map((n) =>
-                            n.data.kind === 'preprocess'
-                              ? {
-                                  ...n,
-                                  data: { ...n.data, size: training.size },
-                                }
-                              : n,
-                          ),
-                        });
-                        setDirty(true);
-                      }}
-                      onProject={(next) => accept({ ...project, ...next })}
-                      onJob={rememberJob}
-                      onBusyChange={(value) => {
-                        setBusy(value);
-                        actionLock.current = value;
-                      }}
-                      onRefresh={() => refreshResources()}
-                      onData={() => setTab('data')}
-                      onInference={() =>
-                        void action(() =>
-                          switchWorkspace(project.method, 'inference'),
-                        )
-                      }
-                    />
-                  )}
+                    {isTrain && (
+                      <TrainingPanel
+                        ref={trainingPanelRef}
+                        key={`${project.id}:${project.method}`}
+                        project={{ ...project, workflow: flow }}
+                        selectedKind={node?.data.kind ?? null}
+                        artifacts={methodArtifacts}
+                        job={job}
+                        disabled={locked}
+                        prepare={save}
+                        onConfig={(training) => {
+                          setProject({ ...project, training });
+                          setFlow({
+                            ...flow,
+                            nodes: flow.nodes.map((n) =>
+                              n.data.kind === 'preprocess'
+                                ? {
+                                    ...n,
+                                    data: { ...n.data, size: training.size },
+                                  }
+                                : n,
+                            ),
+                          });
+                          setDirty(true);
+                        }}
+                        onProject={(next) => accept({ ...project, ...next })}
+                        onArtifact={selectTrainingArtifact}
+                        onJob={rememberJob}
+                        onBusyChange={(value) => {
+                          setBusy(value);
+                          actionLock.current = value;
+                        }}
+                        onRefresh={() => refreshResources()}
+                        onImages={(image_sets) => {
+                          setProject({ ...project, image_sets });
+                          setDirty(true);
+                        }}
+                        onUpload={() => uploadRef.current?.click()}
+                        onCalibrationUpload={() =>
+                          calibrationUploadRef.current?.click()
+                        }
+                        onCalibrationFolder={() =>
+                          calibrationFolderRef.current?.click()
+                        }
+                        onInference={() =>
+                          void action(() =>
+                            switchWorkspace(project.method, 'inference'),
+                          )
+                        }
+                      />
+                    )}
+                  </div>
                 </aside>
               </ResizableWorkspace>
             </>
-          )}
-          {tab === 'data' && (
-            <AnnotationWorkspace
-              key={project.id + project.method}
-              project={project}
-              selectedId={selectedImage}
-              onSelect={setSelectedImage}
-              drafts={annotationDrafts}
-              onChange={(id, annotation) =>
-                setAnnotationDrafts((drafts) => {
-                  const next = { ...drafts };
-                  if (
-                    JSON.stringify(
-                      project.images.find((i) => i.id === id)?.annotation,
-                    ) === JSON.stringify(annotation)
-                  )
-                    delete next[id];
-                  else next[id] = annotation;
-                  return next;
-                })
-              }
-              onSave={async (id, annotation) => {
-                let saved = false;
-                await action(async () => {
-                  await api(
-                    `/projects/${project.id}/images/${id}`,
-                    'PUT',
-                    annotation,
-                  );
-                  await refreshDataset(project.id);
-                  setAnnotationDrafts((drafts) => {
-                    const next = { ...drafts };
-                    if (JSON.stringify(next[id]) === JSON.stringify(annotation))
-                      delete next[id];
-                    return next;
-                  });
-                  saved = true;
-                  setMessage('標註已保存');
-                });
-                return saved;
-              }}
-              onRemove={setRemove}
-              onUpload={() => uploadRef.current?.click()}
-              onFolder={() => folderRef.current?.click()}
-              busy={locked}
-              uploadProgress={uploadProgress}
-            />
           )}
           {tab === 'settings' && (
             <section className="lifecycle-settings">
@@ -1589,8 +1717,12 @@ function Studio() {
                         if (file.size > 200000)
                           throw Error('流程檔上限 200 KB');
                         const imported = JSON.parse(await file.text()) as Flow;
-                        await api('/validate', 'POST', { workflow: imported });
-                        changeFlow(imported);
+                        const checked = await api<{ workflow: Flow }>(
+                          '/validate',
+                          'POST',
+                          { workflow: imported },
+                        );
+                        changeFlow(checked.workflow);
                         setMessage('流程已匯入目前 Train 草稿');
                       });
                   }}
@@ -1663,7 +1795,7 @@ function Studio() {
             <DialogContent className="lifecycle-results-dialog">
               <DialogTitle>工作紀錄與檢測結果</DialogTitle>
               <DialogDescription>
-                每次工作保留執行快照、版本及個別圖片失敗原因；結果不會自動變成人工標註。
+                每次工作保留執行快照、版本及個別圖片失敗原因。
               </DialogDescription>
               <label htmlFor="history-job">
                 歷史工作
@@ -1783,8 +1915,7 @@ function Studio() {
                               alt={`${result.name} ${resultView}`}
                             />
                             <figcaption>
-                              {decisionLabel(result.decision)} · 品質答案{' '}
-                              {result.actual} · {result.ms} ms
+                              {decisionLabel(result.decision)} · {result.ms} ms
                             </figcaption>
                           </figure>
                           <p>
@@ -1861,9 +1992,15 @@ function Studio() {
         }}
       >
         <DialogContent>
-          <DialogTitle>移除這張資料集圖片？</DialogTitle>
+          <DialogTitle>
+            {remove && remove.length > 1
+              ? `全部刪除這 ${remove.length} 張圖片？`
+              : '移除這張資料集圖片？'}
+          </DialogTitle>
           <DialogDescription>
-            {remove?.name}{' '}
+            {remove?.length === 1
+              ? remove[0].name
+              : `清單中的 ${remove?.length || 0} 張圖片`}{' '}
             將從目前專案資料集移除。依賴此圖的訓練產物或校準可能失效。
           </DialogDescription>
           <div className="toolbar">
@@ -1877,21 +2014,17 @@ function Studio() {
                 void action(async () => {
                   if (!project || !remove) return;
                   await api(
-                    `/projects/${project.id}/images/${remove.id}`,
-                    'DELETE',
+                    `/projects/${project.id}/images/remove-batch`,
+                    'POST',
+                    { image_ids: remove.map((image) => image.id) },
                   );
                   const next = await refreshDataset(project.id);
                   setSelectedImage(next.images[0]?.id || '');
-                  setAnnotationDrafts((drafts) => {
-                    const copy = { ...drafts };
-                    delete copy[remove.id];
-                    return copy;
-                  });
                   setRemove(null);
                 })
               }
             >
-              移除圖片
+              {remove && remove.length > 1 ? '確認全部刪除' : '移除圖片'}
             </StudioButton>
           </div>
         </DialogContent>

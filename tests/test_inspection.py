@@ -109,16 +109,6 @@ def test_project_revision_conflict():
     assert client.put('/api/projects/'+p['id'],json=p).status_code==409
 
 
-def test_annotations_export_and_group_leakage():
-    p=new_demo();pid=p['id'];image=p['images'][1];ann=image['annotation']
-    ann['boxes']=[{'x':.2,'y':.3,'w':.1,'h':.2,'label':'刮痕'}]
-    r=client.put(f'/api/projects/{pid}/images/{image["id"]}',json=ann);assert r.status_code==200
-    test_image=p['images'][-1];test_ann=test_image['annotation'];test_ann['group']=ann['group']
-    assert client.put(f'/api/projects/{pid}/images/{test_image["id"]}',json=test_ann).status_code==422
-    r=client.get(f'/api/projects/{pid}/export');assert r.status_code==200
-    with zipfile.ZipFile(io.BytesIO(r.content)) as z:
-        coco=json.loads(z.read('coco.json'));assert coco['annotations'][0]['bbox']==[96.,96.,48.,64.]
-        assert len(coco['images'])==7
 
 
 def test_upload_decode_duplicate_and_golden_removal():

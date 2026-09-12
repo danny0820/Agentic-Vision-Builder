@@ -16,7 +16,7 @@ def sample(tmp_path, index, split, label='normal', *, boxes=None, reviewed=True)
     image[:, -8:] = (255, 0, 0)
     path = tmp_path / f'input-{index}.png'
     cv2.imwrite(str(path), image)
-    return {'id': str(index), 'image_path': str(path), 'split': split, 'annotation': {
+    return {'id': str(index), 'image_path': str(path), 'split': split, 'target': {
         'label': 'unknown', 'classification_label': label,
         'detection_reviewed': reviewed, 'boxes': boxes or [],
     }}
@@ -55,7 +55,7 @@ def test_training_never_reuses_test_or_other_splits(tmp_path, bad_split):
 
 def test_quality_does_not_substitute_for_missing_classification_label(tmp_path):
     samples = classifier_samples(tmp_path)
-    samples[0]['annotation'].update(label='OK', classification_label=None)
+    samples[0]['target'].update(label='OK', classification_label=None)
     with pytest.raises(ValueError, match='明確類別'):
         prepare_dataset('classifier', samples, tmp_path / 'dataset', {'size': 64})
 
@@ -96,17 +96,17 @@ def test_detector_box_mapping_and_explicit_negative_export(tmp_path):
     assert data['counts']['per_class']['../scratch: 瑕疵'] == {'train': 1, 'validation': 1}
 
 
-def test_unreviewed_empty_boxes_are_not_negative_samples(tmp_path):
+def test_missing_boxes_are_not_implicit_negative_samples(tmp_path):
     samples = detection_samples(tmp_path)
-    samples[1]['annotation']['detection_reviewed'] = False
-    with pytest.raises(ValueError, match='未審核空框不是負樣本'):
+    del samples[1]['target']['boxes']
+    with pytest.raises(ValueError, match='必須提供 boxes'):
         prepare_dataset('detector', samples, tmp_path / 'dataset', {'size': 64})
 
 
 @pytest.mark.parametrize('change', [{'x': -.01}, {'w': 0}, {'h': float('nan')}, {'x': .9}, {'label': ''}])
 def test_invalid_roi_boxes_fail_before_dataset_is_written(tmp_path, change):
     samples = detection_samples(tmp_path)
-    samples[0]['annotation']['boxes'][0].update(change)
+    samples[0]['target']['boxes'][0].update(change)
     output = tmp_path / 'dataset'
     with pytest.raises(ValueError):
         prepare_dataset('detector', samples, output, {'size': 64})

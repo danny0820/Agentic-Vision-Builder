@@ -12,6 +12,8 @@ import {
 import StudioButton from '@/components/studio-button';
 import { Choice } from '@/components/inspection-controls';
 import RegionEditor from '@/components/region-editor';
+import FlowImagePicker from '@/components/flow-image-picker';
+import { reconcileImageSets } from '@/lib/training-flow';
 import ResizableWorkspace, {
   PanelResizeHandle,
 } from '@/components/resizable-workspace';
@@ -25,7 +27,7 @@ import {
 } from '@/lib/inspection';
 
 type ProjectChanges = Partial<
-  Pick<Project, 'golden_id' | 'roi' | 'template_roi'>
+  Pick<Project, 'golden_id' | 'roi' | 'template_roi' | 'image_sets'>
 >;
 export type NodeOperationChanges = {
   project: ProjectChanges;
@@ -42,24 +44,25 @@ type Props = {
   onUpload: () => void;
   onFolder: () => void;
   onRemove: (asset: Asset) => void;
+  onRemoveAll: (assets: Asset[]) => void;
   onModelSettings: () => void;
   onApply: (changes: NodeOperationChanges) => Promise<void>;
 };
 
 const taskNames: Partial<Record<Kind, string>> = {
-  input: '選擇與上傳圖片',
-  reference: '選擇正常參考圖',
-  crop: '選圖與框選 ROI',
-  align: '框選定位模板',
-  patchcore: '查看 PatchCore 設定',
-  train_input: '選擇與上傳訓練圖片',
-  preprocess: '設定模型前處理',
-  pixel_compare: '設定像素比對',
-  detector: '查看物件偵測模型',
-  classifier: '查看分類模型',
-  detection_filter: '設定信心與類別篩選',
-  detection_decision: '設定瑕疵與數量規則',
-  classification_decision: '設定分類品質規則',
+  input: '管理檢測圖片',
+  reference: '選擇參考圖',
+  crop: '框選 ROI',
+  align: '框選模板',
+  patchcore: '模型設定',
+  train_input: '管理訓練圖片',
+  preprocess: '前處理設定',
+  pixel_compare: '比對設定',
+  detector: '模型設定',
+  classifier: '模型設定',
+  detection_filter: '篩選設定',
+  detection_decision: '判定規則',
+  classification_decision: '判定規則',
 };
 
 export default function NodeOperationDialog(props: Props) {
@@ -74,10 +77,10 @@ export default function NodeOperationDialog(props: Props) {
           ? '已設定定位模板'
           : '尚未框選定位模板'
         : ['input', 'train_input'].includes(node.data.kind)
-          ? `資料集共 ${project.images.length} 張圖片`
+          ? `已選 ${project.image_sets[node.data.kind === 'train_input' ? 'train' : 'test'].length} 張圖片`
           : node.data.kind === 'reference'
             ? `參考圖：${project.images.find((i) => i.id === project.golden_id)?.name || '尚未選擇'}`
-            : '在操作視窗中設定此節點的參數。';
+            : null;
   return (
     <Dialog
       open={open}
@@ -93,18 +96,18 @@ export default function NodeOperationDialog(props: Props) {
         <Maximize2 size={16} />
         {taskNames[node.data.kind] || '開啟節點操作'}
       </DialogTrigger>
-      <p className="muted operation-summary">{summary}</p>
+      {summary && <p className="muted operation-summary">{summary}</p>}
       <DialogContent
-        className={`node-operation-dialog ${['crop', 'align', 'input'].includes(node.data.kind) ? 'operation-wide' : ''}`}
+        className={`node-operation-dialog ${['crop', 'align', 'input', 'train_input'].includes(node.data.kind) ? 'operation-wide' : ''}`}
         showCloseButton={!saving}
       >
-        <DialogTitle>{labels[node.data.kind]} · 操作視窗</DialogTitle>
+        <DialogTitle>{labels[node.data.kind]}</DialogTitle>
         <DialogDescription>
           {node.data.kind === 'crop'
-            ? '選擇圖片，在大圖上拖曳框選檢查範圍。ROI 會以相同比例套用到流程中的圖片。'
+            ? '拖曳框選檢查範圍，ROI 依比例套用至流程圖片。'
             : node.data.kind === 'align'
-              ? '在正常定位參考圖上框選穩定特徵。此定位只校正平移，不處理旋轉或透視。'
-              : '完成設定後按「套用並保存」。取消或關閉視窗會捨棄本次設定變更。'}
+              ? '在參考圖上框選定位特徵，僅校正平移。'
+              : '完成後套用設定。'}
         </DialogDescription>
         {open && (
           <OperationForm
@@ -129,6 +132,7 @@ function OperationForm({
   onUpload,
   onFolder,
   onRemove,
+  onRemoveAll,
   onModelSettings,
   onApply,
   saving,
@@ -146,6 +150,14 @@ function OperationForm({
     (image) => image.id !== project.golden_id,
   );
   const [data, setData] = useState(() => ({ ...node.data }));
+  const [initialSets] = useState(project.image_sets);
+  const [draftSets, setImageSets] = useState(project.image_sets);
+  const imageSets = reconcileImageSets(
+    initialSets,
+    draftSets,
+    project.image_sets,
+    project.images.map((i) => i.id),
+  );
   const [goldenId, setGoldenId] = useState(project.golden_id || '');
   const [imageId, setImageId] = useState(
     spatial
@@ -165,9 +177,7 @@ function OperationForm({
   const image = project.images.find(
     (i) => i.id === (usesGolden ? goldenId : imageId),
   );
-  const references = project.images.filter(
-    (i) => i.annotation.label === 'OK' && i.annotation.split === 'reference',
-  );
+  const references = project.images;
   const locked = saving || disabled;
   const px =
     image && rect
@@ -206,6 +216,8 @@ function OperationForm({
     setError('');
     setSaving(true);
     const patch: ProjectChanges = {};
+    if (kind === 'train_input' || kind === 'input')
+      patch.image_sets = imageSets;
     if (usesGolden)
       patch.golden_id = project.images.some((asset) => asset.id === goldenId)
         ? goldenId
@@ -258,7 +270,7 @@ function OperationForm({
           ...references.map((i) => ({ value: i.id, label: i.name })),
         ]}
       />
-      <small>僅顯示已標為 OK 且分組為「正常參考」的圖片。</small>
+      <small>請選擇正常圖片作為定位基準。</small>
     </label>
   );
 
@@ -314,7 +326,7 @@ function OperationForm({
             ) : (
               <div className="operation-empty">
                 {kind === 'align'
-                  ? '請先到資料與標註將一張正常圖片切分為「正常參考」，再選擇並框選定位模板。'
+                  ? '請先匯入正常參考圖片，再選擇並框選定位模板。'
                   : '尚無可框選圖片。請先從影像輸入節點上傳圖片。'}
               </div>
             )}
@@ -405,6 +417,20 @@ function OperationForm({
       ) : ['input', 'train_input'].includes(kind) ? (
         <ResizableWorkspace className="operation-input-layout">
           <section className="operation-gallery">
+            <FlowImagePicker
+              label={kind === 'train_input' ? '正常訓練圖片' : '批次檢測圖片'}
+              images={previewImages}
+              selected={
+                kind === 'train_input' ? imageSets.train : imageSets.test
+              }
+              disabled={locked}
+              onChange={(ids) =>
+                setImageSets({
+                  ...imageSets,
+                  [kind === 'train_input' ? 'train' : 'test']: ids,
+                })
+              }
+            />
             <PanelResizeHandle side="left" label="圖片清單" />
             <div className="operation-buttons">
               <StudioButton
@@ -424,7 +450,21 @@ function OperationForm({
               >
                 上傳資料夾
               </StudioButton>
+              <StudioButton
+                type="button"
+                className="danger-quiet"
+                disabled={locked || !project.images.length}
+                onClick={() => onRemoveAll(project.images)}
+              >
+                <Trash2 size={16} />
+                全部刪除
+              </StudioButton>
             </div>
+            {kind === 'train_input' && (
+              <p className="muted">
+                上傳的圖片會自動加入正常訓練清單，不需要逐張勾選。
+              </p>
+            )}
             {uploadProgress && (
               <output aria-live="polite">{uploadProgress}</output>
             )}
@@ -442,7 +482,7 @@ function OperationForm({
                     <span>
                       {i.name}
                       <small>
-                        {i.annotation.label} · {i.width} × {i.height}
+                        {i.width} × {i.height}
                       </small>
                     </span>
                   </button>
@@ -476,7 +516,8 @@ function OperationForm({
       ) : (
         <div className="operation-fields">
           {usesGolden && referencePicker}
-          {modelMessage && <p className="muted">{modelMessage}</p>}
+          {['patchcore', 'detector', 'classifier'].includes(kind) &&
+            modelMessage && <p className="muted">{modelMessage}</p>}
           {['detector', 'classifier'].includes(kind) && (
             <StudioButton
               type="button"
@@ -597,11 +638,9 @@ function OperationForm({
         </div>
       )}
       <footer className="operation-footer">
-        <p>
-          {kind === 'input'
-            ? '上傳會立即加入資料集；選圖只改變預覽起始圖片，執行會處理全部圖片。'
-            : '按套用後保存設定；關閉或取消不會變更原設定。'}
-        </p>
+        {['input', 'train_input'].includes(kind) && (
+          <p>圖片上傳與刪除立即生效；選取清單於套用後保存。</p>
+        )}
         <div className="operation-buttons">
           <StudioButton
             type="button"

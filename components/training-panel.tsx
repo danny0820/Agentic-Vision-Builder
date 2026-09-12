@@ -1,10 +1,26 @@
 'use client';
 /* eslint-disable next/no-img-element -- Calibration previews are local generated inspection images. */
-import { useEffect, useRef, useState } from 'react';
+import {
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type Ref,
+} from 'react';
 import { Play, Upload, Save, CheckCircle2, Database } from 'lucide-react';
 import { Choice } from '@/components/inspection-controls';
 import StudioButton from '@/components/studio-button';
 import CollapsibleSection from '@/components/collapsible-section';
+import FlowImagePicker from '@/components/flow-image-picker';
+import {
+  patchcoreTrainingIssue,
+  latestTrainingArtifactId,
+  latestCalibration,
+  trainingRecipeIssue,
+  calibrationImageIssue,
+  trainingNodeAction,
+  type TrainingNodeAction,
+} from '@/lib/training-flow';
 import {
   api,
   defaultTraining,
@@ -15,28 +31,58 @@ import {
   type TrainingConfig,
   type InspectionVersion,
   type Report,
+  type ImageSets,
+  type QualityRules,
+  type Kind,
 } from '@/lib/inspection';
 
+export type TrainingPanelHandle = {
+  run: (action: TrainingNodeAction) => void;
+};
+
 type Props = {
+  ref?: Ref<TrainingPanelHandle>;
+  selectedKind: Kind | null;
   project: Project;
   artifacts: TrainingArtifact[];
   job: Job | null;
   disabled: boolean;
-  hasDrafts: boolean;
   prepare: () => Promise<Project>;
   onConfig: (config: TrainingConfig) => void;
   onProject: (project: Project) => void;
   onJob: (job: Job) => void;
+  onArtifact: (id: string) => void;
   onRefresh: () => Promise<void>;
-  onData: () => void;
+  onImages: (sets: ImageSets) => void;
+  onUpload: () => void;
+  onCalibrationUpload: () => void;
+  onCalibrationFolder: () => void;
   onInference: () => void;
   onBusyChange: (busy: boolean) => void;
 };
 
-export default function TrainingPanel(props: Props) {
-  const { project, artifacts, job } = props;
+export default function TrainingPanel({ ref, ...props }: Props) {
+  const { project, artifacts, job, selectedKind } = props;
+  const selectedAction = selectedKind ? trainingNodeAction(selectedKind) : null;
+  const supervisedTraining =
+    selectedKind === 'train_classifier' || selectedKind === 'train_detector';
+  const showDataset =
+    selectedKind === 'train_input' && project.method !== 'patchcore';
+  const showFeatureSettings =
+    selectedKind === 'feature_extract' ||
+    selectedKind === 'train_patchcore' ||
+    supervisedTraining;
+  const showCoresetSettings =
+    selectedKind === 'coreset' || selectedKind === 'train_patchcore';
+  const showTraining = showFeatureSettings || showCoresetSettings;
+  const showArtifact =
+    selectedKind === 'memory_bank' ||
+    selectedKind === 'train_patchcore' ||
+    supervisedTraining ||
+    selectedKind === 'validation' ||
+    selectedKind === 'publish';
   const config = { ...defaultTraining, ...project.training };
-  const persisted =
+  const projectCalibration =
     project.calibration &&
     (project.calibration.method === project.method ||
       project.jobs.some(
@@ -50,17 +96,49 @@ export default function TrainingPanel(props: Props) {
       ))
       ? project.calibration
       : null;
-  const initialRules = persisted?.rules;
-  const [selectedArtifact, setSelectedArtifact] = useState(
-    persisted?.artifact_id || '',
+  const [selectedArtifact, setSelectedArtifact] = useState(() =>
+    latestTrainingArtifactId(project),
   );
   const artifact = selectedArtifact
     ? artifacts.find((a) => a.id === selectedArtifact)
     : artifacts.find((a) => a.status === 'ready');
+  const [calibrationSelection, setCalibrationJobId] = useState<string | null>(
+    null,
+  );
+  const restoredCalibration = latestCalibration(
+    project,
+    artifact?.id || selectedArtifact,
+  );
+  const calibrationJobId =
+    calibrationSelection ?? restoredCalibration?.id ?? '';
+  const activeCalibration =
+    job?.id === calibrationJobId
+      ? job
+      : project.jobs.find((j) => j.id === calibrationJobId) || null;
+  const persisted =
+    activeCalibration?.calibration ||
+    (projectCalibration?.artifact_id === (artifact?.id || selectedArtifact)
+      ? projectCalibration
+      : null);
+  const initialRules = persisted?.rules;
   const [busy, setBusy] = useState(false);
   const actionLock = useRef(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [feedbackAction, setFeedbackAction] =
+    useState<TrainingNodeAction | null>(null);
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  const trainSection = useRef<HTMLDetailsElement>(null);
+  const calibrationSection = useRef<HTMLDetailsElement>(null);
+  const publishSection = useRef<HTMLDetailsElement>(null);
+  const versionNameRef = useRef<HTMLInputElement>(null);
+  const completedTraining = useRef<string | null>(
+    job?.kind === 'training' && job.status === 'completed' ? job.id : null,
+  );
+  const trainingIssue =
+    project.method === 'patchcore'
+      ? patchcoreTrainingIssue(project.image_sets.train)
+      : null;
   const [threshold, setThreshold] = useState(
     initialRules?.threshold ?? project.threshold,
   );
@@ -88,9 +166,6 @@ export default function TrainingPanel(props: Props) {
     initialRules?.decision_enabled ?? true,
   );
   const [versionName, setVersionName] = useState('');
-  const [calibrationJobId, setCalibrationJobId] = useState(
-    persisted?.job_id || '',
-  );
   const [report, setReport] = useState<Report | null>(
     persisted?.report || null,
   );
@@ -112,10 +187,15 @@ export default function TrainingPanel(props: Props) {
     decision_enabled: decisionEnabled,
   };
   const rulesKey = JSON.stringify(rules);
-  const activeCalibration =
-    job?.id === calibrationJobId
-      ? job
-      : project.jobs.find((j) => j.id === calibrationJobId) || null;
+  const recipeIssue =
+    project.method === 'patchcore'
+      ? trainingRecipeIssue(project, artifact)
+      : null;
+  const calibrationIssue = calibrationImageIssue(
+    project.image_sets.calibration,
+    project.images,
+    artifact,
+  );
   const matchesPersistedRules =
     initialRules &&
     Object.entries(rules).every(
@@ -148,20 +228,18 @@ export default function TrainingPanel(props: Props) {
     (report?.results || activeCalibration?.results || []).find(
       (r) => r.image_id === selectedImage,
     ) || (report?.results || activeCalibration?.results || [])[0];
-  const counts = ['train', 'validation', 'calibration', 'test'].map(
-    (split) => ({
-      split,
-      count: project.images.filter((i) => i.annotation.split === split).length,
-    }),
-  );
 
-  async function action(fn: () => Promise<void>) {
+  async function action(
+    fn: () => Promise<void>,
+    scope: TrainingNodeAction | null = selectedAction,
+  ) {
     if (actionLock.current || props.disabled) return;
     actionLock.current = true;
     setBusy(true);
     props.onBusyChange(true);
     setError('');
     setNotice('');
+    setFeedbackAction(scope);
     try {
       await fn();
     } catch (e) {
@@ -172,7 +250,126 @@ export default function TrainingPanel(props: Props) {
       props.onBusyChange(false);
     }
   }
-  const completedCalibration = activeCalibration?.status === 'completed';
+
+  function reveal(section: HTMLDetailsElement | null) {
+    if (!section) return;
+    section.open = true;
+    section.scrollIntoView({ block: 'nearest' });
+  }
+
+  async function startTraining() {
+    if (trainingIssue) throw Error(trainingIssue);
+    const saved = await props.prepare();
+    const next = await api<Job>(`/projects/${saved.id}/train`, 'POST', {
+      method: saved.method,
+      config: saved.training,
+    });
+    props.onJob(next);
+    setNotice('訓練已啟動。');
+  }
+
+  async function runCalibration() {
+    if (!artifact || artifact.status !== 'ready') {
+      throw Error('尚無可用訓練產物。請先完成建庫／訓練，再執行校準。');
+    }
+    if (calibrationIssue) throw Error(calibrationIssue);
+    await props.prepare();
+    const next = await api<Job>(
+      `/projects/${project.id}/calibration-runs`,
+      'POST',
+      {
+        artifact_id: artifact.id,
+      },
+    );
+    setCalibrationJobId(next.id);
+    setReport(null);
+    props.onJob(next);
+    setNotice('校準已啟動。');
+  }
+
+  async function publishVersion() {
+    if (!artifact || artifact.status !== 'ready') {
+      throw Error('尚無可用訓練產物。請先完成建庫／訓練。');
+    }
+    if (!canPublish) {
+      reveal(calibrationSection.current);
+      throw Error(
+        '請先執行校準集，確認結果並按「保存校準與品質規則」，再保存檢測版本。',
+      );
+    }
+    if (!versionName.trim()) {
+      setNotice('請輸入版本名稱，再按「保存檢測版本」。');
+      reveal(publishSection.current);
+      versionNameRef.current?.focus();
+      return;
+    }
+    const version = await api<InspectionVersion>(
+      `/projects/${project.id}/versions`,
+      'POST',
+      {
+        artifact_id: artifact.id,
+        name: versionName.trim(),
+        ...(calibrated ? { calibration_job_id: calibrationJobId } : {}),
+        recognition_only: noQuality,
+        rules,
+      },
+    );
+    await props.onRefresh();
+    setNotice(`版本「${version.name}」已保存。切換 Inference 選用此版本。`);
+  }
+
+  useImperativeHandle(ref, () => ({
+    run: (stage) => {
+      if (locked) return;
+      reveal(
+        stage === 'train'
+          ? trainSection.current
+          : stage === 'calibrate'
+            ? calibrationSection.current
+            : publishSection.current,
+      );
+      void action(
+        stage === 'train'
+          ? startTraining
+          : stage === 'calibrate'
+            ? runCalibration
+            : publishVersion,
+        stage,
+      );
+    },
+  }));
+
+  useEffect(() => {
+    if (error && feedbackAction === selectedAction) {
+      errorRef.current?.focus();
+      errorRef.current?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [error, feedbackAction, selectedAction]);
+
+  const onArtifact = props.onArtifact;
+  useEffect(() => {
+    onArtifact(artifact?.id || '');
+  }, [artifact?.id, onArtifact]);
+
+  useEffect(() => {
+    if (
+      job?.kind === 'training' &&
+      job.method === project.method &&
+      job.status === 'completed' &&
+      job.artifact_id &&
+      completedTraining.current !== job.id
+    ) {
+      completedTraining.current = job.id;
+      setSelectedArtifact(job.artifact_id);
+      setCalibrationJobId('');
+      setReport(null);
+    }
+  }, [job, project.method]);
+
+  const completedCalibration =
+    activeCalibration?.status === 'completed' &&
+    activeCalibration.artifact_id === artifact?.id &&
+    !activeCalibration.results.some((r) => r.error);
   useEffect(() => {
     if (!calibrationJobId || !completedCalibration) return;
     const controller = new AbortController();
@@ -187,7 +384,10 @@ export default function TrainingPanel(props: Props) {
           if (!controller.signal.aborted) setReport(value);
         })
         .catch((e) => {
-          if (!controller.signal.aborted) setError(String(e));
+          if (!controller.signal.aborted) {
+            setFeedbackAction('calibrate');
+            setError(String(e));
+          }
         });
     }, 300);
     return () => {
@@ -203,564 +403,573 @@ export default function TrainingPanel(props: Props) {
     props.onConfig({ ...config, [key]: value });
   }
 
+  function selectArtifact(value: string) {
+    const restored = latestCalibration(project, value);
+    const saved =
+      restored?.calibration ||
+      (projectCalibration?.artifact_id === value ? projectCalibration : null);
+    const next: Partial<QualityRules> = saved?.rules || {};
+    setSelectedArtifact(value);
+    setCalibrationJobId(null);
+    setReport(saved?.report || null);
+    setSelectedImage('');
+    setThreshold(next.threshold ?? project.threshold);
+    setPixelThreshold(next.pixel_threshold ?? project.pixel_threshold);
+    setMinArea(next.min_area ?? project.min_area);
+    setNormalClasses((next.normal_classes || ['OK', 'normal']).join(', '));
+    setClassNames((next.class_names || []).join(', '));
+    setConfidence(next.confidence ?? 0.25);
+    setExpectedCount(next.expected_count ?? -1);
+    setDecisionEnabled(next.decision_enabled ?? true);
+  }
+
+  // Keep job state and the imperative runner alive as the node selection changes.
+  if (!showDataset && !showTraining && !showArtifact) return null;
+
   return (
-    <section className="training-panel" aria-label="訓練、校準與版本發布">
-      <div className="lifecycle-steps" aria-label="版本建立階段">
-        <span className="current">1 訓練</span>
-        <span className={artifact ? 'current' : ''}>2 校準</span>
-        <span className={canPublish ? 'current' : ''}>3 保存版本</span>
-      </div>
-      {error && (
-        <p role="alert" className="notice error">
+    <section className="training-panel" aria-label="節點設定">
+      {error && feedbackAction === selectedAction && (
+        <p ref={errorRef} tabIndex={-1} role="alert" className="notice error">
           {error}
         </p>
       )}
-      {notice && <output className="notice">{notice}</output>}
-      <CollapsibleSection title="訓練資料與設定">
-        <div className="dataset-counts">
-          {counts.map(({ split, count }) => (
-            <span key={split}>
-              <strong>{count}</strong>
-              {
-                {
-                  train: '訓練',
-                  validation: '驗證',
-                  calibration: '校準',
-                  test: '測試',
-                }[split]
-              }
-              張
-            </span>
-          ))}
-        </div>
-        <p className="muted">
-          {project.method === 'patchcore'
-            ? '僅使用 train 中已審核 OK 的圖片建庫。WideResNet50-2 權重保持凍結。'
-            : project.method === 'classifier'
-              ? '訓練與驗證圖片需有整圖分類標籤；使用 validation 選擇最佳 checkpoint。'
-              : '訓練與驗證圖片需完成物件框審核；無物件圖片也要確認。'}
-          相同零件／群組不可跨資料切分。
-        </p>
-        <StudioButton
-          className="secondary full"
-          disabled={locked}
-          onClick={props.onData}
-        >
-          管理資料與標註
-        </StudioButton>
-        {props.hasDrafts && (
-          <p className="notice">尚有未保存的標註，請先儲存再訓練。</p>
-        )}
-        <label>
-          本機初始權重路徑
-          <input
-            value={config.model_path}
-            disabled={locked}
-            onChange={(e) => update('model_path', e.target.value)}
-            placeholder="留空使用本機已設定的模型"
-          />
-        </label>
-        <div className="training-fields">
+      {notice && feedbackAction === selectedAction && (
+        <output className="notice">{notice}</output>
+      )}
+      {showDataset && (
+        <CollapsibleSection title="訓練資料">
           <label>
-            輸入尺寸
+            外部訓練資料集 JSON 路徑
             <input
-              type="number"
-              min="64"
-              max="1024"
-              step="32"
-              value={config.size}
+              value={config.dataset_path}
               disabled={locked}
-              onChange={(e) => update('size', Number(e.target.value))}
+              placeholder="例如 C:/datasets/part/training.json"
+              onChange={(event) => update('dataset_path', event.target.value)}
             />
+            <small>包含圖片路徑、train／validation 分組與類別或物件框。</small>
           </label>
-          <label htmlFor="training-device">
-            運算裝置
-            <Choice
-              id="training-device"
-              value={config.device}
-              disabled={locked}
-              label="訓練運算裝置"
-              onChange={(v) => update('device', v)}
-              options={[
-                { value: 'cpu', label: 'CPU' },
-                { value: 'cuda', label: 'CUDA GPU' },
-              ]}
-            />
-          </label>
-          {project.method === 'patchcore' ? (
-            <>
+        </CollapsibleSection>
+      )}
+      {showTraining && (
+        <CollapsibleSection
+          ref={trainSection}
+          title={selectedKind === 'coreset' ? '抽樣設定' : '訓練設定'}
+        >
+          {trainingIssue && <p className="notice">{trainingIssue}</p>}
+          {showFeatureSettings && (
+            <label>
+              本機初始權重路徑
+              <input
+                value={config.model_path}
+                disabled={locked}
+                onChange={(e) => update('model_path', e.target.value)}
+                placeholder="留空使用本機已設定的模型"
+              />
+            </label>
+          )}
+          <div className="training-fields">
+            {showFeatureSettings && (
+              <>
+                <label>
+                  輸入尺寸
+                  <input
+                    type="number"
+                    min="64"
+                    max="1024"
+                    step="32"
+                    value={config.size}
+                    disabled={locked}
+                    onChange={(e) => update('size', Number(e.target.value))}
+                  />
+                </label>
+                <label htmlFor="training-device">
+                  運算裝置
+                  <Choice
+                    id="training-device"
+                    value={config.device}
+                    disabled={locked}
+                    label="訓練運算裝置"
+                    onChange={(v) => update('device', v)}
+                    options={[
+                      { value: 'cpu', label: 'CPU' },
+                      { value: 'cuda', label: 'CUDA GPU' },
+                    ]}
+                  />
+                </label>
+              </>
+            )}
+            {showCoresetSettings && (
+              <>
+                <label>
+                  Coreset 比例
+                  <input
+                    type="number"
+                    min="0.001"
+                    max="1"
+                    step="0.01"
+                    value={config.coreset_ratio}
+                    disabled={locked}
+                    onChange={(e) =>
+                      update('coreset_ratio', Number(e.target.value))
+                    }
+                  />
+                </label>
+                <label>
+                  記憶庫向量上限
+                  <input
+                    type="number"
+                    min="1"
+                    max="50000"
+                    step="100"
+                    value={config.max_vectors}
+                    disabled={locked}
+                    onChange={(e) =>
+                      update('max_vectors', Number(e.target.value))
+                    }
+                  />
+                </label>
+              </>
+            )}
+            {supervisedTraining && (
+              <>
+                <label>
+                  Epochs
+                  <input
+                    type="number"
+                    min="1"
+                    max="1000"
+                    value={config.epochs}
+                    disabled={locked}
+                    onChange={(e) => update('epochs', Number(e.target.value))}
+                  />
+                </label>
+                <label>
+                  Batch size
+                  <input
+                    type="number"
+                    min="1"
+                    max="256"
+                    value={config.batch}
+                    disabled={locked}
+                    onChange={(e) => update('batch', Number(e.target.value))}
+                  />
+                </label>
+                <label>
+                  Learning rate
+                  <input
+                    type="number"
+                    min="0.000001"
+                    max="1"
+                    step="0.0001"
+                    value={config.learning_rate}
+                    disabled={locked}
+                    onChange={(e) =>
+                      update('learning_rate', Number(e.target.value))
+                    }
+                  />
+                </label>
+                <label>
+                  Early stopping patience
+                  <input
+                    type="number"
+                    min="0"
+                    max="1000"
+                    value={config.patience}
+                    disabled={locked}
+                    onChange={(e) => update('patience', Number(e.target.value))}
+                  />
+                </label>
+              </>
+            )}
+            {(showCoresetSettings || supervisedTraining) && (
               <label>
-                Coreset 比例
-                <input
-                  type="number"
-                  min="0.001"
-                  max="1"
-                  step="0.01"
-                  value={config.coreset_ratio}
-                  disabled={locked}
-                  onChange={(e) =>
-                    update('coreset_ratio', Number(e.target.value))
-                  }
-                />
-              </label>
-              <label>
-                記憶庫向量上限
-                <input
-                  type="number"
-                  min="1"
-                  max="50000"
-                  step="100"
-                  value={config.max_vectors}
-                  disabled={locked}
-                  onChange={(e) =>
-                    update('max_vectors', Number(e.target.value))
-                  }
-                />
-              </label>
-            </>
-          ) : (
-            <>
-              <label>
-                Epochs
-                <input
-                  type="number"
-                  min="1"
-                  max="1000"
-                  value={config.epochs}
-                  disabled={locked}
-                  onChange={(e) => update('epochs', Number(e.target.value))}
-                />
-              </label>
-              <label>
-                Batch size
-                <input
-                  type="number"
-                  min="1"
-                  max="256"
-                  value={config.batch}
-                  disabled={locked}
-                  onChange={(e) => update('batch', Number(e.target.value))}
-                />
-              </label>
-              <label>
-                Learning rate
-                <input
-                  type="number"
-                  min="0.000001"
-                  max="1"
-                  step="0.0001"
-                  value={config.learning_rate}
-                  disabled={locked}
-                  onChange={(e) =>
-                    update('learning_rate', Number(e.target.value))
-                  }
-                />
-              </label>
-              <label>
-                Early stopping patience
+                隨機種子
                 <input
                   type="number"
                   min="0"
-                  max="1000"
-                  value={config.patience}
+                  step="1"
+                  value={config.seed}
                   disabled={locked}
-                  onChange={(e) => update('patience', Number(e.target.value))}
+                  onChange={(e) => update('seed', Number(e.target.value))}
                 />
               </label>
-            </>
+            )}
+          </div>
+          <StudioButton
+            className="primary full"
+            disabled={locked || !!trainingIssue}
+            onClick={() => void action(startTraining)}
+          >
+            <Play size={16} />
+            {project.method === 'patchcore'
+              ? '開始建立 Memory Bank'
+              : '開始本機訓練'}
+          </StudioButton>
+          {supervisedTraining && (
+            <StudioButton
+              className="secondary full"
+              disabled={locked || !config.model_path.trim()}
+              onClick={() =>
+                void action(async () => {
+                  const saved = await props.prepare();
+                  const imported = await api<TrainingArtifact | Job>(
+                    `/projects/${saved.id}/import-model`,
+                    'POST',
+                    { method: saved.method, model_path: config.model_path },
+                  );
+                  if ('results' in imported) props.onJob(imported);
+                  else setSelectedArtifact(imported.id);
+                  await props.onRefresh();
+                  setNotice('模型已送入匯入驗證流程，完成後可設定校準。');
+                })
+              }
+            >
+              <Upload size={16} />
+              匯入外部已訓練模型並驗證
+            </StudioButton>
           )}
-          <label>
-            隨機種子
-            <input
-              type="number"
-              min="0"
-              step="1"
-              value={config.seed}
+        </CollapsibleSection>
+      )}
+      {showArtifact && (
+        <CollapsibleSection title="訓練產物">
+          <label htmlFor="training-artifact">
+            選擇產物
+            <Choice
+              id="training-artifact"
+              label="訓練產物"
+              value={artifact?.id || ''}
               disabled={locked}
-              onChange={(e) => update('seed', Number(e.target.value))}
+              onChange={selectArtifact}
+              options={[
+                { value: '', label: '尚無可用訓練產物' },
+                ...artifacts.map((a) => ({
+                  value: a.id,
+                  label: `${a.id.slice(0, 8)} · ${a.status === 'ready' ? '已完成' : '無效'} · ${new Date(a.created * 1000).toLocaleString()}`,
+                })),
+              ]}
             />
           </label>
-        </div>
-        <StudioButton
-          className="primary full"
-          disabled={locked || props.hasDrafts}
-          busy={busy}
-          onClick={() =>
-            void action(async () => {
-              const saved = await props.prepare();
-              const next = await api<Job>(
-                `/projects/${saved.id}/train`,
-                'POST',
-                { method: saved.method, config },
-              );
-              props.onJob(next);
-              setNotice('訓練工作已建立，可在工作進度查看目前階段。');
-            })
-          }
-        >
-          <Play size={16} />
-          {project.method === 'patchcore'
-            ? '開始建立 Memory Bank'
-            : '開始本機訓練'}
-        </StudioButton>
-        {project.method !== 'patchcore' && (
+          {artifact ? (
+            <>
+              {artifact.reason && <p className="notice">{artifact.reason}</p>}
+              {recipeIssue && <output className="notice">{recipeIssue}</output>}
+              <details>
+                <summary>驗證指標與產物資訊</summary>
+                <p className="muted">
+                  <Database size={14} /> {artifact.id}
+                </p>
+                {artifact.recipe && (
+                  <p className="muted">
+                    輸入 {artifact.recipe.training?.size} px · ROI{' '}
+                    {JSON.stringify(artifact.recipe.roi)}
+                  </p>
+                )}
+                <pre className="metadata-json">
+                  {JSON.stringify(artifact.metadata, null, 2)}
+                </pre>
+              </details>
+              {Array.isArray(artifact.metadata.class_names) && (
+                <p className="muted">
+                  模型類別：
+                  {artifact.metadata.class_names.map(String).join('、')}
+                </p>
+              )}
+            </>
+          ) : (
+            <p className="muted">尚無產物，請先完成訓練。</p>
+          )}
+        </CollapsibleSection>
+      )}
+      {selectedKind === 'validation' && (
+        <CollapsibleSection ref={calibrationSection} title="品質規則與校準">
+          <div className="toolbar">
+            <StudioButton
+              className="primary"
+              disabled={locked}
+              onClick={props.onCalibrationUpload}
+            >
+              <Upload size={16} /> 上傳校準圖片
+            </StudioButton>
+            <StudioButton
+              className="secondary"
+              disabled={locked}
+              onClick={props.onCalibrationFolder}
+            >
+              上傳校準資料夾
+            </StudioButton>
+          </div>
+          {calibrationIssue && (
+            <output className="muted">
+              {project.image_sets.calibration.length
+                ? calibrationIssue
+                : '請選擇校準圖片'}
+            </output>
+          )}
+          <FlowImagePicker
+            label="校準圖片"
+            images={project.images.filter(
+              (image) =>
+                image.id !== project.golden_id &&
+                !calibrationImageIssue([image.id], project.images, artifact),
+            )}
+            selected={project.image_sets.calibration}
+            disabled={locked}
+            onChange={(calibration) =>
+              props.onImages({ ...project.image_sets, calibration })
+            }
+          />
+          {project.method === 'patchcore' ? (
+            <div className="training-fields">
+              <label>
+                整圖異常門檻
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={threshold}
+                  disabled={locked}
+                  onChange={(e) => setThreshold(Number(e.target.value))}
+                />
+              </label>
+              <label>
+                區域異常門檻
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={pixelThreshold}
+                  disabled={locked}
+                  onChange={(e) => setPixelThreshold(Number(e.target.value))}
+                />
+              </label>
+              <label>
+                顯示最小面積（px）
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={minArea}
+                  disabled={locked}
+                  onChange={(e) => setMinArea(Number(e.target.value))}
+                />
+              </label>
+              <p className="muted">
+                平方 L2 分數可超過 1。整圖門檻決定
+                OK／NG，區域門檻與面積僅控制定位顯示。
+              </p>
+            </div>
+          ) : (
+            <>
+              <label className="operation-checkbox">
+                <input
+                  type="checkbox"
+                  checked={decisionEnabled}
+                  disabled={locked}
+                  onChange={(e) => setDecisionEnabled(e.target.checked)}
+                />
+                啟用 OK／NG 品質判定
+              </label>
+              <label>
+                最低信心
+                <input
+                  type="number"
+                  min="0"
+                  max="1"
+                  step="0.01"
+                  value={confidence}
+                  disabled={locked}
+                  onChange={(e) => setConfidence(Number(e.target.value))}
+                />
+              </label>
+              {project.method === 'classifier' ? (
+                <label>
+                  合格類別（逗號分隔）
+                  <input
+                    value={normalClasses}
+                    disabled={locked}
+                    onChange={(e) => setNormalClasses(e.target.value)}
+                  />
+                </label>
+              ) : (
+                <>
+                  <label>
+                    保留物件類別（留空保留全部）
+                    <input
+                      value={classNames}
+                      disabled={locked}
+                      onChange={(e) => setClassNames(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    預期物件數量
+                    <input
+                      type="number"
+                      min="-1"
+                      max="10000"
+                      value={expectedCount}
+                      disabled={locked}
+                      onChange={(e) => setExpectedCount(Number(e.target.value))}
+                    />
+                    <small>
+                      -1：出現任一保留物件即 NG；0 以上：總數相同才 OK。
+                    </small>
+                  </label>
+                </>
+              )}
+              {noQuality && (
+                <p className="notice">
+                  僅保存辨識版本，Inference 會顯示 UNSCORED，不進行品質判定。
+                </p>
+              )}
+            </>
+          )}
           <StudioButton
             className="secondary full"
-            disabled={locked || !config.model_path.trim() || props.hasDrafts}
+            disabled={locked || !artifact || artifact.status !== 'ready'}
+            onClick={() => void action(runCalibration)}
+          >
+            <Play size={16} />
+            執行校準集
+          </StudioButton>
+          {report && (
+            <div className="calibration-readout">
+              <p>
+                已完成 {report.results.length}{' '}
+                張校準檢測。請確認分數、熱圖及判定後保存規則；此流程不計算人工真值的準確率。
+              </p>
+              {project.method === 'patchcore' &&
+                scoreGroups.some((group) => group.count > 0) &&
+                scoreGroups.map((group) => (
+                  <p key={group.quality}>
+                    {group.quality} 真值 · {group.count} 張
+                    {group.min !== null && group.max !== null
+                      ? ` · 分數 ${group.min.toFixed(4)} ～ ${group.max.toFixed(4)}`
+                      : ''}
+                  </p>
+                ))}
+              {report.metrics && (
+                <details>
+                  <summary>完整驗證指標</summary>
+                  <pre className="metadata-json">
+                    {JSON.stringify(report.metrics, null, 2)}
+                  </pre>
+                </details>
+              )}
+            </div>
+          )}
+          {!!activeCalibration?.results.length && (
+            <div className="calibration-readout">
+              <div className="calibration-score-list">
+                {(report?.results || activeCalibration.results).map((r) => (
+                  <button
+                    type="button"
+                    className="secondary full"
+                    key={r.image_id}
+                    onClick={() => setSelectedImage(r.image_id)}
+                    aria-pressed={sample?.image_id === r.image_id}
+                  >
+                    <span>{r.name}</span>
+                    <span>
+                      {(r.image_score ?? r.max_score)?.toFixed(4)} ·{' '}
+                      {decisionLabel(r.decision)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              {sample && (
+                <>
+                  <p>
+                    {sample.name}
+                    {sample.error && ` · ${sample.error}`}
+                  </p>
+                  {sample.heat && (
+                    <img
+                      className="calibration-preview"
+                      src={sample.heat}
+                      alt={`${sample.name} 固定色階異常熱圖`}
+                    />
+                  )}
+                  {(sample.overlay || project.method === 'patchcore') && (
+                    <img
+                      className="calibration-preview"
+                      src={
+                        project.method === 'patchcore'
+                          ? `/api/jobs/${calibrationJobId}/preview/${sample.image_id}?threshold=${threshold}&pixel_threshold=${pixelThreshold}&min_area=${minArea}`
+                          : sample.overlay
+                      }
+                      alt={`${sample.name} 校準判定疊圖`}
+                    />
+                  )}
+                </>
+              )}
+            </div>
+          )}
+          <StudioButton
+            className="primary full"
+            disabled={locked || !completedCalibration || !artifact}
             onClick={() =>
               void action(async () => {
-                const saved = await props.prepare();
-                const imported = await api<TrainingArtifact | Job>(
-                  `/projects/${saved.id}/import-model`,
+                await props.prepare();
+                const updated = await api<Project>(
+                  `/jobs/${calibrationJobId}/calibrate`,
                   'POST',
-                  { method: saved.method, model_path: config.model_path },
+                  rules,
                 );
-                if ('results' in imported) props.onJob(imported);
-                else setSelectedArtifact(imported.id);
-                await props.onRefresh();
-                setNotice('模型已送入匯入驗證流程，完成後可設定校準。');
+                props.onProject(updated);
+                const savedJob = updated.jobs.find(
+                  (j) => j.id === calibrationJobId,
+                );
+                if (savedJob) props.onJob(savedJob);
+                setNotice('校準與品質規則已保存，可建立檢測版本。');
               })
             }
           >
-            <Upload size={16} />
-            匯入外部已訓練模型並驗證
+            <Save size={16} />
+            保存校準與品質規則
           </StudioButton>
-        )}
-      </CollapsibleSection>
-      <CollapsibleSection title="訓練產物與驗證">
-        <label htmlFor="training-artifact">
-          選擇產物
-          <Choice
-            id="training-artifact"
-            label="訓練產物"
-            value={artifact?.id || ''}
-            disabled={locked}
-            onChange={(value) => {
-              setSelectedArtifact(value);
-              setCalibrationJobId('');
-              setReport(null);
-            }}
-            options={[
-              { value: '', label: '尚無可用訓練產物' },
-              ...artifacts.map((a) => ({
-                value: a.id,
-                label: `${a.id.slice(0, 8)} · ${a.status === 'ready' ? '已完成' : '無效'} · ${new Date(a.created * 1000).toLocaleString()}`,
-              })),
-            ]}
-          />
-        </label>
-        {artifact ? (
-          <>
+          {calibrated && (
             <p className="muted">
-              <Database size={14} /> 產物 {artifact.id}
-              {artifact.reason && ` · ${artifact.reason}`}
+              <CheckCircle2 size={14} /> 本次規則已保存
             </p>
-            <details>
-              <summary>驗證指標與產物資訊</summary>
-              <pre className="metadata-json">
-                {JSON.stringify(artifact.metadata, null, 2)}
-              </pre>
-            </details>
-            {Array.isArray(artifact.metadata.class_names) && (
-              <p className="muted">
-                模型類別：{artifact.metadata.class_names.map(String).join('、')}
-              </p>
-            )}
-          </>
-        ) : (
-          <p className="muted">
-            先完成訓練，或匯入同方法的本機模型。失敗或取消的工作不會產生可用版本。
-          </p>
-        )}
-      </CollapsibleSection>
-      <CollapsibleSection title="品質規則與校準">
-        <p className="muted">
-          使用獨立 calibration
-          圖片確認品質規則；調整規則只重算結果，不重跑模型。
-        </p>
-        {project.method === 'patchcore' ? (
-          <div className="training-fields">
-            <label>
-              整圖異常門檻
-              <input
-                type="number"
-                min="0"
-                step="any"
-                value={threshold}
-                disabled={locked}
-                onChange={(e) => setThreshold(Number(e.target.value))}
-              />
-            </label>
-            <label>
-              區域異常門檻
-              <input
-                type="number"
-                min="0"
-                step="any"
-                value={pixelThreshold}
-                disabled={locked}
-                onChange={(e) => setPixelThreshold(Number(e.target.value))}
-              />
-            </label>
-            <label>
-              顯示最小面積（px）
-              <input
-                type="number"
-                min="1"
-                step="1"
-                value={minArea}
-                disabled={locked}
-                onChange={(e) => setMinArea(Number(e.target.value))}
-              />
-            </label>
+          )}
+        </CollapsibleSection>
+      )}
+      {selectedKind === 'publish' && (
+        <CollapsibleSection ref={publishSection} title="版本設定">
+          <label>
+            版本名稱
+            <input
+              ref={versionNameRef}
+              value={versionName}
+              disabled={locked}
+              maxLength={100}
+              placeholder="例如：工件 A v1"
+              onChange={(e) => setVersionName(e.target.value)}
+            />
+          </label>
+          <p className="muted">保存後固定模型、ROI、前處理與判定規則。</p>
+          {artifact?.imported && !calibrated && (
             <p className="muted">
-              平方 L2 分數可超過 1。整圖門檻決定
-              OK／NG，區域門檻與面積僅控制定位顯示。
+              外部模型需先執行校準集並保存規則，才可發布版本。
             </p>
-          </div>
-        ) : (
-          <>
-            <label className="operation-checkbox">
-              <input
-                type="checkbox"
-                checked={decisionEnabled}
-                disabled={locked}
-                onChange={(e) => setDecisionEnabled(e.target.checked)}
-              />
-              啟用 OK／NG 品質判定
-            </label>
-            <label>
-              最低信心
-              <input
-                type="number"
-                min="0"
-                max="1"
-                step="0.01"
-                value={confidence}
-                disabled={locked}
-                onChange={(e) => setConfidence(Number(e.target.value))}
-              />
-            </label>
-            {project.method === 'classifier' ? (
-              <label>
-                合格類別（逗號分隔）
-                <input
-                  value={normalClasses}
-                  disabled={locked}
-                  onChange={(e) => setNormalClasses(e.target.value)}
-                />
-              </label>
-            ) : (
-              <>
-                <label>
-                  保留物件類別（留空保留全部）
-                  <input
-                    value={classNames}
-                    disabled={locked}
-                    onChange={(e) => setClassNames(e.target.value)}
-                  />
-                </label>
-                <label>
-                  預期物件數量
-                  <input
-                    type="number"
-                    min="-1"
-                    max="10000"
-                    value={expectedCount}
-                    disabled={locked}
-                    onChange={(e) => setExpectedCount(Number(e.target.value))}
-                  />
-                  <small>
-                    -1：出現任一保留物件即 NG；0 以上：總數相同才 OK。
-                  </small>
-                </label>
-              </>
-            )}
-            {noQuality && (
-              <p className="notice">
-                僅保存辨識版本，Inference 會顯示 UNSCORED，不進行品質判定。
-              </p>
-            )}
-          </>
-        )}
-        <StudioButton
-          className="secondary full"
-          disabled={
-            locked ||
-            !artifact ||
-            artifact.status !== 'ready' ||
-            props.hasDrafts
-          }
-          onClick={() =>
-            void action(async () => {
-              await props.prepare();
-              const next = await api<Job>(
-                `/projects/${project.id}/calibration-runs`,
-                'POST',
-                { artifact_id: artifact!.id },
-              );
-              setCalibrationJobId(next.id);
-              setReport(null);
-              props.onJob(next);
-            })
-          }
-        >
-          <Play size={16} />
-          執行校準集
-        </StudioButton>
-        {report && (
-          <div className="calibration-readout">
-            <p>
-              正常品誤報 {report.counts.false_positive} / {report.counts.normal}{' '}
-              · 瑕疵漏檢 {report.counts.missed} / {report.counts.defect} ·
-              無法判定 {report.counts.unknown}
-            </p>
-            {project.method === 'patchcore' &&
-              scoreGroups.map((group) => (
-                <p key={group.quality}>
-                  {group.quality} 真值 · {group.count} 張
-                  {group.min !== null && group.max !== null
-                    ? ` · 分數 ${group.min.toFixed(4)} ～ ${group.max.toFixed(4)}`
-                    : ''}
-                </p>
-              ))}
-            {report.metrics && (
-              <details>
-                <summary>完整驗證指標</summary>
-                <pre className="metadata-json">
-                  {JSON.stringify(report.metrics, null, 2)}
-                </pre>
-              </details>
-            )}
-          </div>
-        )}
-        {!!activeCalibration?.results.length && (
-          <div className="calibration-readout">
-            <div className="calibration-score-list">
-              {(report?.results || activeCalibration.results).map((r) => (
-                <button
-                  type="button"
-                  className="secondary full"
-                  key={r.image_id}
-                  onClick={() => setSelectedImage(r.image_id)}
-                  aria-pressed={sample?.image_id === r.image_id}
-                >
-                  <span>{r.name}</span>
-                  <span>
-                    {(r.image_score ?? r.max_score)?.toFixed(4)} ·{' '}
-                    {decisionLabel(r.decision)}
-                  </span>
-                </button>
-              ))}
-            </div>
-            {sample && (
-              <>
-                <p>
-                  {sample.name} · 品質答案 {sample.actual}
-                  {sample.error && ` · ${sample.error}`}
-                </p>
-                {sample.heat && (
-                  <img
-                    className="calibration-preview"
-                    src={sample.heat}
-                    alt={`${sample.name} 固定色階異常熱圖`}
-                  />
-                )}
-                {(sample.overlay || project.method === 'patchcore') && (
-                  <img
-                    className="calibration-preview"
-                    src={
-                      project.method === 'patchcore'
-                        ? `/api/jobs/${calibrationJobId}/preview/${sample.image_id}?threshold=${threshold}&pixel_threshold=${pixelThreshold}&min_area=${minArea}`
-                        : sample.overlay
-                    }
-                    alt={`${sample.name} 校準判定疊圖`}
-                  />
-                )}
-              </>
-            )}
-          </div>
-        )}
-        <StudioButton
-          className="primary full"
-          disabled={locked || !completedCalibration || !artifact}
-          onClick={() =>
-            void action(async () => {
-              const updated = await api<Project>(
-                `/jobs/${calibrationJobId}/calibrate`,
-                'POST',
-                rules,
-              );
-              props.onProject(updated);
-              setNotice('校準與品質規則已保存，可建立檢測版本。');
-            })
-          }
-        >
-          <Save size={16} />
-          保存校準與品質規則
-        </StudioButton>
-        {calibrated && (
-          <p className="muted">
-            <CheckCircle2 size={14} /> 本次規則已保存
-          </p>
-        )}
-      </CollapsibleSection>
-      <CollapsibleSection title="保存檢測版本">
-        <label>
-          版本名稱
-          <input
-            value={versionName}
+          )}
+          <StudioButton
+            className="primary full"
+            disabled={locked || !canPublish || !versionName.trim()}
+            onClick={() => void action(publishVersion)}
+          >
+            <Save size={16} />
+            保存檢測版本
+          </StudioButton>
+          <StudioButton
+            className="secondary full"
             disabled={locked}
-            maxLength={100}
-            placeholder="例如：工件 A v1"
-            onChange={(e) => setVersionName(e.target.value)}
-          />
-        </label>
-        <p className="muted">
-          版本固定模型、ROI、前處理與判定規則。之後修改 Train
-          草稿不影響已發布版本。
-        </p>
-        {artifact?.imported && !calibrated && (
-          <p className="muted">
-            外部模型需先執行校準集並保存規則，才可發布版本。
-          </p>
-        )}
-        <StudioButton
-          className="primary full"
-          disabled={locked || !canPublish || !versionName.trim()}
-          onClick={() =>
-            void action(async () => {
-              const version = await api<InspectionVersion>(
-                `/projects/${project.id}/versions`,
-                'POST',
-                {
-                  artifact_id: artifact!.id,
-                  name: versionName.trim(),
-                  ...(calibrated
-                    ? { calibration_job_id: calibrationJobId }
-                    : {}),
-                  recognition_only: noQuality,
-                  rules,
-                },
-              );
-              await props.onRefresh();
-              setNotice(
-                `版本「${version.name}」已保存。切換 Inference 選用此版本。`,
-              );
-            })
-          }
-        >
-          <Save size={16} />
-          保存檢測版本
-        </StudioButton>
-        <StudioButton
-          className="secondary full"
-          disabled={locked}
-          onClick={props.onInference}
-        >
-          切換至 Inference 檢測
-        </StudioButton>
-      </CollapsibleSection>
+            onClick={props.onInference}
+          >
+            切換至 Inference 檢測
+          </StudioButton>
+        </CollapsibleSection>
+      )}
     </section>
   );
 }

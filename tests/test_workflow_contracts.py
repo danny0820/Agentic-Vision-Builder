@@ -3,8 +3,39 @@ import cv2
 import numpy as np
 import pytest
 
-from backend.contracts import Edge, Project, Rect, fingerprint, template, validate_flow
+from backend.contracts import Edge, Project, Rect, Workflow, fingerprint, template, validate_flow
 from backend.vision import NotReady, prepare_image, run_image
+
+
+def legacy_patchcore_flow():
+    kinds = ['train_input', 'crop', 'preprocess', 'feature_extract', 'coreset',
+             'memory_bank', 'validation', 'publish']
+    return {'nodes': [{'id': f'old{i}', 'position': {'x': i * 270, 'y': 240},
+                       'data': {'kind': kind, 'size': 128}} for i, kind in enumerate(kinds)],
+            'edges': [{'id': f'edge{i}', 'source': f'old{i}', 'target': f'old{i+1}'}
+                      for i in range(7)]}
+
+
+def test_legacy_training_flow_migrates_without_losing_wiring_or_settings():
+    raw = legacy_patchcore_flow()
+    raw['nodes'].reverse()
+    flow = Workflow.model_validate(raw)
+    order = validate_flow(flow)
+    assert [(n.id, n.data.kind) for n in order] == [
+        ('old0', 'train_input'), ('old1', 'crop'), ('old2', 'preprocess'),
+        ('old3', 'train_patchcore'), ('old6', 'validation'), ('old7', 'publish')]
+    assert order[2].data.size == 128
+    assert order[3].position == {'x': 810, 'y': 240}
+    assert Workflow.model_validate(flow.model_dump()) == flow
+    # Parsing must not mutate a stored historical job / imported dictionary.
+    assert len(raw['nodes']) == 8
+
+
+def test_legacy_migration_does_not_hide_broken_or_branched_connections():
+    raw = legacy_patchcore_flow()
+    raw['edges'].append({'id': 'branch', 'source': 'old4', 'target': 'old7'})
+    with pytest.raises(ValueError):
+        validate_flow(Workflow.model_validate(raw))
 
 
 @pytest.mark.parametrize('method', ['patchcore', 'classifier', 'detector'])

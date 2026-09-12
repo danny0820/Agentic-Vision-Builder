@@ -28,13 +28,14 @@ class Box(Rect):
     def clean_label(self):
         self.label = self.label.strip()
         if not self.label:
-            raise ValueError('標註類別不可空白')
+            raise ValueError('物件類別不可空白')
         return self
 
 
 class TrainingConfig(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
     model_path: str = ''
+    dataset_path: str = ''
     size: int = Field(default=256, ge=64, le=1024, multiple_of=32)
     coreset_ratio: float = Field(default=.1, gt=0, le=1)
     max_vectors: int = Field(default=50000, ge=1, le=50000)
@@ -51,7 +52,7 @@ class NodeData(BaseModel):
     kind: Literal['input', 'reference', 'align', 'crop', 'preprocess', 'patchcore',
                   'pixel_compare', 'threshold', 'result', 'detector', 'classifier',
                   'detection_filter', 'detection_decision', 'classification_decision',
-                  'train_input', 'feature_extract', 'coreset', 'memory_bank',
+                  'train_input', 'train_patchcore', 'feature_extract', 'coreset', 'memory_bank',
                   'train_classifier', 'train_detector', 'validation', 'publish']
     label: str = ''
     size: int = Field(default=256, ge=64, le=1024)
@@ -83,6 +84,48 @@ class Workflow(BaseModel):
     nodes: list[Node] = Field(default_factory=list, max_length=40)
     edges: list[Edge] = Field(default_factory=list, max_length=80)
 
+    @model_validator(mode='after')
+    def merge_legacy_patchcore_training(self):
+        # Only collapse the intact legacy chain; broken drafts must still fail
+        # validation. Inference banks and historical input dictionaries stay intact.
+        if not any(n.data.kind == 'train_input' for n in self.nodes):
+            return self
+        groups = [[n for n in self.nodes if n.data.kind == kind]
+                  for kind in ('feature_extract', 'coreset', 'memory_bank')]
+        if any(len(group) != 1 for group in groups):
+            return self
+        feature, coreset, bank = [group[0] for group in groups]
+        if len({n.id for n in self.nodes}) != len(self.nodes):
+            return self
+        for node in (feature, coreset, bank):
+            if sum(e.target == node.id for e in self.edges) != 1 or sum(e.source == node.id for e in self.edges) != 1:
+                return self
+        if not all(any(e.source == source and e.target == target and e.targetHandle is None
+                       for e in self.edges)
+                   for source, target in ((feature.id, coreset.id), (coreset.id, bank.id))):
+            return self
+        merged = feature.model_copy(deep=True)
+        merged.data.kind = 'train_patchcore'
+        merged.data.label = 'PatchCore 建庫'
+        self.nodes = [merged if n.id == feature.id else n for n in self.nodes
+                      if n.id not in (coreset.id, bank.id)]
+        self.edges = [e.model_copy(update={'source': feature.id}) if e.source == bank.id else e
+                      for e in self.edges if e.target not in (coreset.id, bank.id)]
+        return self
+
+
+class ImageSets(BaseModel):
+    train: list[str] = Field(default_factory=list, max_length=10000)
+    calibration: list[str] = Field(default_factory=list, max_length=10000)
+    test: list[str] = Field(default_factory=list, max_length=10000)
+
+    @model_validator(mode='after')
+    def unique(self):
+        for values in self.model_dump().values():
+            if len(values)!=len(set(values)):
+                raise ValueError('流程圖片選取不可重複')
+        return self
+
 
 class Workspace(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
@@ -94,6 +137,7 @@ class Workspace(BaseModel):
     pixel_threshold: float = Field(default=1., ge=0)
     min_area: int = Field(default=30, ge=1, le=10000000)
     training: TrainingConfig = Field(default_factory=TrainingConfig)
+    image_sets: ImageSets = Field(default_factory=ImageSets)
 
 
 class Project(Workspace):
@@ -108,28 +152,14 @@ class Project(Workspace):
     migration_required: bool = False
 
 
-class Annotation(BaseModel):
-    label: Literal['OK', 'NG', 'unknown'] = 'unknown'
-    split: Literal['reference', 'train', 'validation', 'calibration', 'test'] = 'calibration'
-    group: str = Field(default='', max_length=100)
-    boxes: list[Box] = Field(default_factory=list, max_length=500)
-    classification_label: str | None = Field(default=None, max_length=80)
-    detection_reviewed: bool = False
-
-    @model_validator(mode='after')
-    def clean(self):
-        if self.classification_label is not None:
-            self.classification_label = self.classification_label.strip() or None
-        return self
-
-
 LABELS = {
     'input': '影像輸入', 'reference': '定位基準圖', 'align': '模板定位（平移）',
     'crop': 'ROI 裁切', 'preprocess': '模型前處理', 'patchcore': 'PatchCore 最近鄰評分',
     'pixel_compare': '像素差異（非 AI）', 'threshold': '異常判定與區域定位', 'result': '結果顯示',
     'detector': '物件偵測模型', 'classifier': '分類模型', 'detection_filter': '偵測信心／類別篩選',
     'detection_decision': '瑕疵／數量判定', 'classification_decision': '分類品質判定',
-    'train_input': '訓練資料集', 'feature_extract': 'PatchCore 特徵提取', 'coreset': 'Coreset 抽樣',
+    'train_input': '訓練資料集', 'train_patchcore': 'PatchCore 建庫',
+    'feature_extract': 'PatchCore 特徵提取', 'coreset': 'Coreset 抽樣',
     'memory_bank': 'Memory Bank', 'train_classifier': '分類訓練', 'train_detector': '偵測訓練',
     'validation': '驗證與品質設定', 'publish': '保存檢測版本',
 }
@@ -144,8 +174,7 @@ def template(method='patchcore', align=False, mode='inference'):
     if method != 'pixel_compare':
         prefix += ['preprocess']
     if mode == 'train':
-        kinds = prefix + (['feature_extract', 'coreset', 'memory_bank'] if method == 'patchcore'
-                          else ['train_' + method]) + ['validation', 'publish']
+        kinds = prefix + ['train_' + method] + ['validation', 'publish']
     else:
         kinds = prefix + {'patchcore': ['patchcore', 'threshold', 'result'],
                           'classifier': ['classifier', 'classification_decision', 'result'],

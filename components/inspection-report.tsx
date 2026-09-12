@@ -49,7 +49,7 @@ export default function InspectionReport({
   const report = current?.report;
   return (
     <section className="inspection-report" aria-label="獨立檢測評估">
-      <h3>固定版本的檢測評估</h3>
+      <h3>固定版本的檢測統計</h3>
       {current?.error ? (
         <p className="notice">
           目前無法重新評估：{current.error}。下方仍保留原工作結果。
@@ -61,31 +61,32 @@ export default function InspectionReport({
           <div className="dataset-counts">
             <span>
               <strong>
-                {report.counts.false_positive} / {report.counts.normal}
+                {
+                  report.results.filter((result) => result.decision === 'OK')
+                    .length
+                }
               </strong>
-              正常品誤判
+              判定 OK
             </span>
             <span>
               <strong>
-                {report.counts.missed} / {report.counts.defect}
+                {
+                  report.results.filter((result) => result.decision === 'NG')
+                    .length
+                }
               </strong>
-              瑕疵漏檢
+              判定 NG
             </span>
             <span>
               <strong>{report.counts.unknown}</strong>無法判定
             </span>
             <span>
-              <strong>{report.counts.unlabeled}</strong>未標品質答案
+              <strong>
+                {report.results.filter((result) => result.error).length}
+              </strong>
+              執行失敗
             </span>
           </div>
-          {report.metrics && (
-            <details>
-              <summary>品質、分類或偵測指標</summary>
-              <pre className="metadata-json">
-                {JSON.stringify(report.metrics, null, 2)}
-              </pre>
-            </details>
-          )}
         </>
       )}
     </section>

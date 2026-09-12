@@ -45,17 +45,31 @@ def align_image(project, image, golden, threshold):
     return result, (dx, dy), float(match)
 
 
-def prepare_image(project, image, golden=None):
+def prepare_image(project, image, golden=None, on_node=None, on_node_start=None):
     """Same native-resolution ROI recipe for training and inference."""
     if image is None:
         raise ValueError('無法讀取圖片')
     current = image.copy()
     shift, offset = (0, 0), (0, 0)
     for node in validate_flow(project.workflow):
+        if node.data.kind not in ('input','train_input','align','crop','preprocess'):
+            continue
+        if on_node_start:
+            on_node_start(node)
+        start = time.perf_counter()
+        extra = {}
         if node.data.kind == 'align':
-            current, shift, _ = align_image(project, current, golden, node.data.match_threshold)
+            current, shift, match = align_image(project, current, golden, node.data.match_threshold)
+            extra = {'match_score':match,'translation':list(shift)}
         if node.data.kind == 'crop':
             current, offset = crop(current, project.roi)
+        preview = current
+        if node.data.kind == 'preprocess':
+            preview = cv2.resize(current,(node.data.size,node.data.size))
+            extra = {'resize':'full_roi_square','original_roi_size':[current.shape[1],current.shape[0]]}
+        if on_node:
+            on_node(node,preview,{'id':node.id,'kind':node.data.kind,'ms':round((time.perf_counter()-start)*1000,2),
+                                 'shape':list(preview.shape[:2]),'output_type':'image','payload':extra})
     return current, (offset[0]+shift[0], offset[1]+shift[1])
 
 
@@ -107,7 +121,7 @@ def apply_quality(value, node):
     return result
 
 
-def run_image(project: Project, golden, image, target_id=None, on_node=None, model_resource=None):
+def run_image(project: Project, golden, image, target_id=None, on_node=None, model_resource=None, on_node_start=None):
     order = validate_flow(project.workflow, executable=True, target_id=target_id)
     if image is None:
         raise ValueError('無法讀取圖片')
@@ -119,6 +133,8 @@ def run_image(project: Project, golden, image, target_id=None, on_node=None, mod
     offset, shift, scale = (0,0), (0,0), (1.,1.)
     heat_max = (model_resource or {}).get('heat_max', max(project.pixel_threshold*2, 1.))
     for node in order:
+        if on_node_start:
+            on_node_start(node)
         start = time.perf_counter()
         kind = node.data.kind
         output_type, extra = 'image', {}
@@ -191,9 +207,9 @@ def run_image(project: Project, golden, image, target_id=None, on_node=None, mod
             cv2.rectangle(overlay,(x,y),(x2,y2),(0,190,255),2)
             cv2.putText(overlay,f"{item['name']} {item['confidence']:.2f}",(x,max(15,y-5)),cv2.FONT_HERSHEY_SIMPLEX,.45,(0,220,255),1)
         extra.update(value if output_type != 'image' else {})
-        trace = {'id':node.id,'kind':kind,'ms':round((time.perf_counter()-start)*1000,2), 'shape':list(current.shape[:2]),'output_type':output_type,'payload':extra,**extra}
+        trace = {'id':node.id,'kind':kind,'ms':round((time.perf_counter()-start)*1000,2), 'shape':[] if output_type=='memory_bank' else list(current.shape[:2]),'output_type':output_type,'payload':extra,**extra}
         traces.append(trace)
         if on_node:
-            on_node(node,overlay,trace)
+            on_node(node,None if output_type=='memory_bank' else overlay,trace)
     x,y = offset[0]+shift[0],offset[1]+shift[1]
     return score,current,{'offset':[x,y],'scale':list(scale),'roi_bounds':[x,y,x+roi_image.shape[1],y+roi_image.shape[0]],'traces':traces,'output':value,'overlay_image':overlay}

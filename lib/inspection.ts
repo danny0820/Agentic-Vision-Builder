@@ -4,6 +4,7 @@ export type Method = 'patchcore' | 'classifier' | 'detector';
 export type WorkspaceMode = 'train' | 'inference';
 export type TrainingConfig = {
   model_path: string;
+  dataset_path: string;
   size: number;
   coreset_ratio: number;
   max_vectors: number;
@@ -16,6 +17,7 @@ export type TrainingConfig = {
 };
 export const defaultTraining: TrainingConfig = {
   model_path: '',
+  dataset_path: '',
   size: 256,
   coreset_ratio: 0.1,
   max_vectors: 50000,
@@ -59,6 +61,7 @@ export type Kind =
   | 'patchcore'
   | 'train_input'
   | 'feature_extract'
+  | 'train_patchcore'
   | 'coreset'
   | 'memory_bank'
   | 'train_classifier'
@@ -90,21 +93,13 @@ export type InspectNode = Node<
 export type Flow = { nodes: InspectNode[]; edges: Edge[] };
 export type Rect = { x: number; y: number; w: number; h: number };
 export type Box = Rect & { label: string };
-export type Annotation = {
-  label: 'OK' | 'NG' | 'unknown';
-  split: 'reference' | 'train' | 'validation' | 'calibration' | 'test';
-  classification_label: string | null;
-  detection_reviewed: boolean;
-  group: string;
-  boxes: Box[];
-};
 export type Asset = {
+  sha?: string;
   id: string;
   name: string;
   url: string;
   width: number;
   height: number;
-  annotation: Annotation;
 };
 export type Result = {
   image_score?: number;
@@ -139,6 +134,18 @@ export type Result = {
   }[];
 };
 export type Job = {
+  calibration?: Project['calibration'];
+  current_node_id?: string | null;
+  current_node_kind?: Kind | null;
+  current_image_id?: string;
+  current_image_name?: string;
+  node_states?: Record<
+    string,
+    'running' | 'completed' | 'failed' | 'cancelled'
+  >;
+  started_at?: number;
+  updated_at?: number;
+  finished_at?: number;
   kind?: 'training' | 'inference' | 'calibration';
   stage?: string;
   message?: string;
@@ -148,6 +155,7 @@ export type Job = {
   version_id?: string;
   target_id?: string | null;
   node_outputs?: NodeOutput[];
+  sources?: { id: string; name: string }[];
   id: string;
   status: string;
   split: string;
@@ -164,13 +172,14 @@ export type NodeOutput = {
   id: string;
   kind: Kind;
   image_id: string;
-  url: string;
+  url?: string;
   ms: number;
   shape: number[];
   output_type: string;
   payload: Record<string, unknown>;
 };
 export type Project = {
+  image_sets: ImageSets;
   migration_required?: boolean;
   method: Method;
   mode: WorkspaceMode;
@@ -208,8 +217,20 @@ export type Workspace = Pick<
   | 'pixel_threshold'
   | 'min_area'
   | 'training'
+  | 'image_sets'
 >;
+export type ImageSets = {
+  train: string[];
+  calibration: string[];
+  test: string[];
+};
+export const emptyImageSets = (): ImageSets => ({
+  train: [],
+  calibration: [],
+  test: [],
+});
 export type TrainingArtifact = {
+  sources?: { id: string; sha?: string; name: string }[];
   imported?: boolean;
   id: string;
   method: Method;
@@ -263,6 +284,7 @@ export const labels: Record<Kind, string> = {
   patchcore: 'PatchCore 最近鄰評分',
   train_input: '訓練資料',
   feature_extract: 'PatchCore 特徵提取',
+  train_patchcore: 'PatchCore 建庫',
   coreset: 'Coreset 抽樣',
   memory_bank: 'Memory Bank',
   train_classifier: '分類模型訓練',
@@ -314,16 +336,22 @@ export const nodeContracts: Record<
   { input: string; output: string; description: string }
 > = {
   train_input: {
-    input: '已標註且完成切分的訓練資料',
+    input: '流程選取的正常圖片或外部訓練資料集',
     output: '訓練資料快照',
     description:
-      'PatchCore 僅使用 train + OK；分類需要整圖類別，偵測需要完成物件框審核。驗證、校準、測試與訓練分開。',
+      'PatchCore 使用流程選取的正常圖片。分類與偵測讀取外部訓練資料集，包含類別或物件框及 train／validation 設定。',
   },
   feature_extract: {
     input: '經 ROI 與前處理的正常圖片',
     output: '正常 patch 特徵',
     description:
       '凍結 WideResNet50-2 ImageNet 權重，提取 layer2、layer3 局部特徵，不更新骨幹參數。',
+  },
+  train_patchcore: {
+    input: '經 ROI 與前處理的正常圖片',
+    output: '可供校準與檢測的 Memory Bank',
+    description:
+      '依序提取 WideResNet50-2 局部特徵、執行 Coreset 抽樣並保存記憶庫；各階段進度顯示於訓練進度條。',
   },
   coreset: {
     input: '正常 patch 特徵',
@@ -332,10 +360,9 @@ export const nodeContracts: Record<
       '以固定 seed 進行 approximate greedy coreset 抽樣，控制記憶庫大小。',
   },
   memory_bank: {
-    input: 'Train：正常特徵子集；Inference：檢測版本',
+    input: '已保存的檢測版本',
     output: '固定版本的正常特徵記憶庫',
-    description:
-      'Train 保存建庫產物；Inference 載入所選版本綁定的記憶庫。待測圖不會加入記憶庫。',
+    description: '載入所選檢測版本綁定的記憶庫。待測圖不會加入記憶庫。',
   },
   train_classifier: {
     input: '整圖類別 train 與 validation 圖片',
@@ -364,8 +391,7 @@ export const nodeContracts: Record<
   input: {
     input: '資料集中的待測圖片',
     output: '原始影像',
-    description:
-      '選擇一張圖片進行節點試跑；上傳的圖片也可到資料與標註工作區建立真值。',
+    description: '直接匯入並選擇圖片，進行節點試跑或批次檢測。',
   },
   reference: {
     input: '標為 OK、切分為正常參考的圖片',
@@ -382,7 +408,7 @@ export const nodeContracts: Record<
   crop: {
     input: '原始或對齊影像',
     output: '檢查 ROI 影像',
-    description: '訓練與檢測使用同一檢查範圍。ROI 是檢查區域，不是瑕疵標註。',
+    description: '訓練與檢測使用同一檢查範圍。ROI 決定要檢查的影像區域。',
   },
   preprocess: {
     input: '檢查 ROI 影像',
@@ -410,8 +436,7 @@ export const nodeContracts: Record<
   detector: {
     input: '前處理影像',
     output: '物件框、類別與信心',
-    description:
-      '使用已訓練的偵測模型辨識物件。新增人工標註不會自動改變已載入模型。',
+    description: '使用已訓練的偵測模型辨識物件，輸出位置、類別及信心。',
   },
   classifier: {
     input: '前處理影像',
@@ -438,7 +463,6 @@ export const nodeContracts: Record<
   result: {
     input: '判定或辨識結果',
     output: '結果影像與數值',
-    description:
-      '展示上游實際結果。點「顯示」查看影像、耗時與數值；結果不會自動當成真實標註。',
+    description: '展示上游實際結果。點「顯示」查看影像、耗時與數值。',
   },
 };

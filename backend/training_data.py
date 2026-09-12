@@ -51,7 +51,7 @@ def _box(value):
 def prepare_dataset(method, samples, directory: Path, config):
     """Validate and copy prepared ROI images, with normalized ROI boxes.
 
-    Input records: image_path (or path), split, annotation, optional id/group_id.
+    Input records: image_path (or path), split, target, optional id/group_id.
     Only explicit train/validation inputs are accepted. The caller owns original
     image alignment, ROI cropping, box clipping and project isolation.
     """
@@ -86,16 +86,16 @@ def prepare_dataset(method, samples, directory: Path, config):
             if group in groups and groups[group] != split:
                 raise ValueError('相同群組不得跨越訓練集與驗證集（資料洩漏）')
             groups[group] = split
-        annotation = sample.get('annotation') or {}
+        target = sample.get('target') or {}
         if method == 'classifier':
-            name = _class_name(annotation.get('classification_label'))
+            name = _class_name(target.get('classification_label'))
             boxes, names = [], {name}
         else:
-            if annotation.get('detection_reviewed') is not True:
-                raise ValueError('偵測圖片必須完成人工物件審核；未審核空框不是負樣本')
-            raw_boxes = annotation.get('boxes', [])
+            if 'boxes' not in target:
+                raise ValueError('外部偵測資料必須提供 boxes；沒有物件時使用空陣列')
+            raw_boxes = target['boxes']
             if not isinstance(raw_boxes, list):
-                raise ValueError('偵測標註 boxes 必須是陣列')
+                raise ValueError('外部偵測資料 boxes 必須是陣列')
             boxes = [_box(value) for value in raw_boxes]
             name, names = None, {box['label'] for box in boxes}
         counts[split] += 1
@@ -106,7 +106,7 @@ def prepare_dataset(method, samples, directory: Path, config):
     if method == 'classifier' and len(classes) < 2:
         raise ValueError('分類訓練至少需要兩個明確類別')
     if not classes:
-        raise ValueError('偵測訓練至少需要一個已標註的物件類別')
+        raise ValueError('偵測訓練至少需要一個物件類別')
     if not counts['train'] or not counts['validation']:
         raise ValueError('請分別提供 train 與 validation；不會自動挪用 test')
     for name, coverage in counts['per_class'].items():

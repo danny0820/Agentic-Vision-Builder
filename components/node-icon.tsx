@@ -29,6 +29,7 @@ const icons = {
   patchcore: Scan,
   train_input: Images,
   feature_extract: Cpu,
+  train_patchcore: Database,
   coreset: GitBranch,
   memory_bank: Database,
   train_classifier: Tags,

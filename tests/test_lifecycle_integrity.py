@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from backend import processes
-from backend.contracts import Annotation
+Annotation = dict
 from test_lifecycle import api, lifecycle, numerical_patchcore, good, wait_job, switch, workspace
 
 
@@ -28,17 +28,11 @@ def test_all_images_test_batch_contains_only_test_split(numerical_patchcore):
                    json={'all_images': True, 'split': 'test'}))
     assert job['status'] == 'completed', job
     assert job['split'] == 'test'
-    assert {source['annotation']['split'] for source in job['sources']} == {'test'}
-    assert not set(added) & {source['id'] for source in job['sources']}
-    assert len(job['results']) == 2
+    assert not any('annotation' in source for source in job['sources'])
+    assert set(added) <= {source['id'] for source in job['sources']}
+    assert len(job['results']) == 5
 
 
-@pytest.mark.parametrize('wrong_split', ['train', 'validation', 'calibration'])
-def test_explicit_test_image_cannot_be_relabelled_as_other_batch(numerical_patchcore, wrong_split):
-    state = numerical_patchcore()
-    response = state.client.post(f'/api/projects/{state.pid}/run',
-                                json={'image_id': state.images[-1], 'split': wrong_split})
-    assert response.status_code == 422, response.text
 
 
 def test_all_version_backed_inference_rules_are_immutable(numerical_patchcore):
@@ -56,8 +50,7 @@ def test_invalidated_calibration_cannot_recompute_official_version_metrics(numer
     state = numerical_patchcore()
     job = wait_job(state.client, state.client.post(f'/api/projects/{state.pid}/run', json={'split': 'test'}))
     source = state.calibration['sources'][0]
-    good(state.client.put(f'/api/projects/{state.pid}/images/{source["id"]}',
-                          json={**source['annotation'], 'label': 'NG'}))
+    good(state.client.delete(f'/api/projects/{state.pid}/images/{source["id"]}'))
     assert good(state.client.get(f'/api/projects/{state.pid}/versions'))[0]['valid'] is False
     response = state.client.post(f'/api/jobs/{job["id"]}/evaluate', json=state.rules)
     assert response.status_code == 422, response.text

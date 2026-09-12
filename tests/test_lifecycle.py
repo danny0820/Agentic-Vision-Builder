@@ -23,7 +23,8 @@ if 'backend.main' not in sys.modules:
     os.environ['INSPECTFLOW_DATA'] = tempfile.mkdtemp(prefix='inspectflow-lifecycle-import-')
 
 from backend import main as api, lifecycle, patchcore, supervised
-from backend.contracts import Annotation
+from backend.contracts import Workspace, ImageSets, template
+Annotation = dict
 
 
 @pytest.fixture
@@ -63,6 +64,8 @@ def switch(client, pid, method, mode, **changes):
     current = good(client.get(f'/api/projects/{pid}'))
     target = current['workspaces'].get(f'{method}:{mode}', {})
     current.update(copy.deepcopy(target))
+    if 'training' in changes:
+        changes['training'] = {**current.get('training',{}),**changes['training']}
     current.update(method=method, mode=mode, **changes)
     return good(client.put(f'/api/projects/{pid}', json=current))
 
@@ -74,17 +77,29 @@ def add_samples(pid, supervised_data=False):
             if supervised_data else [('train', 0), ('train', 0)])
     spec += [('calibration', 0), ('calibration', 1), ('test', 0), ('test', 1)]
     ids = []
+    sets = {'train': [], 'calibration': [], 'test': []}
+    records = []
     for index, (split, label) in enumerate(spec):
         image = rng.integers(0, 15, (64, 96, 3), dtype=np.uint8)
         image += 200 if label else 20 + index
-        annotation = Annotation(
-            label='NG' if label else 'OK', split=split, group=f'part-{index}',
-            classification_label='scratch' if label else 'normal',
-            detection_reviewed=True,
-            boxes=[{'x': .25, 'y': .25, 'w': .5, 'h': .5,
-                    'label': 'scratch' if label else 'normal'}] if supervised_data else [],
-        )
-        ids.append(api.add_image(pid, f'{split}-{index}.png', image, annotation))
+        iid = api.add_image(pid, f'{split}-{index}.png', image)
+        ids.append(iid)
+        if split in sets: sets[split].append(iid)
+        if split in ('train','validation'):
+            records.append({'image_path':str(api.project_dir(pid)/f'{iid}.png'),'split':split,
+                'target':{'classification_label':'scratch' if label else 'normal',
+                          'boxes':[{'x':.25,'y':.25,'w':.5,'h':.5,'label':'scratch'}] if label else []}})
+    dataset_path = api.project_dir(pid)/'training.json'
+    dataset_path.write_text(json.dumps({'samples':records}),encoding='utf-8')
+    project = api.load_project(pid)
+    project.image_sets = ImageSets(**sets)
+    for method in ('patchcore','classifier','detector'):
+        for mode in ('train','inference'):
+            ws = Workspace(workflow=template(method,False,mode),image_sets=ImageSets(**sets))
+            ws.training.dataset_path = str(dataset_path)
+            project.workspaces[f'{method}:{mode}'] = ws
+    project.training.dataset_path = str(dataset_path)
+    api.store_project(pid,project)
     return ids
 
 
@@ -163,14 +178,14 @@ def test_patchcore_complete_version_lifecycle_and_stored_score_recalibration(num
     before = state.calls.copy()
     changed = {**state.rules, 'threshold': 3}
     report = good(state.client.post(f'/api/jobs/{state.calibration["id"]}/evaluate', json=changed))
-    assert report['counts']['missed'] == 1
+    assert report['counts']['unlabeled'] == 2
     assert state.calls == before, 'Recalibration must reuse stored scores, without feature inference'
     test = wait_job(state.client, state.client.post(f'/api/projects/{state.pid}/run', json={'split': 'test'}))
     assert test['status'] == 'completed'
     assert test['version_id'] == state.version['id']
     assert [row['decision'] for row in test['results']] == ['OK', 'NG']
     evaluated = good(state.client.post(f'/api/jobs/{test["id"]}/evaluate', json=state.rules))
-    assert evaluated['metrics']['accuracy'] == 1 and evaluated['metrics']['image_auroc'] == 1
+    assert evaluated['counts']['unlabeled'] == 2
 
 
 def test_train_v2_edits_cannot_change_inference_v1_recipe(numerical_patchcore):
@@ -227,15 +242,6 @@ def test_corrupted_sources_or_weights_invalidate_saved_version(numerical_patchco
     assert state.client.post(f'/api/projects/{state.pid}/run', json={'split': 'test'}).status_code == 422
 
 
-def test_calibration_source_annotation_change_blocks_publication(numerical_patchcore):
-    state = numerical_patchcore()
-    source = state.calibration['sources'][0]
-    annotation = {**source['annotation'], 'label': 'NG'}
-    good(state.client.put(f'/api/projects/{state.pid}/images/{source["id"]}', json=annotation))
-    response = state.client.post(f'/api/projects/{state.pid}/versions', json={
-        'artifact_id': state.artifact['id'], 'name': 'stale', 'calibration_job_id': state.calibration['id'],
-    })
-    assert response.status_code == 422 and '來源已移除／更正' in response.text
 
 
 def test_inference_rejects_training_and_calibration_sources_as_test(numerical_patchcore):
@@ -250,10 +256,6 @@ def imported_detector(workspace, tmp_path, monkeypatch, *, fail=False, roi=None,
     if pid is None:
         pid = good(client.post('/api/projects', json={'name': '偵測校準'}))['id']
         add_samples(pid)
-    if boxes is not None:
-        for item in api.list_images(pid):
-            if item['annotation']['split'] == 'calibration':
-                good(client.put(f'/api/projects/{pid}/images/{item["id"]}', json={**item['annotation'], 'boxes': boxes}))
     switch(client, pid, 'detector', 'train', training={'size': 64}, **({'roi': roi} if roi else {}))
     weights = tmp_path / 'trusted-detector.pt'
     weights.write_bytes(b'fake adapter weights')
@@ -274,12 +276,12 @@ def imported_detector(workspace, tmp_path, monkeypatch, *, fail=False, roi=None,
 def test_detector_can_lower_confidence_when_reevaluating_raw_predictions(workspace, tmp_path, monkeypatch):
     client, pid, artifact, job = imported_detector(workspace, tmp_path, monkeypatch)
     assert job['status'] == 'completed'
-    normal = next(row for row in job['results'] if row['actual'] == 'OK')
+    normal = job['results'][0]
     assert normal['detections'] == [] and normal['raw_detections'][0]['confidence'] == .15
     high = good(client.post(f'/api/jobs/{job["id"]}/evaluate', json={'confidence': .25}))
     low = good(client.post(f'/api/jobs/{job["id"]}/evaluate', json={'confidence': .1}))
     assert high['counts']['false_positive'] == 0
-    assert low['counts']['false_positive'] == 1
+    assert low['results'][0]['decision'] == 'NG'
 
 
 def test_imported_recognition_version_requires_successful_trial_outputs(workspace, tmp_path, monkeypatch):
@@ -300,45 +302,14 @@ def test_imported_recognition_trial_sources_remain_bound_to_version(workspace, t
     }))
     assert version['calibration_sources'] == job['sources']
     source = job['sources'][0]
-    good(client.put(f'/api/projects/{pid}/images/{source["id"]}', json={**source['annotation'], 'label': 'NG'}))
+    good(client.delete(f'/api/projects/{pid}/images/{source["id"]}'))
     assert good(client.get(f'/api/projects/{pid}/versions'))[0]['valid'] is False
 
 
-def test_detector_metric_truth_excludes_objects_outside_frozen_roi(workspace, tmp_path, monkeypatch):
-    boxes = [{'x': .328125, 'y': .328125, 'w': .15625, 'h': .15625, 'label': 'scratch'},
-             {'x': .01, 'y': .01, 'w': .1, 'h': .1, 'label': 'scratch'}]
-    client, pid, artifact, job = imported_detector(
-        workspace, tmp_path, monkeypatch,
-        roi={'x': .25, 'y': .25, 'w': .5, 'h': .5}, boxes=boxes,
-    )
-    report = good(client.post(f'/api/jobs/{job["id"]}/evaluate', json={'confidence': .1}))
-    detection = report['metrics']['detection']
-    assert detection['per_class']['scratch']['support'] == 2
-    assert detection['recall'] == detection['map50_95'] == 1
-    assert all(len(row['source_actual_boxes']) == 2 and len(row['actual_boxes']) == 1 for row in report['results'])
 
 
-def test_detector_partial_roi_truth_is_reported_and_cannot_be_calibrated(workspace, tmp_path, monkeypatch):
-    client, pid, artifact, job = imported_detector(
-        workspace, tmp_path, monkeypatch,
-        roi={'x': .25, 'y': .25, 'w': .5, 'h': .5},
-        boxes=[{'x': .2, 'y': .3, 'w': .1, 'h': .1, 'label': 'scratch'}],
-    )
-    assert job['results'] and all(row.get('error') and 'ROI' in row['error'] for row in job['results'])
-    assert client.post(f'/api/jobs/{job["id"]}/calibrate', json={'confidence': .1}).status_code == 422
 
 
-def test_detector_metric_truth_respects_selected_class_scope(workspace, tmp_path, monkeypatch):
-    boxes = [{'x': .15625, 'y': .15625, 'w': .3125, 'h': .3125, 'label': 'scratch'},
-             {'x': .65, 'y': .65, 'w': .1, 'h': .1, 'label': 'normal'}]
-    client, pid, artifact, job = imported_detector(
-        workspace, tmp_path, monkeypatch, boxes=boxes, model_names={0: 'normal', 1: 'scratch'},
-    )
-    report = good(client.post(f'/api/jobs/{job["id"]}/evaluate', json={'confidence': .1, 'class_names': ['scratch']}))
-    detection = report['metrics']['detection']
-    assert set(detection['per_class']) == {'scratch'}
-    assert detection['recall'] == detection['map50_95'] == 1
-    assert all({box['label'] for box in row['actual_boxes']} == {'scratch'} for row in report['results'])
 
 
 @pytest.mark.parametrize('device', ['mps', 'cuda:1', '1'])
@@ -378,19 +349,6 @@ def test_auto_device_is_resolved_before_worker_request(workspace, tmp_path, monk
     assert job['config']['device'] == 'cpu' and job['status'] == 'cancelled'
 
 
-def test_unrelated_test_annotation_keeps_calibration_and_version(numerical_patchcore):
-    state = numerical_patchcore()
-    before = good(state.client.get(f'/api/projects/{state.pid}'))
-    test_image = next(item for item in before['images'] if item['annotation']['split'] == 'test')
-    good(state.client.put(f'/api/projects/{state.pid}/images/{test_image["id"]}', json={
-        **test_image['annotation'], 'label': 'NG',
-    }))
-    after = good(state.client.get(f'/api/projects/{state.pid}'))
-    assert after['calibration'] == before['calibration']
-    assert after['calibrations']['patchcore'] == before['calibrations']['patchcore']
-    assert good(state.client.get(f'/api/projects/{state.pid}/versions'))[0]['valid'] is True
-    inference = wait_job(state.client, state.client.post(f'/api/projects/{state.pid}/run', json={'split': 'test'}))
-    assert inference['status'] == 'completed' and not any(row.get('error') for row in inference['results'])
 
 
 @pytest.mark.parametrize('source_index', [0, 2])
@@ -399,7 +357,7 @@ def test_dependent_source_edit_clears_only_affected_calibration(numerical_patchc
     before = good(state.client.get(f'/api/projects/{state.pid}'))
     source = next(item for item in before['images'] if item['id'] == state.images[source_index])
     assert before['calibrations']['patchcore']['artifact_id'] == state.artifact['id']
-    good(state.client.put(f'/api/projects/{state.pid}/images/{source["id"]}', json={**source['annotation'], 'label': 'NG'}))
+    good(state.client.delete(f'/api/projects/{state.pid}/images/{source["id"]}'))
     after = good(state.client.get(f'/api/projects/{state.pid}'))
     assert after['calibration'] is None
     assert not after['calibrations'].get('patchcore')
@@ -421,7 +379,7 @@ def test_method_switching_preserves_separate_calibrations(numerical_patchcore, w
     assert second['calibration']['artifact_id'] == detector_artifact['id']
     # A PatchCore train-only source is unrelated to the imported detector trial.
     source = next(item for item in second['images'] if item['id'] == state.images[0])
-    good(client.put(f'/api/projects/{pid}/images/{source["id"]}', json={**source['annotation'], 'label': 'NG'}))
+    good(client.delete(f'/api/projects/{pid}/images/{source["id"]}'))
     remaining = good(client.get(f'/api/projects/{pid}'))
     assert not remaining['calibrations'].get('patchcore')
     assert remaining['calibrations']['detector']['artifact_id'] == detector_artifact['id']
@@ -494,7 +452,7 @@ def test_real_supervised_train_calibrate_publish_and_inference_api(workspace, me
     assert training['status'] == 'completed', training
     artifact = good(client.get(f'/api/projects/{pid}/artifacts'))[0]
     assert artifact['metadata']['selected_epoch'] == 1
-    assert artifact['metadata']['class_names'] == ['normal', 'scratch']
+    assert artifact['metadata']['class_names'] == (['normal', 'scratch'] if method=='classifier' else ['scratch'])
     calibration = wait_job(client, client.post(f'/api/projects/{pid}/calibration-runs', json={'artifact_id': artifact['id']}))
     assert calibration['status'] == 'completed' and not any(row.get('error') for row in calibration['results']), calibration
     rules = lifecycle.Rules(decision_enabled=False, normal_classes=['normal']).model_dump()

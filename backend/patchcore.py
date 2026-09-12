@@ -271,6 +271,7 @@ def approximate_greedy_coreset(features: np.ndarray, count: int, *, seed: int = 
         raise ValueError('Coreset 數量必須介於 1 與原始特徵數量。')
     if count == len(features):
         _check_cancelled(cancelled)
+        _notify(progress, 'coreset', count, count, '保留全部正常特徵')
         return np.arange(count, dtype=np.int64)
     with tempfile.TemporaryDirectory(prefix='projection-', dir=directory) as temporary:
         projected_path = Path(temporary) / 'projected.npy'
@@ -282,14 +283,17 @@ def approximate_greedy_coreset(features: np.ndarray, count: int, *, seed: int = 
             scale = 1 / math.sqrt(features.shape[1])
             mapper = None if dimensions == features.shape[1] else rng.uniform(
                 -scale, scale, (features.shape[1], dimensions)).astype(np.float32)
+            _notify(progress, 'projection', 0, len(features), '投影正常特徵以進行代表性抽樣')
             for start in range(0, len(features), CHUNK_SIZE):
                 _check_cancelled(cancelled)
                 block = np.asarray(features[start:start + CHUNK_SIZE])
                 projected[start:start + len(block)] = block if mapper is None else block @ mapper
+                _notify(progress, 'projection', start+len(block), len(features), '投影正常特徵')
             projected.flush()
             anchors = np.asarray(projected[rng.choice(len(features), min(10, len(features)),
                                                      replace=False)], dtype=np.float64)
             minima = np.empty(len(features), dtype=np.float64)
+            _notify(progress, 'coreset_init', 0, len(features), '初始化抽樣距離')
             for start in range(0, len(features), CHUNK_SIZE):
                 _check_cancelled(cancelled)
                 block = np.asarray(projected[start:start + CHUNK_SIZE], dtype=np.float64)
@@ -299,6 +303,7 @@ def approximate_greedy_coreset(features: np.ndarray, count: int, *, seed: int = 
                     delta = block - anchor
                     distances[:, index] = np.sqrt(np.einsum('ij,ij->i', delta, delta))
                 minima[start:start + len(block)] = distances.mean(axis=1)
+                _notify(progress, 'coreset_init', start+len(block), len(features), '初始化抽樣距離')
             selected = np.empty(count, dtype=np.int64)
             for iteration in range(count):
                 _check_cancelled(cancelled)
@@ -337,8 +342,10 @@ def fit(images: Iterable[np.ndarray], directory: Path, config: dict,
                                                  'coreset_indices.npy')):
         raise ValueError('記憶庫目錄已有產物；請使用新的版本目錄。')
     _check_cancelled(cancelled)
+    _notify(progress, 'load_model', 0, 0, '載入 WideResNet50-2 權重')
     extractor = _get_extractor(config)
     image_total = len(images) if hasattr(images, '__len__') else 0
+    _notify(progress, 'features', 0, image_total, '準備擷取正常樣本特徵')
     max_temp_bytes = int(config.get('max_temp_bytes', DEFAULT_TEMP_BYTES))
     if max_temp_bytes < 1:
         raise ValueError('PatchCore 暫存空間預算必須大於 0。')
@@ -383,11 +390,13 @@ def fit(images: Iterable[np.ndarray], directory: Path, config: dict,
                                                  directory=staging, progress=progress,
                                                  cancelled=cancelled)
             bank_path = staging / 'memory_bank.npy'
+            _notify(progress, 'save_bank', 0, count, '保存 Memory Bank 與來源索引')
             bank = np.lib.format.open_memmap(bank_path, mode='w+', dtype=np.float32,
                                              shape=(count, EMBEDDING_DIM))
             for start in range(0, count, CHUNK_SIZE):
                 _check_cancelled(cancelled)
                 bank[start:start + CHUNK_SIZE] = raw_vectors[selected[start:start + CHUNK_SIZE]]
+                _notify(progress, 'save_bank', min(start+CHUNK_SIZE,count), count, '保存 Memory Bank 向量')
             bank.flush()
             _close_memmap(bank)
             bank = None
