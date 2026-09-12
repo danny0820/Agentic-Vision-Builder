@@ -188,6 +188,45 @@ def test_patchcore_complete_version_lifecycle_and_stored_score_recalibration(num
     assert evaluated['counts']['unlabeled'] == 2
 
 
+def test_delete_version_preserves_history_and_inputs(numerical_patchcore):
+    state = numerical_patchcore()
+    client, pid, vid = state.client, state.pid, state.version['id']
+    run = wait_job(client, client.post(f'/api/projects/{pid}/run', json={'split': 'test'}))
+    before = good(client.get(f'/api/projects/{pid}'))
+    foreign = good(client.post('/api/projects', json={'name': 'other'}))['id']
+    assert client.delete(f'/api/projects/{foreign}/versions/{vid}').status_code == 404
+    deleted = good(client.delete(f'/api/projects/{pid}/versions/{vid}'))
+    assert 'patchcore' not in deleted['active_versions']
+    assert deleted['image_sets'] == before['image_sets']
+    assert deleted['workspaces'] == before['workspaces']
+    assert good(client.get(f'/api/projects/{pid}/versions')) == []
+    assert client.post(f'/api/projects/{pid}/versions/{vid}/activate').status_code == 422
+    assert client.post(f'/api/projects/{pid}/run', json={'split': 'test', 'version_id': vid}).status_code == 422
+    assert good(client.get(f'/api/jobs/{run["id"]}')) == run
+    assert client.get(run['results'][0]['overlay']).status_code == 200
+    assert client.post(f'/api/jobs/{run["id"]}/evaluate', json=state.rules).status_code == 200
+    assert good(client.get(f'/api/projects/{pid}/artifacts'))
+    assert client.delete(f'/api/projects/{pid}/versions/{vid}').status_code == 200
+
+
+def test_delete_version_blocks_running_job_and_preserves_other_active(numerical_patchcore):
+    state = numerical_patchcore()
+    client, pid, vid = state.client, state.pid, state.version['id']
+    newer = good(client.post(f'/api/projects/{pid}/versions', json={
+        'artifact_id': state.artifact['id'], 'name': 'newer',
+        'calibration_job_id': state.calibration['id'],
+    }))
+    good(client.post(f'/api/projects/{pid}/versions/{newer["id"]}/activate'))
+    job = {'id': 'delete-busy', 'project_id': pid, 'version_id': vid, 'status': 'queued'}
+    api.put_job(job)
+    assert client.delete(f'/api/projects/{pid}/versions/{vid}').status_code == 409
+    job['status'] = 'completed'
+    api.put_job(job)
+    deleted = good(client.delete(f'/api/projects/{pid}/versions/{vid}'))
+    assert deleted['active_versions']['patchcore'] == newer['id']
+    assert [v['id'] for v in good(client.get(f'/api/projects/{pid}/versions'))] == [newer['id']]
+
+
 def test_train_v2_edits_cannot_change_inference_v1_recipe(numerical_patchcore):
     state = numerical_patchcore()
     frozen = copy.deepcopy(state.version['recipe'])
@@ -445,6 +484,14 @@ def test_real_supervised_train_calibrate_publish_and_inference_api(workspace, me
         pytest.skip('Local trusted YOLO11 weights unavailable')
     pid = good(client.post('/api/projects', json={'name': f'{method} 真實訓練串接'}))['id']
     add_samples(pid, supervised_data=True)
+    if method == 'detector':
+        # Two object classes exercise class filtering on actual model outputs.
+        dataset_path = api.project_dir(pid) / 'training.json'
+        dataset = json.loads(dataset_path.read_text(encoding='utf-8'))
+        for sample in dataset['samples']:
+            if not sample['target']['boxes']:
+                sample['target']['boxes'] = [{'x': .1, 'y': .1, 'w': .3, 'h': .3, 'label': 'marker'}]
+        dataset_path.write_text(json.dumps(dataset), encoding='utf-8')
     switch(client, pid, method, 'train', training={
         'model_path': str(weights), 'size': 64, 'epochs': 1, 'batch': 2, 'device': 'cpu',
     })
@@ -452,7 +499,7 @@ def test_real_supervised_train_calibrate_publish_and_inference_api(workspace, me
     assert training['status'] == 'completed', training
     artifact = good(client.get(f'/api/projects/{pid}/artifacts'))[0]
     assert artifact['metadata']['selected_epoch'] == 1
-    assert artifact['metadata']['class_names'] == (['normal', 'scratch'] if method=='classifier' else ['scratch'])
+    assert artifact['metadata']['class_names'] == (['normal', 'scratch'] if method=='classifier' else ['marker', 'scratch'])
     calibration = wait_job(client, client.post(f'/api/projects/{pid}/calibration-runs', json={'artifact_id': artifact['id']}))
     assert calibration['status'] == 'completed' and not any(row.get('error') for row in calibration['results']), calibration
     rules = lifecycle.Rules(decision_enabled=False, normal_classes=['normal']).model_dump()
@@ -470,3 +517,90 @@ def test_real_supervised_train_calibrate_publish_and_inference_api(workspace, me
     assert inference['version_id'] == version['id']
     report = good(client.post(f'/api/jobs/{inference["id"]}/evaluate', json=version['rules']))
     assert report['counts']['unscored'] == 2
+
+    # Check decision wiring using genuine predictions, independently of whether
+    # one synthetic training epoch learned either class accurately.
+    baseline = {row['image_id']: row for row in inference['results']}
+    names = artifact['metadata']['class_names']
+    if method == 'classifier':
+        first_class = inference['results'][0]['predicted_class']
+        other_class = next(name for name in names if name != first_class)
+        assert all(0 < row['confidence'] < 1 for row in inference['results'])
+        cases = [
+            ('all-normal', dict(confidence=0, normal_classes=names), 'OK'),
+            ('selected-normal', dict(confidence=0, normal_classes=[first_class]), 'OK'),
+            ('selected-defect', dict(confidence=0, normal_classes=[other_class]), 'NG'),
+            ('low-confidence', dict(confidence=1, normal_classes=names), 'UNKNOWN'),
+        ]
+    else:
+        first_detections = inference['results'][0]['raw_detections']
+        assert first_detections, 'Genuine detector smoke must exercise nonempty model predictions'
+        observed_class = first_detections[0]['name']
+        other_class = next(name for name in names if name != observed_class)
+        expected_count = sum(item['name'] == observed_class for item in first_detections)
+        cases = [
+            ('any-defect', dict(confidence=0, class_names=[], expected_count=-1), 'NG'),
+            ('confidence-filter', dict(confidence=1, class_names=[], expected_count=-1), 'OK'),
+            ('matching-count', dict(confidence=0, class_names=[observed_class], expected_count=expected_count), 'OK'),
+            ('wrong-count', dict(confidence=0, class_names=[observed_class], expected_count=expected_count + 1), 'NG'),
+            ('other-class', dict(confidence=0, class_names=[other_class], expected_count=-1), None),
+        ]
+
+    def assert_decisions(rows, active_rules):
+        for row in rows:
+            assert not row.get('error'), row
+            if method == 'classifier':
+                top = max(row['classes'], key=lambda item: item['confidence'])
+                expected = ('UNKNOWN' if top['confidence'] < active_rules['confidence']
+                            else 'OK' if top['name'] in active_rules['normal_classes'] else 'NG')
+                assert row['predicted_class'] == top['name']
+            else:
+                selected = [item for item in row['raw_detections']
+                            if item['confidence'] >= active_rules['confidence']
+                            and (not active_rules['class_names'] or item['name'] in active_rules['class_names'])]
+                assert row['detections'] == selected
+                assert row['count'] == len(selected)
+                expected_count = active_rules['expected_count']
+                expected = (('NG' if selected else 'OK') if expected_count < 0
+                            else 'OK' if len(selected) == expected_count else 'NG')
+            assert row['decision'] == expected
+
+    for name, changes, first_decision in cases:
+        active_rules = lifecycle.Rules(decision_enabled=True, **changes).model_dump()
+        calibrated = good(client.post(f'/api/jobs/{calibration["id"]}/evaluate', json=active_rules))
+        assert_decisions(calibrated['results'], active_rules)
+        good(client.post(f'/api/jobs/{calibration["id"]}/calibrate', json=active_rules))
+        quality_version = good(client.post(f'/api/projects/{pid}/versions', json={
+            'artifact_id': artifact['id'], 'name': name, 'calibration_job_id': calibration['id'],
+        }))
+        assert quality_version['rules'] == active_rules
+        assert quality_version['recognition_only'] is False
+        activated = good(client.post(f'/api/projects/{pid}/versions/{quality_version["id"]}/activate'))
+        assert activated['image_sets']['test'] == list(baseline)
+        # Draft edits must not leak into the published inspection recipe.
+        for node in activated['workflow']['nodes']:
+            if node['data']['kind'] in ('classification_decision', 'detection_filter', 'detection_decision'):
+                node['data'].update(confidence=.99, decision_enabled=False, expected_count=999)
+        good(client.put(f'/api/projects/{pid}', json=activated))
+        quality_run = wait_job(client, client.post(f'/api/projects/{pid}/run', json={'split': 'test'}))
+        assert quality_run['status'] == 'completed' and len(quality_run['results']) == 2, quality_run
+        assert quality_run['version_id'] == quality_version['id']
+        assert_decisions(quality_run['results'], active_rules)
+        if first_decision:
+            assert quality_run['results'][0]['decision'] == first_decision
+        for row in quality_run['results']:
+            key = 'classes' if method == 'classifier' else 'raw_detections'
+            assert row[key] == baseline[row['image_id']][key]
+        for node in quality_run['snapshot']['workflow']['nodes']:
+            if node['data']['kind'] in ('classification_decision', 'detection_filter', 'detection_decision'):
+                assert node['data']['confidence'] == active_rules['confidence']
+                assert node['data']['decision_enabled'] is True
+                assert node['data']['expected_count'] == active_rules['expected_count']
+        evaluated = good(client.post(f'/api/jobs/{quality_run["id"]}/evaluate', json=active_rules))
+        assert [row['decision'] for row in evaluated['results']] == [row['decision'] for row in quality_run['results']]
+        conflicting = {**active_rules, 'decision_enabled': False}
+        rejected = client.post(f'/api/jobs/{quality_run["id"]}/evaluate', json=conflicting)
+        assert rejected.status_code == 422 and '獨立測試設定已固定' in rejected.text
+
+    invalid = {**active_rules, 'normal_classes' if method == 'classifier' else 'class_names': ['not-a-model-class']}
+    assert client.post(f'/api/jobs/{calibration["id"]}/calibrate', json=invalid).status_code == 422

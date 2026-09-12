@@ -2,6 +2,7 @@
 /* eslint-disable next/no-img-element -- Calibration previews are local generated inspection images. */
 import {
   useEffect,
+  useEffectEvent,
   useImperativeHandle,
   useRef,
   useState,
@@ -15,6 +16,7 @@ import StudioButton from '@/components/studio-button';
 import CollapsibleSection from '@/components/collapsible-section';
 import FlowImagePicker from '@/components/flow-image-picker';
 import { nodeImages } from '@/lib/node-images';
+import { calibrationRuleDefaults } from '@/lib/calibration-rules';
 import {
   patchcoreTrainingIssue,
   latestTrainingArtifactId,
@@ -35,7 +37,6 @@ import {
   type InspectionVersion,
   type Report,
   type ImageSets,
-  type QualityRules,
   type Kind,
   type Asset,
 } from '@/lib/inspection';
@@ -130,6 +131,11 @@ export default function TrainingPanel({ ref, ...props }: Props) {
       ? projectCalibration
       : null);
   const initialRules = persisted?.rules;
+  const initialDefaults = calibrationRuleDefaults(
+    project,
+    artifact,
+    initialRules,
+  );
   const [busy, setBusy] = useState(false);
   const actionLock = useRef(false);
   const [error, setError] = useState('');
@@ -147,32 +153,26 @@ export default function TrainingPanel({ ref, ...props }: Props) {
   const trainingIssue =
     project.method === 'patchcore'
       ? patchcoreTrainingIssue(project.image_sets.train)
-      : null;
-  const [threshold, setThreshold] = useState(
-    initialRules?.threshold ?? project.threshold,
-  );
+      : !config.dataset_path.trim()
+        ? '請先在訓練資料節點設定已標註資料集 JSON 路徑。'
+        : null;
+  const [threshold, setThreshold] = useState(initialDefaults.threshold);
   const [pixelThreshold, setPixelThreshold] = useState(
-    initialRules?.pixel_threshold ??
-      project.pixel_threshold ??
-      project.threshold,
+    initialDefaults.pixel_threshold,
   );
-  const [minArea, setMinArea] = useState(
-    initialRules?.min_area ?? project.min_area,
-  );
+  const [minArea, setMinArea] = useState(initialDefaults.min_area);
   const [normalClasses, setNormalClasses] = useState(
-    (initialRules?.normal_classes || ['OK', 'normal']).join(', '),
+    initialDefaults.normal_classes.join(', '),
   );
   const [classNames, setClassNames] = useState(
-    (initialRules?.class_names || []).join(', '),
+    initialDefaults.class_names.join(', '),
   );
-  const [confidence, setConfidence] = useState(
-    initialRules?.confidence ?? 0.25,
-  );
+  const [confidence, setConfidence] = useState(initialDefaults.confidence);
   const [expectedCount, setExpectedCount] = useState(
-    initialRules?.expected_count ?? -1,
+    initialDefaults.expected_count,
   );
   const [decisionEnabled, setDecisionEnabled] = useState(
-    initialRules?.decision_enabled ?? true,
+    initialDefaults.decision_enabled,
   );
   const [versionName, setVersionName] = useState('');
   const [report, setReport] = useState<Report | null>(
@@ -196,6 +196,7 @@ export default function TrainingPanel({ ref, ...props }: Props) {
     decision_enabled: decisionEnabled,
   };
   const rulesKey = JSON.stringify(rules);
+  const loadedRuleSource = useRef({ artifactId: artifact?.id || '', rulesKey });
   const recipeIssue =
     project.method === 'patchcore'
       ? trainingRecipeIssue(project, artifact)
@@ -365,10 +366,52 @@ export default function TrainingPanel({ ref, ...props }: Props) {
     }
   }, [error, feedbackAction, selectedAction]);
 
+  function selectArtifact(value: string) {
+    const restored = latestCalibration(project, value);
+    const saved =
+      restored?.calibration ||
+      (projectCalibration?.artifact_id === value ? projectCalibration : null);
+    const next = calibrationRuleDefaults(
+      project,
+      artifacts.find((entry) => entry.id === value),
+      saved?.rules,
+    );
+    loadedRuleSource.current = {
+      artifactId: artifacts.find((entry) => entry.id === value)?.id || '',
+      rulesKey: JSON.stringify(next),
+    };
+    setSelectedArtifact(value);
+    setCalibrationJobId(null);
+    setReport(saved?.report || null);
+    setSelectedImage('');
+    setThreshold(next.threshold);
+    setPixelThreshold(next.pixel_threshold);
+    setMinArea(next.min_area);
+    setNormalClasses(next.normal_classes.join(', '));
+    setClassNames(next.class_names.join(', '));
+    setConfidence(next.confidence);
+    setExpectedCount(next.expected_count);
+    setDecisionEnabled(next.decision_enabled);
+  }
+  const restoreLoadedArtifact = useEffectEvent((value: string) =>
+    selectArtifact(value),
+  );
+
   const onArtifact = props.onArtifact;
   useEffect(() => {
     onArtifact(artifact?.id || '');
   }, [artifact?.id, onArtifact]);
+
+  useEffect(() => {
+    if (!artifact || loadedRuleSource.current.artifactId === artifact.id)
+      return;
+    const previous = loadedRuleSource.current;
+    const restore = !!previous.artifactId || previous.rulesKey === rulesKey;
+    loadedRuleSource.current = { artifactId: artifact.id, rulesKey };
+    // A first async load must not overwrite edits made while waiting. A new
+    // training artifact has its own rules and must not inherit the old one's.
+    if (restore) restoreLoadedArtifact(artifact.id);
+  }, [artifact, rulesKey]);
 
   useEffect(() => {
     if (
@@ -422,26 +465,6 @@ export default function TrainingPanel({ ref, ...props }: Props) {
     props.onConfig({ ...config, [key]: value });
   }
 
-  function selectArtifact(value: string) {
-    const restored = latestCalibration(project, value);
-    const saved =
-      restored?.calibration ||
-      (projectCalibration?.artifact_id === value ? projectCalibration : null);
-    const next: Partial<QualityRules> = saved?.rules || {};
-    setSelectedArtifact(value);
-    setCalibrationJobId(null);
-    setReport(saved?.report || null);
-    setSelectedImage('');
-    setThreshold(next.threshold ?? project.threshold);
-    setPixelThreshold(next.pixel_threshold ?? project.pixel_threshold);
-    setMinArea(next.min_area ?? project.min_area);
-    setNormalClasses((next.normal_classes || ['OK', 'normal']).join(', '));
-    setClassNames((next.class_names || []).join(', '));
-    setConfidence(next.confidence ?? 0.25);
-    setExpectedCount(next.expected_count ?? -1);
-    setDecisionEnabled(next.decision_enabled ?? true);
-  }
-
   // Keep job state and the imperative runner alive as the node selection changes.
   if (!showDataset && !showTraining && !showArtifact) return null;
 
@@ -481,16 +504,20 @@ export default function TrainingPanel({ ref, ...props }: Props) {
         <output className="notice">{notice}</output>
       )}
       {showDataset && (
-        <CollapsibleSection title="訓練資料">
+        <CollapsibleSection title="已標註訓練資料集">
           <label>
-            外部訓練資料集 JSON 路徑
+            訓練資料集 JSON 路徑
             <input
               value={config.dataset_path}
               disabled={locked}
               placeholder="例如 C:/datasets/part/training.json"
               onChange={(event) => update('dataset_path', event.target.value)}
             />
-            <small>包含圖片路徑、train／validation 分組與類別或物件框。</small>
+            <small>
+              {project.method === 'classifier'
+                ? '每張圖片須有類別標籤，並分為 train／validation。'
+                : '每張圖片須有物件框標註，並分為 train／validation；無物件圖片使用空框清單。'}
+            </small>
           </label>
         </CollapsibleSection>
       )}
@@ -856,8 +883,10 @@ export default function TrainingPanel({ ref, ...props }: Props) {
           {report && (
             <div className="calibration-readout">
               <p>
-                已完成 {report.results.length}{' '}
-                張校準檢測。請確認分數、熱圖及判定後保存規則；此流程不計算人工真值的準確率。
+                已完成 {report.results.length} 張校準檢測。
+                {project.method === 'patchcore'
+                  ? '請確認分數、熱圖及判定後保存規則。'
+                  : '請確認辨識結果與品質判定後保存規則。'}
               </p>
               {project.method === 'patchcore' &&
                 scoreGroups.some((group) => group.count > 0) &&

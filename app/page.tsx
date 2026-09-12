@@ -18,20 +18,18 @@ import {
 } from '@xyflow/react';
 import {
   Workflow,
-  Settings2,
   Play,
   Save,
   Plus,
   Undo2,
-  Download,
   ScanLine,
-  RefreshCw,
   Trash2,
   LockKeyhole,
   ArrowRight,
   XCircle,
   X,
   Sparkles,
+  Tags,
 } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
@@ -60,6 +58,10 @@ import {
 import NodeIcon from '@/components/node-icon';
 import { Choice } from '@/components/inspection-controls';
 import NodeOperationDialog from '@/components/node-operation-dialog';
+import InspectionVersionManager from '@/components/inspection-version-manager';
+import LabelWorkbench from '@/components/label-workbench';
+import AgentWorkbench from '@/components/agent-workbench';
+import type { AgentPlan } from '@/lib/agent';
 import FlowImagePicker from '@/components/flow-image-picker';
 import NodeOutputPreview from '@/components/node-output-preview';
 import NodeOutputAnchor from '@/components/node-output-anchor';
@@ -96,7 +98,6 @@ import {
   type Job,
   type TrainingArtifact,
   type InspectionVersion,
-  type Plan,
 } from '@/lib/inspection';
 import '@xyflow/react/dist/style.css';
 const nodeTypes = { inspection: InspectionNode };
@@ -165,6 +166,8 @@ function Studio() {
   const [flow, setFlow] = useState<Flow>({ nodes: [], edges: [] });
   const [health, setHealth] = useState<Health | null>(null);
   const [tab, setTab] = useState('flow');
+  const [labelVisited, setLabelVisited] = useState(false);
+  const [agentVisited, setAgentVisited] = useState(false);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -182,22 +185,19 @@ function Studio() {
   const [history, setHistory] = useState<Record<string, Flow[]>>({});
   const [viewports, setViewports] = useState<Record<string, Viewport>>({});
   const [createOpen, setCreateOpen] = useState(false);
+  const [deleteProjectOpen, setDeleteProjectOpen] = useState(false);
+  const [deleteProjectError, setDeleteProjectError] = useState('');
   const [newName, setNewName] = useState('');
   const [remove, setRemove] = useState<Asset[] | null>(null);
   const [uploadProgress, setUploadProgress] = useState('');
   const [resultImage, setResultImage] = useState('');
   const [resultFilter, setResultFilter] = useState('all');
   const [resultView, setResultView] = useState('overlay');
-  const [planPrompt, setPlanPrompt] = useState(
-    '檢查工件外觀，建立訓練流程並以獨立資料校準與測試。',
-  );
-  const [plan, setPlan] = useState<Plan | null>(null);
   const [resultsOpen, setResultsOpen] = useState(false);
   const uploadRef = useRef<HTMLInputElement>(null);
   const folderRef = useRef<HTMLInputElement>(null);
   const calibrationUploadRef = useRef<HTMLInputElement>(null);
   const calibrationFolderRef = useRef<HTMLInputElement>(null);
-  const importRef = useRef<HTMLInputElement>(null);
   const actionLock = useRef(false);
   const trainingPanelRef = useRef<TrainingPanelHandle>(null);
   const { fitView } = useReactFlow();
@@ -320,6 +320,67 @@ function Studio() {
     if (!project) throw Error('請先建立專案');
     return persist(project);
   }
+  async function applyAgentPlan(
+    plan: AgentPlan,
+    target: 'new' | 'current',
+    name: string,
+  ) {
+    if (actionLock.current || busy) throw Error('請等待目前操作完成');
+    if (target === 'current' && (!project || running))
+      throw Error('請先選擇專案，並等待目前工作完成');
+    actionLock.current = true;
+    setBusy(true);
+    try {
+      const current = project && dirty ? await save() : project;
+      const next = normalize(
+        await api<Project>(
+          `/agent/plans/${plan.id}/apply`,
+          'POST',
+          target === 'current' && current
+            ? { project_id: current.id, expected_revision: current.revision }
+            : { name: name.trim() || plan.project_name },
+        ),
+      );
+      accept(next);
+      projectRef.current = next;
+      setProjects((items) => [
+        next,
+        ...items.filter((item) => item.id !== next.id),
+      ]);
+      setSelected(null);
+      setShown(null);
+      setSelectedImage(next.images[0]?.id || '');
+      setJob(null);
+      setTrainingArtifact(null);
+      setResultsOpen(false);
+      setArtifacts([]);
+      setVersions([]);
+      const replaced = new Set([
+        `${next.id}:${plan.method}:train`,
+        `${next.id}:${plan.method}:inference`,
+      ]);
+      setHistory((items) =>
+        Object.fromEntries(
+          Object.entries(items).filter(([key]) => !replaced.has(key)),
+        ),
+      );
+      setViewports((items) =>
+        Object.fromEntries(
+          Object.entries(items).filter(([key]) => !replaced.has(key)),
+        ),
+      );
+      setError('');
+      setMessage('Agent 已建立訓練與檢測流程，請從訓練資料節點開始。');
+      setTab('flow');
+      void refreshResources(next.id).catch((reason: unknown) =>
+        setError(reason instanceof Error ? reason.message : String(reason)),
+      );
+      setTimeout(() => void fitView({ padding: 0.2, maxZoom: 1 }), 50);
+    } finally {
+      actionLock.current = false;
+      setBusy(false);
+    }
+  }
   async function openProject(pid: string) {
     if (project && dirty) await save();
     const next = normalize(await api<Project>(`/projects/${pid}`));
@@ -331,8 +392,37 @@ function Studio() {
     setJob(next.jobs.find((j) => active(j)) || next.jobs[0] || null);
     setArtifacts([]);
     setVersions([]);
-    setPlan(null);
     await refreshResources(pid);
+  }
+  async function deleteCurrentProject() {
+    if (!project) return;
+    await api(`/projects/${project.id}`, 'DELETE');
+    setDeleteProjectOpen(false);
+    setDirty(false);
+    setProject(null);
+    projectRef.current = null;
+    setFlow({ nodes: [], edges: [] });
+    setJob(null);
+    setSelected(null);
+    setShown(null);
+    setSelectedImage('');
+    setArtifacts([]);
+    setVersions([]);
+    setResultsOpen(false);
+    setTrainingArtifact(null);
+    const remaining = await api<Project[]>('/projects');
+    setProjects(remaining);
+    if (remaining.length) {
+      const next = normalize(
+        await api<Project>(`/projects/${remaining[0].id}`),
+      );
+      accept(next);
+      projectRef.current = next;
+      setSelectedImage(next.images[0]?.id || '');
+      setJob(next.jobs.find((item) => active(item)) || next.jobs[0] || null);
+      await refreshResources(next.id);
+    }
+    setMessage('已刪除專案。');
   }
   useEffect(() => {
     const controller = new AbortController();
@@ -430,7 +520,6 @@ function Studio() {
     );
     setSelected(null);
     setShown(null);
-    setPlan(null);
     setJob(
       saved.jobs.find(
         (j) =>
@@ -493,7 +582,6 @@ function Studio() {
     }
     setSelected(null);
     setShown(null);
-    setPlan(null);
     setJob(
       saved.jobs.find(
         (item) =>
@@ -724,7 +812,10 @@ function Studio() {
           {health ? '已連線' : '尚未連線'}
         </div>
       </header>
-      <div className="workspace-title">
+      <div
+        className="workspace-title"
+        style={tab === 'label' ? { display: 'none' } : undefined}
+      >
         <div className="project-selector">
           <label htmlFor="current-project">專案</label>
           <Choice
@@ -746,6 +837,17 @@ function Studio() {
             <Plus size={16} />
             新增
           </StudioButton>
+          <StudioButton
+            className="danger-quiet"
+            disabled={locked || !project}
+            onClick={() => {
+              setDeleteProjectError('');
+              setDeleteProjectOpen(true);
+            }}
+          >
+            <Trash2 size={16} />
+            刪除專案
+          </StudioButton>
         </div>
         <div className="toolbar">
           <span className="muted">{dirty ? '尚未儲存' : '已儲存'}</span>
@@ -764,7 +866,11 @@ function Studio() {
           </StudioButton>
         </div>
       </div>
-      <div className="lifecycle-feedback" aria-live="polite">
+      <div
+        className="lifecycle-feedback"
+        aria-live="polite"
+        style={tab === 'label' ? { display: 'none' } : undefined}
+      >
         {error && (
           <p className="notice error" role="alert">
             {error}
@@ -862,7 +968,45 @@ function Studio() {
           </form>
         </DialogContent>
       </Dialog>
-      {!project ? (
+      <Tabs
+        value={tab}
+        onValueChange={(value) => {
+          setTab(value);
+          if (value === 'label') setLabelVisited(true);
+          if (value === 'agent') setAgentVisited(true);
+        }}
+        className="lifecycle-navigation"
+      >
+        <TabsList aria-label="主要工作區">
+          <TabsTrigger value="flow">
+            <Workflow size={16} />
+            流程建置
+          </TabsTrigger>
+          <TabsTrigger value="label">
+            <Tags size={16} />
+            Label
+          </TabsTrigger>
+          <TabsTrigger value="agent">
+            <Sparkles size={16} />
+            Agent
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
+      {labelVisited && (
+        <div hidden={tab !== 'label'}>
+          <LabelWorkbench />
+        </div>
+      )}
+      {agentVisited && (
+        <div hidden={tab !== 'agent'}>
+          <AgentWorkbench
+            project={project}
+            disabled={locked}
+            onApply={applyAgentPlan}
+          />
+        </div>
+      )}
+      {tab === 'label' || tab === 'agent' ? null : !project ? (
         <section className="empty-state panel lifecycle-empty">
           <Workflow size={40} />
           <h1>建立你的檢測流程</h1>
@@ -879,22 +1023,6 @@ function Studio() {
         </section>
       ) : (
         <>
-          <Tabs
-            value={tab}
-            onValueChange={setTab}
-            className="lifecycle-navigation"
-          >
-            <TabsList aria-label="主要工作區">
-              <TabsTrigger value="flow">
-                <Workflow size={16} />
-                流程建置
-              </TabsTrigger>
-              <TabsTrigger value="settings">
-                <Settings2 size={16} />
-                模型與設定
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
           {tab === 'flow' && (
             <>
               <div className="flow-controls">
@@ -1013,6 +1141,25 @@ function Studio() {
                     <ArrowRight size={15} />
                     {version ? '編輯此版本' : '前往訓練'}
                   </StudioButton>
+                  <InspectionVersionManager
+                    key={workspaceKey}
+                    versions={methodVersions}
+                    activeId={version?.id}
+                    disabled={locked}
+                    onDelete={async (id) => {
+                      const next = await api<Project>(
+                        `/projects/${project.id}/versions/${id}`,
+                        'DELETE',
+                      );
+                      accept({ ...project, ...next });
+                      setVersions((items) =>
+                        items.filter((item) => item.id !== id),
+                      );
+                      setSelected(null);
+                      setShown(null);
+                      setMessage('已刪除檢測版本，歷史結果保留。');
+                    }}
+                  />
                 </div>
               )}
               {project.migration_required && (
@@ -1479,7 +1626,6 @@ function Studio() {
                             onFolder={() => folderRef.current?.click()}
                             onRemove={(asset) => setRemove([asset])}
                             onRemoveAll={setRemove}
-                            onModelSettings={() => setTab('settings')}
                             onApply={async (changes) => {
                               let training = project.training;
                               if (
@@ -1683,164 +1829,6 @@ function Studio() {
               </ResizableWorkspace>
             </>
           )}
-          {tab === 'settings' && (
-            <section className="lifecycle-settings">
-              <div className="panel">
-                <h2>本機模型環境</h2>
-                {methods.map(({ value, label }) => (
-                  <section className="model-status" key={value}>
-                    <h3>{label}</h3>
-                    <p>{health?.[value]?.message || '未連線'}</p>
-                    <p className="muted">{health?.[value]?.model}</p>
-                    {health?.[value]?.demo && (
-                      <p className="notice">
-                        此為通用模型，需以工件資料訓練及驗證。
-                      </p>
-                    )}
-                    <StudioButton
-                      className="secondary"
-                      disabled={locked}
-                      onClick={() =>
-                        void action(async () => {
-                          await api(`/models/${value}/verify`, 'POST');
-                          setHealth(await api<Health>('/health'));
-                          setMessage('已完成實際模型載入與推論驗證');
-                        })
-                      }
-                    >
-                      驗證並載入
-                    </StudioButton>
-                    {health?.[value]?.classes?.length ? (
-                      <details>
-                        <summary>模型類別</summary>
-                        <p>{health[value]?.classes?.join('、')}</p>
-                      </details>
-                    ) : null}
-                  </section>
-                ))}
-                <StudioButton
-                  className="secondary"
-                  onClick={() =>
-                    void action(async () =>
-                      setHealth(await api<Health>('/health')),
-                    )
-                  }
-                >
-                  <RefreshCw size={15} />
-                  更新狀態
-                </StudioButton>
-              </div>
-              <div className="panel">
-                <h2>流程檔案</h2>
-                <p>
-                  目前 {project.method} · {project.mode}
-                  。匯入前會驗證節點順序；Train 可修改草稿。
-                </p>
-                <StudioButton
-                  className="secondary full"
-                  onClick={() => {
-                    const url = URL.createObjectURL(
-                      new Blob([JSON.stringify(flow, null, 2)], {
-                        type: 'application/json',
-                      }),
-                    );
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = `${project.method}-${project.mode}-workflow.json`;
-                    a.click();
-                    URL.revokeObjectURL(url);
-                  }}
-                >
-                  <Download size={16} />
-                  匯出目前流程
-                </StudioButton>
-                <input
-                  type="file"
-                  hidden
-                  ref={importRef}
-                  accept="application/json"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = '';
-                    if (file)
-                      void action(async () => {
-                        if (file.size > 200000)
-                          throw Error('流程檔上限 200 KB');
-                        const imported = JSON.parse(await file.text()) as Flow;
-                        const checked = await api<{ workflow: Flow }>(
-                          '/validate',
-                          'POST',
-                          { workflow: imported },
-                        );
-                        changeFlow(checked.workflow);
-                        setMessage('流程已匯入目前 Train 草稿');
-                      });
-                  }}
-                />
-                <StudioButton
-                  className="secondary full"
-                  disabled={!editable}
-                  onClick={() => importRef.current?.click()}
-                >
-                  匯入 Train 流程
-                </StudioButton>
-                <details className="assistant">
-                  <summary>
-                    <Sparkles size={15} /> 流程助手
-                  </summary>
-                  <label>
-                    描述檢測需求
-                    <textarea
-                      value={planPrompt}
-                      onChange={(e) => setPlanPrompt(e.target.value)}
-                    />
-                  </label>
-                  <StudioButton
-                    className="secondary"
-                    disabled={!editable || !planPrompt.trim()}
-                    onClick={() =>
-                      void action(async () => {
-                        await save();
-                        setPlan(
-                          await api<Plan>(
-                            `/projects/${project.id}/plan`,
-                            'POST',
-                            {
-                              prompt: planPrompt,
-                              method: project.method,
-                              mode: project.mode,
-                            },
-                          ),
-                        );
-                      })
-                    }
-                  >
-                    產生流程建議
-                  </StudioButton>
-                  {plan && (
-                    <>
-                      <p>{plan.explanation}</p>
-                      <ul>
-                        {plan.todos.map((t) => (
-                          <li key={t}>{t}</li>
-                        ))}
-                      </ul>
-                      <StudioButton
-                        className="secondary"
-                        disabled={!editable}
-                        onClick={() => {
-                          changeFlow(plan.workflow);
-                          setTab('flow');
-                        }}
-                      >
-                        套用建議到 Train 草稿
-                      </StudioButton>
-                    </>
-                  )}
-                </details>
-              </div>
-            </section>
-          )}
           <Dialog open={resultsOpen} onOpenChange={setResultsOpen}>
             <DialogContent className="lifecycle-results-dialog">
               <DialogTitle>工作紀錄與檢測結果</DialogTitle>
@@ -2035,6 +2023,55 @@ function Studio() {
           </Dialog>
         </>
       )}
+      <Dialog
+        open={deleteProjectOpen}
+        onOpenChange={(open) => {
+          if (!locked) setDeleteProjectOpen(open);
+        }}
+      >
+        <DialogContent showCloseButton={!locked}>
+          <DialogTitle>刪除此專案？</DialogTitle>
+          <DialogDescription>
+            「{project?.name}
+            」刪除後將無法再開啟，其圖片、版本及檢測紀錄也會從工作站移除。
+          </DialogDescription>
+          {deleteProjectError && (
+            <p role="alert" className="notice error">
+              {deleteProjectError}
+            </p>
+          )}
+          <div className="toolbar">
+            <StudioButton
+              className="secondary"
+              disabled={locked}
+              onClick={() => setDeleteProjectOpen(false)}
+            >
+              取消
+            </StudioButton>
+            <StudioButton
+              className="danger-quiet"
+              disabled={locked || !project}
+              busy={busy}
+              onClick={() =>
+                void action(async () => {
+                  setDeleteProjectError('');
+                  try {
+                    await deleteCurrentProject();
+                  } catch (failure) {
+                    setDeleteProjectError(
+                      failure instanceof Error
+                        ? failure.message
+                        : String(failure),
+                    );
+                  }
+                })
+              }
+            >
+              確認刪除專案
+            </StudioButton>
+          </div>
+        </DialogContent>
+      </Dialog>
       <Dialog
         open={!!remove}
         onOpenChange={(open) => {

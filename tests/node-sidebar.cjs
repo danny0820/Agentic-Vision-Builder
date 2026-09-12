@@ -6,6 +6,8 @@ const Module = require('node:module');
 const ts = require('typescript');
 
 const root = path.resolve(__dirname, '..');
+// Stylesheets have no runtime exports in this markup-only SSR harness.
+Module._extensions['.css'] = () => {};
 
 // Compile the real TSX components and resolve the app's @/ aliases in this
 // standalone process. These hooks also work on the supported Node 22.13 runtime,
@@ -97,6 +99,28 @@ for (const kind of [
 }
 
 const calibration = render('validation');
+const agentDetectorCalibration = render('validation', {
+  project: {
+    ...project,
+    method: 'detector',
+    workspaces: {
+      'detector:inference': {
+        workflow: {
+          nodes: [
+            { data: { kind: 'detection_filter', class_names: ['screw'] } },
+            { data: { kind: 'detection_decision', expected_count: 4 } },
+          ],
+          edges: [],
+        },
+      },
+    },
+  },
+});
+assert.match(
+  agentDetectorCalibration,
+  /保留物件類別[^<]*<input[^>]*value="screw"/,
+);
+assert.match(agentDetectorCalibration, /預期物件數量<input[^>]*value="4"/);
 assert.match(calibration, /校準圖片/);
 assert.match(calibration, /選擇產物/);
 assert.match(calibration, /檢視圖片與調整門檻/);
@@ -126,7 +150,8 @@ assert.doesNotMatch(memory, /Coreset 比例|版本名稱|校準圖片|本機初�
 const trainingInput = render('train_input', {
   project: { ...project, method: 'classifier' },
 });
-assert.match(trainingInput, /外部訓練資料集 JSON 路徑/);
+assert.match(trainingInput, /訓練資料集 JSON 路徑/);
+assert.match(trainingInput, /類別標籤/);
 assert.doesNotMatch(trainingInput, /Epochs|版本名稱|上傳校準圖片/);
 
 const patchcore = render('train_patchcore');
@@ -167,6 +192,45 @@ for (const method of ['classifier', 'detector']) {
   assert.doesNotMatch(
     training,
     /Coreset 比例|校準圖片|版本名稱|保存校準與品質規則|外部訓練資料集 JSON 路徑/,
+  );
+  assert.match(training, /請先在訓練資料節點設定已標註資料集 JSON 路徑/);
+  const configured = render(`train_${method}`, {
+    project: {
+      ...project,
+      method,
+      training: { dataset_path: 'C:/data/train.json' },
+    },
+  });
+  assert.doesNotMatch(
+    configured,
+    /請先在訓練資料節點設定已標註資料集 JSON 路徑/,
+  );
+}
+
+const NodeOperationDialog =
+  require('../components/node-operation-dialog.tsx').default;
+for (const method of ['patchcore', 'classifier', 'detector']) {
+  const operation = renderToStaticMarkup(
+    React.createElement(NodeOperationDialog, {
+      project: { ...project, method },
+      node: { id: 'input', data: { kind: 'train_input' } },
+      selectedImage: '',
+      disabled: false,
+      uploadProgress: '',
+      onUpload: noop,
+      onFolder: noop,
+      onRemove: noop,
+      onRemoveAll: noop,
+      onApply: async () => {},
+    }),
+  );
+  assert.match(
+    operation,
+    method === 'patchcore' ? /管理訓練圖片/ : /管理前處理預覽圖片/,
+  );
+  assert.doesNotMatch(
+    operation,
+    method === 'patchcore' ? /管理前處理預覽圖片/ : /管理訓練圖片/,
   );
 }
 
@@ -229,6 +293,80 @@ assert.doesNotMatch(beforeCalibration, /\/preview\/a\?/);
 assert.match(beforeCalibration, /sample.png 原圖/);
 assert.match(beforeCalibration, /執行校準集後即可拖拉門檻/);
 assert.doesNotMatch(renderPreview({ method: 'classifier' }), /異常門檻滑桿/);
+const supervisedImage = {
+  ...previewProps.images[0].image,
+  width: 1280,
+  height: 720,
+};
+const classifierPreview = renderPreview({
+  method: 'classifier',
+  images: [
+    {
+      image: supervisedImage,
+      result: {
+        image_id: 'a',
+        name: 'sample.png',
+        decision: 'NG',
+        predicted_class: 'scratch',
+        confidence: 0.93,
+        crop: '/classifier-input.png',
+        heat: '/not-a-heatmap.png',
+        overlay: '/classifier-old-overlay.png',
+      },
+    },
+  ],
+});
+assert.match(classifierPreview, /分類 scratch/);
+assert.match(classifierPreview, /信心 93\.0%/);
+assert.match(classifierPreview, /src="\/classifier-input.png"/);
+assert.doesNotMatch(classifierPreview, /熱圖|異常分數|門檻|分数分布/);
+
+const detectorResult = {
+  image_id: 'a',
+  name: 'sample.png',
+  decision: 'NG',
+  crop: '/detector-input.png',
+  overlay: '/stale-detector-overlay.png',
+  heat: '/not-a-heatmap.png',
+  traces: [{ id: 'model', kind: 'detector', shape: [320, 640] }],
+  detections: [
+    {
+      name: 'scratch',
+      confidence: 0.5,
+      bbox: [32, 48, 192, 112],
+      original_bbox: [640, 720, 960, 848],
+    },
+  ],
+};
+const renderDetector = (result, overrides = {}) =>
+  renderPreview({
+    method: 'detector',
+    images: [{ image: supervisedImage, result }],
+    ...overrides,
+  });
+const detectorPreview = renderDetector(detectorResult);
+assert.match(detectorPreview, /物件 1 個/);
+assert.match(detectorPreview, /scratch 50\.0%/);
+assert.match(detectorPreview, /src="\/detector-input.png"/);
+assert.match(detectorPreview, /viewBox="0 0 640 320"/);
+assert.match(detectorPreview, /<rect x="32" y="48" width="160" height="64"/);
+assert.doesNotMatch(
+  detectorPreview,
+  /stale-detector-overlay|熱圖|異常分數|門檻/,
+);
+const filteredDetector = renderDetector({
+  ...detectorResult,
+  decision: 'OK',
+  detections: [],
+});
+assert.match(filteredDetector, /目前圖片判定">正常/);
+assert.match(filteredDetector, /物件 0 個/);
+assert.doesNotMatch(filteredDetector, /<rect|scratch|stale-detector-overlay/);
+const detectorBeforeCalibration = renderDetector(detectorResult, {
+  ready: false,
+});
+assert.match(detectorBeforeCalibration, /src="\/original.png"/);
+assert.doesNotMatch(detectorBeforeCalibration, /<rect|分類 scratch|物件 1 個/);
 const AnomalyScoreChart =
   require('../components/anomaly-score-chart.tsx').default;
 const chart = renderToStaticMarkup(

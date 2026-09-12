@@ -91,6 +91,8 @@ def load_project(pid):
     if row is None:
         raise HTTPException(404,'找不到專案')
     raw = json.loads(row['body'])
+    if raw.get('deleted_at'):
+        raise HTTPException(404,'此專案已刪除')
     kinds = [n['data']['kind'] for n in raw.get('workflow',{}).get('nodes',[])]
     if 'dinov3' in kinds:
         raw.update(method='patchcore', mode='train', migration_required=True, calibration=None,
@@ -162,13 +164,20 @@ def get_job(jid):
         row = c.execute('SELECT body FROM jobs WHERE id=?',(jid,)).fetchone()
     if row is None:
         raise HTTPException(404,'找不到工作')
-    return json.loads(row['body'])
+    job = json.loads(row['body'])
+    # Internal recovery can inspect orphan jobs; only explicitly deleted
+    # projects must lose access to their existing job records.
+    with db() as c:
+        owner = c.execute('SELECT body FROM projects WHERE id=?',(job['project_id'],)).fetchone()
+    if owner and json.loads(owner['body']).get('deleted_at'):
+        raise HTTPException(404,'此專案已刪除')
+    return job
 
 
 @app.get('/api/projects')
 def projects():
     with db() as c:
-        ids = [r['id'] for r in c.execute('SELECT id FROM projects ORDER BY rowid DESC')]
+        ids = [r['id'] for r in c.execute("SELECT id FROM projects WHERE json_extract(body,'$.deleted_at') IS NULL ORDER BY rowid DESC")]
     return [{'id':pid,**load_project(pid).model_dump()} for pid in ids]
 
 
@@ -183,6 +192,22 @@ def create_project(body: Name):
     with db() as c:
         c.execute('INSERT INTO projects VALUES(?,?)',(pid,project.model_dump_json()))
     return detail(pid)
+
+
+@app.delete('/api/projects/{pid}')
+def delete_project(pid):
+    with lock:
+        load_project(pid)
+        with db() as c:
+            jobs = [json.loads(row['body']) for row in c.execute(
+                'SELECT body FROM jobs WHERE project_id=?',(pid,))]
+            if any(job['status'] in ('queued','running') for job in jobs):
+                raise HTTPException(409,'此專案仍有工作執行中，請等待完成或取消工作後再刪除')
+            # Preserve local data while removing access through the workstation.
+            raw = json.loads(c.execute('SELECT body FROM projects WHERE id=?',(pid,)).fetchone()['body'])
+            raw['deleted_at'] = time.time()
+            c.execute('UPDATE projects SET body=? WHERE id=?',(json.dumps(raw,ensure_ascii=False),pid))
+        return {'id':pid,'deleted':True}
 
 
 @app.get('/api/projects/{pid}')
@@ -406,3 +431,11 @@ def export(pid):
 
 from .lifecycle import register
 register(app, sys.modules[__name__])
+
+from .labeling import register as register_labeling
+register_labeling(app, sys.modules[__name__])
+
+from .agent_provider import register as register_agent_provider
+from .workflow_agent import register as register_workflow_agent
+register_agent_provider(app, sys.modules[__name__])
+register_workflow_agent(app, sys.modules[__name__])

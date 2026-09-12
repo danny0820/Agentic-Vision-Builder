@@ -1,0 +1,30 @@
+.inspection-version-manager {
+  max-height: 85dvh;
+}
+.inspection-version-list {
+  overflow-y: auto;
+  min-height: 0;
+}
+.inspection-version-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+}
+.inspection-version-row > div {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.inspection-version-row strong {
+  display: block;
+}
+.inspection-version-row small {
+  display: block;
+  margin-top: 6px;
+  color: var(--muted-foreground);
+}
+.inspection-version-row > button {
+  flex-shrink: 0;
+}

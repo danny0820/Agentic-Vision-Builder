@@ -446,8 +446,10 @@ p {
   border: 1px solid var(--gold-line);
 }
 .notice {
+  display: block;
   border-radius: 8px;
   padding: 12px;
+  overflow-wrap: anywhere;
 }
 button.unsaved {
   min-height: 40px;

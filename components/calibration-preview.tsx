@@ -3,6 +3,7 @@
 import { useEffect, useId, useState } from 'react';
 import { X, Maximize2, Minimize2 } from 'lucide-react';
 import AnomalyScoreChart from '@/components/anomaly-score-chart';
+import './calibration-preview.css';
 import {
   Dialog,
   DialogContent,
@@ -17,6 +18,78 @@ import {
 } from '@/lib/inspection';
 
 export type CalibrationImage = { image: Asset; result?: Result };
+
+function DetectionPreview({ sample, name }: { sample: Result; name: string }) {
+  const [loadedSize, setLoadedSize] = useState<{
+    source: string;
+    width: number;
+    height: number;
+  } | null>(null);
+  const shape = sample.traces?.find(
+    (trace) => trace.kind === 'detector',
+  )?.shape;
+  // Detection bbox coordinates use the processed model input, not the original
+  // upload or original_bbox. The loaded crop remains authoritative for old jobs.
+  const width =
+    loadedSize && loadedSize.source === sample.crop
+      ? loadedSize.width
+      : shape?.[1];
+  const height =
+    loadedSize && loadedSize.source === sample.crop
+      ? loadedSize.height
+      : shape?.[0];
+  const validSize = width && height && width > 0 && height > 0;
+  const fontSize = validSize ? Math.max(width, height) / 48 : 12;
+  return (
+    <div className="calibration-detection-preview">
+      <img
+        src={sample.crop}
+        alt={`${name} 校準物件疊圖`}
+        onLoad={(event) => {
+          const image = event.currentTarget;
+          setLoadedSize({
+            source: sample.crop || '',
+            width: image.naturalWidth,
+            height: image.naturalHeight,
+          });
+        }}
+      />
+      {validSize && (
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          preserveAspectRatio="xMidYMid meet"
+          aria-label={`保留 ${sample.detections?.length || 0} 個物件`}
+        >
+          {(sample.detections || []).map((detection, index) => {
+            const [x, y, x2, y2] = detection.bbox;
+            if (![x, y, x2, y2].every(Number.isFinite) || x2 <= x || y2 <= y)
+              return null;
+            const label = `${detection.name} ${(detection.confidence * 100).toFixed(1)}%`;
+            return (
+              <g key={index}>
+                <title>{label}</title>
+                <rect
+                  x={x}
+                  y={y}
+                  width={x2 - x}
+                  height={y2 - y}
+                  vectorEffect="non-scaling-stroke"
+                />
+                <text
+                  x={Math.max(0, x)}
+                  y={Math.max(fontSize, y - fontSize * 0.3)}
+                  fontSize={fontSize}
+                >
+                  {label}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      )}
+    </div>
+  );
+}
 
 function ThresholdControl({
   label,
@@ -114,11 +187,11 @@ export default function CalibrationPreview(props: Props) {
   );
   const maximum = Math.max(1, ...scores) * 1.1;
   const hasResult = ready && sample && !sample.error;
-  const heat = hasResult ? sample.heat : undefined;
+  const heat = hasResult && method === 'patchcore' ? sample.heat : undefined;
   const overlay = hasResult
     ? method === 'patchcore'
       ? `/api/jobs/${jobId}/preview/${sample.image_id}?threshold=${previewRules.threshold}&pixel_threshold=${previewRules.pixelThreshold}&min_area=${previewRules.minArea}`
-      : sample.overlay
+      : sample.crop
     : undefined;
   const activeView =
     view === 'heat' && heat
@@ -133,6 +206,7 @@ export default function CalibrationPreview(props: Props) {
         ? overlay
         : entry?.image.url;
   const imageScore = sample?.image_score ?? sample?.max_score;
+  const title = method === 'patchcore' ? '校準圖片與門檻' : '校準圖片與判定';
   const decision = sample?.error
     ? '錯誤'
     : method === 'patchcore' && hasResult && imageScore !== undefined
@@ -145,10 +219,10 @@ export default function CalibrationPreview(props: Props) {
   const content = (
     <section
       className={`node-output-preview calibration-node-preview nodrag nopan nowheel ${expanded ? 'is-expanded' : ''}`}
-      aria-label="校準圖片與門檻"
+      aria-label={title}
     >
       <div className="node-output-header">
-        <strong>校準圖片與門檻</strong>
+        <strong>{title}</strong>
         <div className="calibration-window-actions">
           <button
             type="button"
@@ -179,31 +253,42 @@ export default function CalibrationPreview(props: Props) {
               [
                 ['original', '原圖'],
                 ['heat', '熱圖'],
-                ['overlay', '判定疊圖'],
+                ['overlay', method === 'classifier' ? '模型輸入' : '判定疊圖'],
               ] as const
-            ).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={activeView === value}
-                disabled={
-                  value === 'heat'
-                    ? !heat
-                    : value === 'overlay'
-                      ? !overlay
-                      : !entry
-                }
-                onClick={() => setView(value)}
-              >
-                {label}
-              </button>
-            ))}
+            )
+              .filter(([value]) => value !== 'heat' || method === 'patchcore')
+              .map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={activeView === value}
+                  disabled={
+                    value === 'heat'
+                      ? !heat
+                      : value === 'overlay'
+                        ? !overlay
+                        : !entry
+                  }
+                  onClick={() => setView(value)}
+                >
+                  {label}
+                </button>
+              ))}
           </div>
           <div className="calibration-image-stage">
-            {source ? (
+            {source &&
+            method === 'detector' &&
+            activeView === 'overlay' &&
+            hasResult ? (
+              <DetectionPreview
+                key={sample.image_id}
+                sample={sample}
+                name={entry?.image.name || ''}
+              />
+            ) : source ? (
               <img
                 src={source}
-                alt={`${entry?.image.name} ${activeView === 'original' ? '原圖' : activeView === 'heat' ? '固定色階異常熱圖' : '校準判定疊圖'}`}
+                alt={`${entry?.image.name} ${activeView === 'original' ? '原圖' : activeView === 'heat' ? '固定色階異常熱圖' : method === 'classifier' ? '模型輸入' : '校準判定疊圖'}`}
               />
             ) : (
               <p className="muted">請先上傳並選取校準圖片</p>
@@ -214,10 +299,41 @@ export default function CalibrationPreview(props: Props) {
               <span title={entry.image.name}>{entry.image.name}</span>
               <output aria-label="目前圖片判定">
                 {decision}
-                {imageScore !== undefined && !sample?.error
+                {method === 'patchcore' &&
+                imageScore !== undefined &&
+                !sample?.error
                   ? ` · ${imageScore.toFixed(4)}`
                   : ''}
               </output>
+            </div>
+          )}
+          {hasResult && method !== 'patchcore' && (
+            <div className="calibration-recognition" aria-label="校準辨識結果">
+              {method === 'classifier' ? (
+                <p>
+                  {sample.predicted_class
+                    ? `分類 ${sample.predicted_class}`
+                    : '尚無分類結果'}
+                  {sample.confidence !== undefined &&
+                  Number.isFinite(sample.confidence)
+                    ? ` · 信心 ${(sample.confidence * 100).toFixed(1)}%`
+                    : ''}
+                </p>
+              ) : (
+                <>
+                  <p>物件 {sample.detections?.length || 0} 個</p>
+                  {!!sample.detections?.length && (
+                    <p>
+                      {sample.detections
+                        .map(
+                          (detection) =>
+                            `${detection.name} ${(detection.confidence * 100).toFixed(1)}%`,
+                        )
+                        .join('、')}
+                    </p>
+                  )}
+                </>
+              )}
             </div>
           )}
           {sample?.error && <p className="notice error">{sample.error}</p>}
@@ -296,9 +412,13 @@ export default function CalibrationPreview(props: Props) {
       }}
     >
       <DialogContent className="calibration-dialog" showCloseButton={false}>
-        <DialogTitle className="sr-only">校準圖片與分數分布</DialogTitle>
+        <DialogTitle className="sr-only">
+          {method === 'patchcore' ? '校準圖片與分數分布' : title}
+        </DialogTitle>
         <DialogDescription className="sr-only">
-          點選圖片圓點查看影像，拖動門檻線調整判定。
+          {method === 'patchcore'
+            ? '點選圖片圓點查看影像，拖動門檻線調整判定。'
+            : '選擇校準圖片，檢查辨識結果與目前品質規則的判定。'}
         </DialogDescription>
         {content}
       </DialogContent>

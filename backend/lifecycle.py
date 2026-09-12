@@ -46,6 +46,7 @@ def sha(path):
 def record(table,pid,rid):
     if table not in ('artifacts','versions'):
         raise ValueError('未知資料類型')
+    api.load_project(pid)
     with api.db() as c:
         row = c.execute(f'SELECT body FROM {table} WHERE project_id=? AND id=?',(pid,rid)).fetchone()
     if row is None:
@@ -103,7 +104,9 @@ def artifact_resource(pid,artifact,check=True):
             'config':{**artifact['config'],**({'model_signature':artifact['metadata']['model_signature']} if artifact['method']=='patchcore' else {})}}
 
 
-def version_valid(pid,version):
+def version_valid(pid,version,allow_deleted=False):
+    if version.get('deleted_at') and not allow_deleted:
+        return False,'此檢測版本已刪除，請選擇其他版本'
     try:
         artifact = record('artifacts',pid,version['artifact_id'])
         artifact_resource(pid,artifact)
@@ -133,6 +136,11 @@ def inference_recipe(project,method,config):
     processing = [n for n in validate_flow(project.workflow) if n.data.kind in IMAGE_PROCESSING_KINDS]
     flow = template(method,any(n.data.kind=='align' for n in project.workflow.nodes),'inference')
     by_kind = {n.data.kind:n.data for n in project.workflow.nodes}
+    inference_draft = project.workspaces.get(f'{method}:inference')
+    draft_rules = {n.data.kind:n.data for n in inference_draft.workflow.nodes} if inference_draft else {}
+    rule_fields = {'classification_decision': ('normal_classes', 'confidence'),
+                   'detection_filter': ('class_names', 'confidence'),
+                   'detection_decision': ('expected_count',)}
     if 'crop' not in by_kind:
         crop_node = next(n for n in flow.nodes if n.data.kind=='crop')
         parent = next(e.source for e in flow.edges if e.target==crop_node.id)
@@ -143,6 +151,12 @@ def inference_recipe(project,method,config):
     for node in flow.nodes:
         if node.data.kind in by_kind:
             node.data = by_kind[node.data.kind].model_copy(deep=True)
+        # Freeze the planned decision settings with the trained artifact, while
+        # its image preprocessing remains derived exclusively from training.
+        if node.data.kind in draft_rules:
+            for field in rule_fields.get(node.data.kind, ()):
+                value = getattr(draft_rules[node.data.kind], field)
+                setattr(node.data, field, value[:] if isinstance(value, list) else value)
         if node.data.kind=='preprocess':
             node.data.size = config['size']
         if node.data.kind in ('classification_decision','detection_decision'):
@@ -424,7 +438,11 @@ def execute_training(jid,samples):
             for node in training_project.workflow.nodes:
                 if node.data.kind not in ('validation','publish'):
                     job['node_states'][node.id] = 'completed'
-            job.update(current_node_id=None,current_node_kind=None,finished_at=time.time())
+            finished_at = time.time()
+            # This transaction publishes a completed job before the trailing
+            # put_job call; its first visible row needs the final timestamp too.
+            job.update(current_node_id=None,current_node_kind=None,
+                       finished_at=finished_at,updated_at=finished_at)
             job.update(status='completed',stage='completed',progress=job['total'],artifact_id=artifact['id'],metrics=metadata.get('metrics',{}))
             with api.db() as connection:
                 connection.execute('INSERT INTO artifacts VALUES(?,?,?)',
@@ -694,7 +712,7 @@ def evaluated(job,rules):
     recipe = apply_rules(Project.model_validate(job['snapshot']),rules)
     if job.get('version_id'):
         version = record('versions',pid,job['version_id'])
-        valid,reason = version_valid(pid,version)
+        valid,reason = version_valid(pid,version,allow_deleted=True)
         if not valid:
             raise ValueError(reason)
         expected = Rules.model_validate(version['rules'])
@@ -808,9 +826,32 @@ def publish_version(pid,body:PublishRequest):
 def versions(pid):
     output = []
     for version in records('versions',pid):
+        if version.get('deleted_at'):
+            continue
         valid,reason = version_valid(pid,version)
         output.append({**version,'valid':valid,'reason':reason})
     return output
+
+
+@router.delete('/api/projects/{pid}/versions/{vid}')
+def delete_version(pid,vid):
+    with api.lock:
+        version = record('versions',pid,vid)
+        project = api.load_project(pid)
+        with api.db() as c:
+            jobs = [json.loads(row['body']) for row in c.execute(
+                'SELECT body FROM jobs WHERE project_id=?',(pid,))]
+            if any(job.get('version_id')==vid and job['status'] in ('queued','running') for job in jobs):
+                raise HTTPException(409,'此版本正在執行檢測，請等待完成或取消工作後再刪除')
+            # Keep the frozen recipe and artifacts for historical job review.
+            version.setdefault('deleted_at',time.time())
+            if project.active_versions.get(version['method'])==vid:
+                project.active_versions.pop(version['method'])
+            project.revision += 1
+            c.execute('UPDATE versions SET body=? WHERE project_id=? AND id=?',
+                      (json.dumps(version,ensure_ascii=False,allow_nan=False),pid,vid))
+            c.execute('UPDATE projects SET body=? WHERE id=?',(project.model_dump_json(),pid))
+        return api.detail(pid)
 
 
 @router.post('/api/projects/{pid}/versions/{vid}/activate')
@@ -822,7 +863,13 @@ def activate_version(pid,vid):
             raise ValueError(reason)
         project = api.load_project(pid)
         project.active_versions[version['method']] = vid
-        project.workspaces[f'{version["method"]}:inference'] = Workspace.model_validate(version['recipe'])
+        inputs = workspace_project(project,version['method'],'inference')
+        workspace = Workspace.model_validate(version['recipe'])
+        # Versions freeze model/ROI/rules, while uploaded node images belong to
+        # the live inference workspace, including its unselected collection.
+        workspace.image_sets = inputs.image_sets
+        workspace.image_collections = inputs.image_collections
+        project.workspaces[f'{version["method"]}:inference'] = workspace
         if project.method==version['method'] and project.mode=='inference':
             project = Project.model_validate({**project.model_dump(),**project.workspaces[f'{version["method"]}:inference'].model_dump()})
         project.revision += 1

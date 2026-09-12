@@ -50,6 +50,30 @@ def test_training_saves_actual_input_crop_and_preprocess(numerical_patchcore):
             assert job['node_states'][node['id']] == 'completed'
 
 
+def test_training_completion_is_consistent_before_followup_save(numerical_patchcore, monkeypatch):
+    published = []
+    original = api.put_job
+
+    def observe_final_save(job):
+        if job.get('kind') == 'training' and job['status'] == 'completed':
+            # The artifact publication transaction has already committed, so
+            # polling clients can see this row before the ordinary final save.
+            stored = api.get_job(job['id'])
+            with api.db() as connection:
+                artifact = connection.execute(
+                    'SELECT id FROM artifacts WHERE id=?', (stored['artifact_id'],)).fetchone()
+            published.append((stored, artifact is not None))
+        return original(job)
+
+    monkeypatch.setattr(api, 'put_job', observe_final_save)
+    state = numerical_patchcore()
+    assert len(published) == 1
+    stored, has_artifact = published[0]
+    assert stored['id'] == state.training['id']
+    assert stored['status'] == 'completed' and has_artifact
+    assert stored['started_at'] <= stored['finished_at'] <= stored['updated_at']
+
+
 def test_full_inference_and_calibration_keep_all_outputs(numerical_patchcore):
     state = numerical_patchcore()
     tested = wait_job(state.client, state.client.post(f'/api/projects/{state.pid}/run', json={'split':'test'}))

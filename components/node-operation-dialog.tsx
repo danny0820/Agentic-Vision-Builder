@@ -49,7 +49,6 @@ type Props = {
   onFolder: () => void;
   onRemove: (asset: Asset) => void;
   onRemoveAll: (assets: Asset[]) => void;
-  onModelSettings: () => void;
   onApply: (changes: NodeOperationChanges) => Promise<void>;
 };
 
@@ -146,6 +145,8 @@ export default function NodeOperationDialog(props: Props) {
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const { node, project } = props;
+  const supervisedInput =
+    node.data.kind === 'train_input' && project.method !== 'patchcore';
   const inference = inferenceSelection(
     nodeImages(project, 'test'),
     props.inferenceSources || [],
@@ -162,7 +163,7 @@ export default function NodeOperationDialog(props: Props) {
           : '尚未框選定位模板'
         : ['input', 'train_input'].includes(node.data.kind)
           ? node.data.kind === 'train_input'
-            ? `共 ${nodeImages(project, 'train').length} 張圖片`
+            ? `${supervisedInput ? '前處理預覽' : '訓練圖片'}：${nodeImages(project, 'train').length} 張`
             : `已選 ${inference.imageIds.length} 張圖片`
           : node.data.kind === 'reference'
             ? `參考圖：${project.images.find((i) => i.id === project.golden_id)?.name || '尚未選擇'}`
@@ -180,21 +181,27 @@ export default function NodeOperationDialog(props: Props) {
         }
       >
         <Maximize2 size={16} />
-        {taskNames[node.data.kind] || '開啟節點操作'}
+        {supervisedInput
+          ? '管理前處理預覽圖片'
+          : taskNames[node.data.kind] || '開啟節點操作'}
       </DialogTrigger>
       {summary && <p className="muted operation-summary">{summary}</p>}
       <DialogContent
         className={`node-operation-dialog ${['crop', 'align', 'input', 'train_input'].includes(node.data.kind) ? 'operation-wide' : ''}`}
         showCloseButton={!saving}
       >
-        <DialogTitle>{labels[node.data.kind]}</DialogTitle>
+        <DialogTitle>
+          {supervisedInput ? '前處理預覽圖片' : labels[node.data.kind]}
+        </DialogTitle>
         <DialogDescription>
           {node.data.kind === 'crop'
             ? '拖曳框選檢查範圍，ROI 依比例套用至流程圖片。'
             : node.data.kind === 'align'
               ? '在參考圖上框選定位特徵，僅校正平移。'
               : node.data.kind === 'train_input'
-                ? '上傳的圖片全部用於正常建庫。'
+                ? supervisedInput
+                  ? '這些圖片僅供 ROI 與前處理預覽。訓練使用此節點設定的已標註資料集。'
+                  : '上傳的圖片全部用於正常建庫。'
                 : '完成後套用設定。'}
         </DialogDescription>
         {open && (
@@ -222,7 +229,6 @@ function OperationForm({
   onFolder,
   onRemove,
   onRemoveAll,
-  onModelSettings,
   onApply,
   saving,
   setSaving,
@@ -667,18 +673,6 @@ function OperationForm({
           )}
           {['patchcore', 'detector', 'classifier'].includes(kind) &&
             modelMessage && <p className="muted">{modelMessage}</p>}
-          {['detector', 'classifier'].includes(kind) && (
-            <StudioButton
-              type="button"
-              className="secondary"
-              onClick={() => {
-                close();
-                onModelSettings();
-              }}
-            >
-              開啟模型與設定
-            </StudioButton>
-          )}
           {kind === 'preprocess' && (
             <label htmlFor="operation-model-input-size">
               模型輸入尺寸
