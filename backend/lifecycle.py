@@ -920,6 +920,15 @@ def output_image(jid,iid,view:Literal['crop','overlay','heat']):
     job = api.get_job(jid)
     if not any(r['image_id']==iid and not r.get('error') for r in job['results']):
         raise HTTPException(404,'無此結果影像')
+    if view=='overlay' and job['method']=='patchcore':
+        # Recompose saved results too: older overlay files contain painted boxes.
+        directory = api.project_dir(job['project_id'])/jid
+        crop = cv2.imread(str(directory/f'{iid}_crop.png'))
+        heat = cv2.imread(str(directory/f'{iid}_heat.png'))
+        if crop is None or heat is None or crop.shape != heat.shape:
+            raise HTTPException(404,'無可用的結果疊圖')
+        overlay = cv2.addWeighted(crop,.6,heat,.4,0)
+        return Response(cv2.imencode('.png',overlay)[1].tobytes(),media_type='image/png',headers={'Cache-Control':'no-store'})
     if view=='heat' and job['method']=='patchcore' and job['kind']=='calibration':
         # Uncalibrated default thresholds can saturate every pixel. Render from
         # saved scores so old batches also use the same scale as their preview.
@@ -944,7 +953,7 @@ def calibrated_preview(jid,iid,threshold:float,min_area:int,pixel_threshold:floa
     directory = api.project_dir(job['project_id'])/jid
     score = np.load(directory/f'{iid}.npy',allow_pickle=False)
     _,overlay,_ = render(score,cv2.imread(str(directory/f'{iid}_crop.png')),rules.pixel_threshold,min_area,item['image_score'],threshold,
-                         calibration_heat_max(job))
+                         calibration_heat_max(job), draw_regions=False)
     return Response(cv2.imencode('.png',overlay)[1].tobytes(),media_type='image/png',headers={'Cache-Control':'no-store'})
 
 

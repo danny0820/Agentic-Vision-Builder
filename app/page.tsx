@@ -877,7 +877,19 @@ function Studio() {
             {error}
           </p>
         )}
-        {message && <output className="notice">{message}</output>}
+        {message && (
+          <div className="notice dismissible-notice">
+            <output>{message}</output>
+            <StudioButton
+              type="button"
+              className="icon-button"
+              aria-label="關閉提示訊息"
+              onClick={() => setMessage('')}
+            >
+              <X size={16} aria-hidden />
+            </StudioButton>
+          </div>
+        )}
         {uploadProgress && <output>{uploadProgress}</output>}
       </div>
       <input
@@ -1011,9 +1023,6 @@ function Studio() {
         <section className="empty-state panel lifecycle-empty">
           <Workflow size={40} />
           <h1>建立你的檢測流程</h1>
-          <p>
-            從 PatchCore、影像分類或物件偵測開始，訓練並保存版本後即可執行檢測。
-          </p>
           <StudioButton
             className="primary"
             disabled={busy}
@@ -1184,11 +1193,6 @@ function Studio() {
                             ? '校準工作'
                             : '檢測工作'}
                       </strong>
-                      <p className="muted">
-                        工作 {job.id.slice(0, 8)}
-                        {job.version_id &&
-                          ` · 版本 ${job.version_id.slice(0, 8)}`}
-                      </p>
                     </div>
                     <div className="toolbar">
                       {running && (
@@ -1232,7 +1236,6 @@ function Studio() {
                 <aside className="panel lifecycle-palette">
                   <PanelResizeHandle side="left" label="節點清單" />
                   <h2>節點庫</h2>
-                  <p className="muted">停留查看說明，點選節點開啟操作。</p>
                   <div className="palette-items">
                     {availableNodeGroups(
                       project.method,

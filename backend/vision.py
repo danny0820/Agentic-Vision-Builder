@@ -109,13 +109,13 @@ def decision(score, threshold, min_area):
             'anomaly_pixels':int(mask.sum()), 'regions':regions}, mask
 
 
-def render(score, image, threshold, area, image_score=None, image_threshold=None, heat_max=1.):
+def render(score, image, threshold, area, image_score=None, image_threshold=None, heat_max=1., *, draw_regions=False):
     result, _ = decision(score, threshold, area)
     if image_score is not None:
         result.update(image_score=float(image_score), decision='NG' if image_score > image_threshold else 'OK')
     heat = cv2.applyColorMap((np.clip(score/max(float(heat_max),1e-12),0,1)*255).astype(np.uint8), cv2.COLORMAP_TURBO)
     overlay = cv2.addWeighted(image, .6, heat, .4, 0)
-    for r in result['regions']:
+    for r in result['regions'] if draw_regions else []:
         cv2.rectangle(overlay, (r['x'],r['y']), (r['x']+r['w'],r['y']+r['h']), (0,70,255), 2)
     return result, overlay, heat
 

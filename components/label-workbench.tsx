@@ -400,7 +400,6 @@ export default function LabelWorkbench({
             <Tag size={22} />
             Label 資料標註
           </h1>
-          <p>上傳圖片、完成標註，再下載資料集。</p>
         </div>
         <Button
           variant="outline"
@@ -440,7 +439,6 @@ export default function LabelWorkbench({
         <div className="label-empty label-first-use">
           <Tag size={38} />
           <h2>建立第一個標註資料集</h2>
-          <p>框選物件並匯出 YOLO，或將圖片分成正常與異常。</p>
           <Button
             onClick={() => {
               setError('');

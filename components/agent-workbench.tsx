@@ -373,7 +373,6 @@ export default function AgentWorkbench({
             <Bot size={23} />
             Agent
           </h1>
-          <p>以現有節點建立訓練與檢測流程，不修改程式碼。</p>
         </div>
         <StudioButton
           className="secondary"
@@ -452,6 +451,7 @@ export default function AgentWorkbench({
                 className="text-button"
                 type="button"
                 disabled={busy || attachments.length >= 4}
+                title="PNG、JPEG、WebP，每張最多 8 MB"
                 onClick={() => fileInput.current?.click()}
               >
                 <ImagePlus size={16} />
@@ -489,9 +489,6 @@ export default function AgentWorkbench({
                 ))}
               </div>
             )}
-            <p className="agent-api-note">
-              需求與參考圖片會交由 Google Gemini 分析。圖片每張最多 8 MB。
-            </p>
             {error && (
               <div className="agent-error" role="alert">
                 <AlertCircle size={16} />
@@ -500,7 +497,7 @@ export default function AgentWorkbench({
             )}
             {!configured && !busy && (
               <p className="agent-muted">
-                Gemini 服務尚未就緒，請聯絡系統管理員。
+                服務尚未就緒，請聯絡系統管理員。
               </p>
             )}
             <StudioButton

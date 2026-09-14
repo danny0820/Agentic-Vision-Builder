@@ -3086,6 +3086,18 @@ details summary:hover {
 .lifecycle-feedback:empty {
   display: none;
 }
+.dismissible-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dismissible-notice > output {
+  min-width: 0;
+}
+.dismissible-notice > button {
+  flex-shrink: 0;
+}
 .lifecycle-navigation [role='tablist'],
 .mode-bar [role='tablist'] {
   height: auto;
