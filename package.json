@@ -1,5 +1,5 @@
 {
-  "name": "sites-project",
+  "name": "agentic-vision-builder",
   "version": "0.1.0",
   "private": true,
   "engines": {
@@ -8,6 +8,8 @@
   "scripts": {
     "dev": "vinext dev",
     "build": "vinext build",
+    "build:local": "vinext build --mode workstation",
+    "start:local": "vinext start --hostname 127.0.0.1 --port 5173",
     "start": "wrangler dev --config dist/server/wrangler.json",
     "lint": "oxlint",
     "format": "oxfmt"

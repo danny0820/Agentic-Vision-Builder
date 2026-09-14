@@ -1,0 +1,18 @@
+{
+	admin off
+	persist_config off
+	storage file_system {
+		root data/caddy
+	}
+}
+
+https://140.113.164.135 {
+	tls {
+		issuer acme {
+			dir https://acme-v02.api.letsencrypt.org/directory
+			profile shortlived
+		}
+	}
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:5173
+}

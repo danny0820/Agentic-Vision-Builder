@@ -85,7 +85,7 @@ def main():
         config[f'{kind}_MODEL_PATH'] = path.as_posix()
     configure(config)
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding='utf-8')
-    print('Models saved locally. Restart InspectFlow to load configuration.', flush=True)
+    print('Models saved locally. Restart Agentic Vision Builder to load configuration.', flush=True)
     return 0
 
 

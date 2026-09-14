@@ -1,4 +1,4 @@
-"""Single-user localhost inspection workstation and persistent datasets."""
+"""Inspection workstation API; network browsers connect through the frontend."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -29,7 +29,7 @@ ROOT.mkdir(parents=True, exist_ok=True)
 Image.MAX_IMAGE_PIXELS = 16_000_000
 lock = threading.RLock()
 pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='inspection')
-app = FastAPI(title='InspectFlow AI', version='0.4.0')
+app = FastAPI(title='Agentic Vision Builder', version='0.4.0')
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1','localhost','testserver'])
 
 
@@ -68,10 +68,13 @@ with db() as c:
 
 
 @app.middleware('http')
-async def local_only(request: Request, call_next):
+async def allowed_browser_origin(request: Request, call_next):
     origin = request.headers.get('origin')
-    if request.method not in ('GET','HEAD','OPTIONS') and origin and origin not in ('http://127.0.0.1:5173','http://localhost:5173'):
-        return JSONResponse({'detail':'僅接受本機工作站操作'}, status_code=403)
+    allowed_origins = {'http://127.0.0.1:5173', 'http://localhost:5173'}
+    allowed_origins.update(value.strip() for value in
+                           os.getenv('INSPECTFLOW_ALLOWED_ORIGINS', '').split(',') if value.strip())
+    if request.method not in ('GET','HEAD','OPTIONS') and origin and origin not in allowed_origins:
+        return JSONResponse({'detail':'此瀏覽器來源未獲允許，請使用已設定的工作站網址'}, status_code=403)
     return await call_next(request)
 
 
@@ -426,7 +429,7 @@ def export(pid):
         archive.writestr('images.json',json.dumps(images,ensure_ascii=False))
         for image in images:
             archive.write(project_dir(pid)/f'{image["id"]}.png',f'images/{image["id"]}.png')
-    return Response(buffer.getvalue(),media_type='application/zip',headers={'Content-Disposition':'attachment; filename="inspectflow-images.zip"'})
+    return Response(buffer.getvalue(),media_type='application/zip',headers={'Content-Disposition':'attachment; filename="agentic-vision-builder-images.zip"'})
 
 
 from .lifecycle import register

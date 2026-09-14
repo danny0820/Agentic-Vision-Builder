@@ -80,15 +80,23 @@ def _stop_identity(identity: dict, request_path: Path) -> None:
             process.wait(timeout=.5)  # Let the worker observe its cancellation marker.
             return
         except psutil.TimeoutExpired:
+            # A restarted API cannot reap another parent's POSIX zombie.
+            # It has already stopped executing, even if wait() times out.
+            if not identity_alive(identity):
+                return
             process.terminate()
         try:
             process.wait(timeout=2)
         except psutil.TimeoutExpired:
+            if not identity_alive(identity):
+                return
             process.kill()
             process.wait(timeout=2)
     except psutil.NoSuchProcess:
         return
     except (psutil.AccessDenied, psutil.TimeoutExpired) as exc:
+        if isinstance(exc, psutil.TimeoutExpired) and not identity_alive(identity):
+            return
         raise WorkerCleanupError('無法在期限內結束上次訓練子程序；為避免重疊，暫不啟動新工作。') from exc
 
 

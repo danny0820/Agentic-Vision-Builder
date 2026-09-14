@@ -805,7 +805,7 @@ function Studio() {
       <header className="topbar">
         <div className="brand">
           <ScanLine />
-          InspectFlow AI
+          Agentic Vision Builder
         </div>
         <div className="top-status">
           <i className={health ? 'online' : ''} />
