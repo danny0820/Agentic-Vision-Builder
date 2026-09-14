@@ -1,4 +1,4 @@
-"""Explicitly install local PatchCore/YOLO weights; preserve existing configuration."""
+"""Explicitly install local PatchCore/EfficientNet/YOLO weights; preserve existing configuration."""
 import argparse
 import hashlib
 import json
@@ -58,7 +58,7 @@ def download(path, url, prefix=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--patchcore', action='store_true', help='Install WideResNet50-2 ImageNet V1 weights')
-    parser.add_argument('--supervised', action='store_true', help='Install YOLO11 classification/detection example weights')
+    parser.add_argument('--supervised', action='store_true', help='Install EfficientNet V2-S and YOLO26n pretrained weights')
     parser.add_argument('--all', action='store_true', help='Install PatchCore and both supervised example weights')
     args = parser.parse_args()
     if not (args.patchcore or args.supervised or args.all):
@@ -75,7 +75,15 @@ def main():
                                'architecture': 'wide_resnet50_2', 'weights': 'IMAGENET1K_V1',
                                'purpose': 'Frozen ImageNet backbone; build normal memory bank and calibrate before inspection'}
         config['PATCHCORE_MODEL_PATH'] = path.as_posix()
-    examples = [('DETECTOR', 'yolo11n.pt'), ('CLASSIFIER', 'yolo11n-cls.pt')] if args.supervised or args.all else []
+    if args.supervised or args.all:
+        name = 'efficientnet_v2_s-dd5fe13b.pth'
+        path = directory / name
+        url = f'https://download.pytorch.org/models/{name}'
+        digest = download(path, url, 'dd5fe13b')
+        manifest[name] = {'source': url, 'sha256': digest, 'architecture': 'efficientnet_v2_s',
+                          'weights': 'IMAGENET1K_V1', 'purpose': 'Pretrained classifier; fine-tune on reviewed classes'}
+        config['CLASSIFIER_MODEL_PATH'] = path.as_posix()
+    examples = [('DETECTOR', 'yolo26n.pt')] if args.supervised or args.all else []
     for kind, name in examples:
         path = directory / name
         url = f'https://github.com/ultralytics/assets/releases/download/v8.4.0/{name}'

@@ -1,0 +1,2 @@
+# Optional production service scripts; also present in the model environment.
+psutil==7.2.2

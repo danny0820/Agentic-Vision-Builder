@@ -1,3 +1,3 @@
 # Optional local classification/detection training, validation and inference.
-# Only trusted local .pt weights are accepted; weights are not bundled/downloaded.
-ultralytics>=8.3,<9
+# Only trusted local .pt/.pth weights are accepted; weights are not bundled/downloaded.
+ultralytics>=8.4,<9

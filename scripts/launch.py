@@ -139,6 +139,8 @@ def main():
             if (alive(f'{url}/api/health', True) and alive(f'{url}/')
                     and (not caddy or alive(f'{public_url}/api/health', True))):
                 mode = '正式模式' if args.production else '開發模式'
+                if env.get('INSPECTFLOW_READY_FILE'):
+                    Path(env['INSPECTFLOW_READY_FILE']).write_text(json.dumps({'pid': os.getpid()}))
                 print(f'\nAgentic Vision Builder 已就緒（{mode}）：{public_url}/\n'
                       '按 Ctrl+C 停止服務。', flush=True)
                 if frontend_host != '127.0.0.1':

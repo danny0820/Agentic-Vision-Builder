@@ -45,7 +45,7 @@ class TrainingConfig(BaseModel):
     learning_rate: float = Field(default=.001, gt=0, le=1)
     patience: int = Field(default=10, ge=0, le=1000)
     seed: int = Field(default=0, ge=0, le=2147483647)
-    device: str = Field(default='cpu', pattern=r'^(cpu|auto|mps|cuda|cuda:\d+|\d+)$')
+    device: str = Field(default='cuda', pattern=r'^(cpu|auto|mps|cuda|cuda:\d+|\d+)$')
 
 
 class NodeData(BaseModel):

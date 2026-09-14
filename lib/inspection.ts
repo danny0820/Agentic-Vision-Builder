@@ -26,7 +26,7 @@ export const defaultTraining: TrainingConfig = {
   learning_rate: 0.001,
   patience: 10,
   seed: 0,
-  device: 'cpu',
+  device: 'cuda',
 };
 export const methods: { value: Method; label: string }[] = [
   { value: 'patchcore', label: 'PatchCore 異常檢測' },
@@ -386,13 +386,13 @@ export const nodeContracts: Record<
     input: '整圖類別 train 與 validation 圖片',
     output: '驗證後的分類 checkpoint',
     description:
-      '以 Ultralytics 本機訓練分类模型，選用 validation 表現最佳的 checkpoint。品質標籤與分類類別各自保存。',
+      '以 EfficientNet V2-S 本機訓練分類模型，選用 validation 表現最佳的 checkpoint。品質標籤與分類類別各自保存。',
   },
   train_detector: {
     input: '完成物件框審核的 train 與 validation 圖片',
     output: '驗證後的偵測 checkpoint',
     description:
-      '以 Ultralytics 本機訓練偵測模型，保留類別對應與 ROI 座標轉換。空框圖片必須明確完成審核。',
+      '以 YOLO26 本機訓練偵測模型，保留類別對應與 ROI 座標轉換。空框圖片必須明確完成審核。',
   },
   validation: {
     input: '已完成訓練產物與獨立驗證／校準資料',

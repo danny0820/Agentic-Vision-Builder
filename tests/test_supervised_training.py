@@ -101,9 +101,9 @@ def test_detector_forwards_version_nms_iou(monkeypatch):
 def test_real_one_epoch_training_and_saved_checkpoint_inference(tmp_path, method):
     pytest.importorskip('ultralytics')
     root = Path(__file__).resolve().parents[1]
-    weights = root / 'models' / ('yolo11n-cls.pt' if method == 'classifier' else 'yolo11n.pt')
+    weights = root / 'models' / ('efficientnet_v2_s-dd5fe13b.pth' if method == 'classifier' else 'yolo26n.pt')
     if not weights.is_file():
-        pytest.skip('Trusted local YOLO11 smoke weights are not installed')
+        pytest.skip('Trusted local EfficientNet/YOLO26 smoke weights are not installed')
     rng = np.random.default_rng(17)
     samples = []
     for index in range(12):
@@ -123,7 +123,7 @@ def test_real_one_epoch_training_and_saved_checkpoint_inference(tmp_path, method
     output = tmp_path / 'output'
     request = {'method': method, 'dataset': dataset, 'output_dir': str(output),
                'config': {'model_path': str(weights), 'size': 64, 'epochs': 1, 'batch': 4,
-                          'learning_rate': .001, 'patience': 2, 'seed': 17, 'device': 'cpu'}}
+                          'learning_rate': .001, 'patience': 2, 'seed': 17, 'device': os.getenv('INSPECTFLOW_SMOKE_DEVICE', 'cpu')}}
     request_path = tmp_path / 'request.json'
     atomic_json(request_path, request)
     environment = {**os.environ, 'PYTHONIOENCODING': 'utf-8'}

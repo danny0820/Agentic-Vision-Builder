@@ -17,6 +17,9 @@ class Tensor:
 
 @pytest.mark.parametrize('kind,task',[('classifier','classify'),('detector','detect')])
 def test_local_adapter_output_contract(kind,task,tmp_path,monkeypatch):
+    if kind == 'classifier':
+        from backend import efficientnet
+        monkeypatch.setattr(efficientnet, 'load_adapter', lambda *args: None)
     path=tmp_path/'trusted-test.pt';path.touch()
     key='CLASSIFIER_MODEL_PATH' if kind=='classifier' else 'DETECTOR_MODEL_PATH'
     monkeypatch.setenv(key,str(path));monkeypatch.setattr(supervised,'MODELS',{})

@@ -13,7 +13,7 @@ Agentic Vision Builder 將圖片準備、流程編輯、模型訓練、品質規
 - [詳細系統介紹報告](系統介紹報告.md)：架構、演算法、資料生命週期、API、驗證與限制。
 - [部署與執行指南](部署與執行指南.md)：其他設備連線網址、主機正式部署、背景啟停及第 3 張 GPU 限制。
 
-本設備正式入口：**https://140.113.164.135/**，使用 Let's Encrypt IP 憑證與 Caddy 自動續期。日常啟動使用 `python scripts/launch.py --production --no-browser`；以下未帶 `--production` 的命令適用於未啟用 Caddy 的開發環境。
+本設備正式入口：**https://140.113.164.135/**，使用 Let's Encrypt IP 憑證與 Caddy 自動續期。日常啟動使用 `./scripts/start.sh`，重新部署使用 `./scripts/deploy.sh`，停止使用 `./scripts/stop.sh`；以下未帶 `--production` 的命令適用於未啟用 Caddy 的開發環境。
 - [環境變數範本](.env.example)：模型路徑及選用的 Agent 設定。
 - [歷史規劃](docs/planning/)：設計沿革；現行行為以程式碼、本 README 與系統介紹報告為準。
 
@@ -25,7 +25,7 @@ Agentic Vision Builder 將圖片準備、流程編輯、模型訓練、品質規
 |---|---|
 | 流程建置 | 節點與連線編輯、方法預建流程、Train／Inference 草稿、接線驗證、逐節點執行及輸出預覽 |
 | PatchCore | 以正常圖片建立 Memory Bank，人工校準整圖與區域門檻，保存版本後檢測新圖片 |
-| 影像分類 | 從外部 JSON 資料集訓練本機 Ultralytics 模型，或匯入已訓練模型，輸出類別與信心 |
+| 影像分類 | 從外部 JSON 資料集微調 EfficientNet V2-S，或匯入已訓練模型，輸出類別與信心 |
 | 物件偵測 | 從外部 JSON 框資料訓練或匯入模型，依類別、信心與數量規則判定 |
 | 影像處理 | 固定 ROI、模板平移定位、亮度／對比、高斯降噪、灰階、CLAHE、完整 ROI 縮放 |
 | 版本管理 | 保存模型產物、校準與檢測版本；檢測使用版本固定的流程和規則 |
@@ -41,8 +41,8 @@ Agentic Vision Builder 將圖片準備、流程編輯、模型訓練、品質規
 |---|---|
 | Python | 建議 3.12，啟動器要求至少 3.12；使用專案虛擬環境 |
 | Node.js | 22.13.0 以上，使用 npm 與專案的 `package-lock.json` |
-| 模型執行 | PyTorch／Torchvision；分類與偵測另外需要 Ultralytics |
-| GPU | 選用。Train 預設 CPU；PatchCore 可選 auto／CPU／CUDA／MPS，分類與偵測訓練目前限 CPU 或 CUDA GPU 0 |
+| 模型執行 | PyTorch／Torchvision；EfficientNet V2-S 使用 Torchvision，YOLO26 偵測與舊 YOLO 模型需要 Ultralytics |
+| GPU | Train 預設 CUDA；無 GPU 時明確報錯，可手動選 CPU。PatchCore 可選 auto／CPU／CUDA／MPS，分類與偵測訓練目前限 CPU 或 CUDA GPU 0 |
 | 儲存 | 須容納套件、權重、來源快照、Memory Bank 與工作輸出；容量依圖片數與輸入尺寸而變 |
 | 連線 | 安裝套件與下載權重需要網路；模型準備完成後，本機流程不需要 Agent API |
 
@@ -105,11 +105,11 @@ python scripts/setup_models.py --supervised
 
 安裝工具會：
 
-- 將官方 WideResNet50-2 ImageNet V1 與／或 YOLO11n classify、detect 權重放入 `models/`。
-- 檢查 PatchCore 骨幹權重的官方 SHA-256 前綴，將來源及完整雜湊記錄至 `models/sources.json`。
+- 將官方 WideResNet50-2 ImageNet V1 與／或 EfficientNet V2-S ImageNet V1、YOLO26n detect 權重放入 `models/`。
+- 檢查 PatchCore 與 EfficientNet 權重的官方 SHA-256 前綴，將來源及完整雜湊記錄至 `models/sources.json`。
 - 重用已存在的檔案，填入 `.env` 缺少或空白的模型路徑，保留非空設定。
 
-YOLO 示範模型使用通用 ImageNet／COCO 類別，沒有針對你的工件瑕疵訓練。PatchCore 的 ImageNet 骨幹仍需搭配自己的正常圖片建庫。
+分類／偵測預訓練模型使用通用 ImageNet／COCO 類別，沒有針對你的工件瑕疵訓練。PatchCore 的 ImageNet 骨幹仍需搭配自己的正常圖片建庫。
 
 ### 4. 啟動
 
@@ -131,30 +131,29 @@ Windows 可使用 `start-inspectflow.cmd`；macOS 可使用 `啟動InspectFlow.c
 
 ## 日後啟動與更新
 
-Linux／macOS 每次新開終端機後：
+本設備 Linux 正式服務可直接呼叫以下腳本，不需手動啟用虛擬環境：
 
 ```sh
-source .venv312/bin/activate
-python scripts/launch.py --no-browser
+cd /data/Danny/AIAD_system
+./scripts/deploy.sh           # 更新程式後：停止、檢查、重新建置並背景啟動
+./scripts/start.sh            # 啟動現有建置；已啟動時不會重複啟動
+./scripts/stop.sh             # 停止前端、後端與 HTTPS
+./scripts/service.sh restart  # 僅重啟，適用後端或 .env 修改
+./scripts/service.sh status   # 查詢程序與 HTTPS 健康狀態
+./scripts/service.sh logs     # 持續查看日誌；Ctrl+C 只離開日誌
 ```
 
-更新專案時，先停止原啟動器並備份 `.env`、`models/`、`data/`，也要保存外部訓練資料集。確認本機修改已妥善保留後，再進行更新：
+前端修改需重新部署；後端、`.env` 或 Caddy 設定修改需重啟；僅修改 Markdown 不需重啟。不確定更新範圍時可執行 `deploy.sh`。部署會短暫停止服務。
 
-```sh
-git pull --ff-only
-source .venv312/bin/activate
-python -m pip install -r requirements.txt -r requirements-model.txt -r requirements-supervised.txt
-npm ci
-python scripts/setup_models.py --all
-python -m pip check
-python scripts/launch.py --no-browser
-```
+依賴清單有更新時使用 `./scripts/deploy.sh --install-deps`，更新基礎 Python 與 npm 依賴；模型依賴及權重需另行依安裝章節處理。管理腳本使用 `requirements-deploy.txt`，目前設備已安裝。腳本不會自動拉取 Git 程式碼或覆寫本機修改；更新前請保存程式修改並備份 `.env`、`models/`、`data/` 與外部資料集。
 
-Windows 請改用 `.venv312\Scripts\activate.bat`。
+有執行中或排隊工作時，停止、重啟及部署會拒絕中斷；確定要中斷可加 `--force`。重新建置失敗時會恢復舊前端建置並保持停止，但不會回復原始碼與依賴。完整流程、日誌位置及排錯見[部署與執行指南](部署與執行指南.md)。
 
-`pull` 不會更新已在執行的 Python 程序，也不會補齊 Git 忽略的本機檔案。從 DINOv3 舊版升級時，需要 `PATCHCORE_MODEL_PATH`；舊 `DINO_MODEL_PATH` 已不供現行異常檢測使用。舊 DINOv3 草稿會轉換為待重新訓練的 PatchCore 流程，舊校準不能直接沿用。
+開發環境仍可啟用虛擬環境後使用 `python scripts/launch.py --no-browser`；上述正式管理腳本適用 Linux。從 DINOv3 舊版升級時，需要 `PATCHCORE_MODEL_PATH`；舊草稿轉換後需重新訓練與校準。
 
-若本機曾自行將啟動器放到背景執行，請先停止該背景啟動器。啟動器會拒絕占用中的連接埠，不再重用舊服務，確保重新啟動後套用新的 GPU 與環境設定。
+分類預設使用 TorchVision EfficientNet V2-S（ImageNet-1K V1），偵測預設使用 YOLO26n。分類微調保留完整 ROI 縮放並加上 ImageNet mean/std 正規化，使用驗證 Top-1 accuracy 選擇最佳 epoch；輸出 `data/<專案ID>/<工作ID>/artifact/model.pt`，內含架構、state_dict、類別、尺寸與前處理版本，旁邊的 `artifact.json` 保存指標與來源。舊 YOLO 分類／偵測產物仍可讀取。
+
+官方來源：[EfficientNet V2-S](https://docs.pytorch.org/vision/stable/models/generated/torchvision.models.efficientnet_v2_s.html)、[YOLO26](https://docs.ultralytics.com/models/yolo26/)。
 
 ## 本機設定
 
@@ -162,8 +161,8 @@ Windows 請改用 `.venv312\Scripts\activate.bat`。
 
 ```dotenv
 PATCHCORE_MODEL_PATH=models/wide_resnet50_2-95faca4d.pth
-CLASSIFIER_MODEL_PATH=models/yolo11n-cls.pt
-DETECTOR_MODEL_PATH=models/yolo11n.pt
+CLASSIFIER_MODEL_PATH=models/efficientnet_v2_s-dd5fe13b.pth
+DETECTOR_MODEL_PATH=models/yolo26n.pt
 ```
 
 | 變數 | 用途 |

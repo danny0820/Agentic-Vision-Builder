@@ -48,8 +48,8 @@ def validate_request(request):
         raise ValueError('不支援的監督式訓練方法')
     config = request.get('config') or {}
     path = Path(config.get('model_path') or '')
-    if not path.is_file() or path.suffix.lower() != '.pt':
-        raise ValueError('請提供可信任且存在的本機 .pt 初始權重；不會自動下載模型')
+    if not path.is_file() or path.suffix.lower() not in ('.pt', '.pth'):
+        raise ValueError('請提供可信任且存在的本機 .pt／.pth 初始權重；不會自動下載模型')
     size = int(config.get('size', 256))
     if not 32 <= size <= 2048 or size % 32:
         raise ValueError('輸入尺寸必須介於 32 到 2048，且為 32 的倍數')
@@ -63,7 +63,7 @@ def validate_request(request):
     learning_rate = float(config.get('learning_rate', 0.001))
     if not math.isfinite(learning_rate) or not 0 < learning_rate <= 1:
         raise ValueError('learning_rate 必須大於 0 且不超過 1')
-    device = str(config.get('device', 'cpu'))
+    device = str(config.get('device', 'cuda'))
     if device not in ('cpu', 'cuda', 'cuda:0', '0'):
         raise ValueError('第一版訓練只支援 CPU 或單一 CUDA GPU 0')
     dataset = request.get('dataset') or {}
@@ -109,6 +109,14 @@ def run_training(request):
         method, config, dataset = validate_request(request)
         epochs = config.get('epochs', 50)
         progress('loading_model')
+        if method == 'classifier':
+            from .efficientnet import read_checkpoint, train
+            native = read_checkpoint(config['model_path'])
+            if native is not None:
+                result = train(config, dataset, output, native, check_cancel, progress)
+                progress('completed', result['completed_epochs'], result['metrics'])
+                atomic_json(output / 'result.json', result)
+                return result
         # Keep optional integrations and all generated settings within this job.
         # No hub, dataset, AMP-test model, dependency or font downloads are needed.
         os.environ['YOLO_OFFLINE'] = 'true'
@@ -222,7 +230,7 @@ def run_training(request):
             epochs=epochs, batch=int(config.get('batch', 8)),
             lr0=float(config.get('learning_rate', .001)), optimizer='AdamW',
             patience=int(config.get('patience', 10)), seed=int(config.get('seed', 0)),
-            device=config.get('device', 'cpu'), workers=0, deterministic=True,
+            device=config.get('device', 'cuda'), workers=0, deterministic=True,
             project=str(output), name='run', exist_ok=False,
             pretrained=True, resume=False, val=True, save=True,
             plots=False, verbose=False, amp=False, cache=False,

@@ -46,7 +46,12 @@ def load_model(kind, model_path=None, device='cpu'):
     with MODEL_LOCK:
         if cache_key not in MODELS or MODELS[cache_key][0] != signature:
             try:
-                model = YOLO(value)
+                model = None
+                if kind == 'classifier':
+                    from .efficientnet import load_adapter
+                    model = load_adapter(value, device)
+                if model is None:
+                    model = YOLO(value)
             except Exception as exc:
                 raise NotReady(f'無法載入本機模型：{exc}') from exc
             if model.task != ('detect' if kind == 'detector' else 'classify'):
@@ -66,7 +71,7 @@ def status(kind, model_path=None, device='cpu'):
     return {
         'configured': configured, 'loaded': loaded, 'classes': classes,
         'model': path.name if configured else '',
-        'demo': path.name in ('yolo11n.pt', 'yolo11n-cls.pt'),
+        'demo': path.name in ('yolo11n.pt', 'yolo11n-cls.pt', 'yolo26n.pt', 'efficientnet_v2_s-dd5fe13b.pth'),
         'message': '已驗證可載入' if loaded else ('已設定；請驗證模型' if configured else f'尚未設定 {key}'),
     }
 
@@ -75,6 +80,9 @@ def predict(kind, image, size, model_path=None, device='cpu', iou=.7):
     from .vision import NotReady
     # Preserve the legacy adapter entry point for old read-only result workflows.
     model = load_model(kind) if model_path is None and device == 'cpu' else load_model(kind, model_path, device)
+    if kind == 'classifier' and hasattr(model, 'classify'):
+        with MODEL_LOCK:
+            return model.classify(image, size)
     height, width = image.shape[:2]
     prepared = resize_roi(image, size)
     source = prepared

@@ -479,9 +479,9 @@ def test_old_dinov3_project_migrates_geometry_without_reusing_scores(workspace):
 def test_real_supervised_train_calibrate_publish_and_inference_api(workspace, method):
     client, runtime = workspace
     root = Path(__file__).resolve().parents[1]
-    weights = root / 'models' / ('yolo11n-cls.pt' if method == 'classifier' else 'yolo11n.pt')
+    weights = root / 'models' / ('efficientnet_v2_s-dd5fe13b.pth' if method == 'classifier' else 'yolo26n.pt')
     if not weights.is_file():
-        pytest.skip('Local trusted YOLO11 weights unavailable')
+        pytest.skip('Local trusted EfficientNet/YOLO26 weights unavailable')
     pid = good(client.post('/api/projects', json={'name': f'{method} 真實訓練串接'}))['id']
     add_samples(pid, supervised_data=True)
     if method == 'detector':
@@ -493,7 +493,7 @@ def test_real_supervised_train_calibrate_publish_and_inference_api(workspace, me
                 sample['target']['boxes'] = [{'x': .1, 'y': .1, 'w': .3, 'h': .3, 'label': 'marker'}]
         dataset_path.write_text(json.dumps(dataset), encoding='utf-8')
     switch(client, pid, method, 'train', training={
-        'model_path': str(weights), 'size': 64, 'epochs': 1, 'batch': 2, 'device': 'cpu',
+        'model_path': str(weights), 'size': 64, 'epochs': 1, 'batch': 2, 'device': os.getenv('INSPECTFLOW_SMOKE_DEVICE', 'cpu'),
     })
     training = wait_job(client, client.post(f'/api/projects/{pid}/train', json={'method': method}), timeout=180)
     assert training['status'] == 'completed', training
