@@ -347,6 +347,11 @@
   cursor: pointer;
   user-select: none;
 }
+.label-box-handles rect {
+  fill: var(--ivory);
+  stroke: var(--ink);
+  stroke-width: 1px;
+}
 .label-canvas-hint {
   margin: 0;
   padding: 10px 16px;

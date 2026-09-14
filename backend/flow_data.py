@@ -1,6 +1,7 @@
 """Explicit workflow image selections and external supervised training inputs."""
 import hashlib
 import json
+import math
 from pathlib import Path
 
 import cv2
@@ -16,7 +17,7 @@ def selected_images(project, images, purpose):
     return [lookup[iid] for iid in ids]
 
 
-def external_training_samples(path, method):
+def external_training_samples(path, method, *, train_ratio=.8, seed=0):
     manifest = Path(path).expanduser().resolve()
     if not path or not manifest.is_file():
         raise ValueError('請在訓練節點指定外部訓練資料集 JSON 路徑')
@@ -27,6 +28,32 @@ def external_training_samples(path, method):
     rows = body.get('samples') if isinstance(body,dict) else None
     if not isinstance(rows,list) or not 1<=len(rows)<=10000:
         raise ValueError('外部資料集須包含 1 到 10000 筆 samples')
+    if body.get('format') == 'classification_folders_v1':
+        if method != 'classifier':
+            raise ValueError('分類資料夾僅適用於影像分類訓練')
+        if not math.isfinite(train_ratio) or not .05 <= train_ratio <= .95:
+            raise ValueError('訓練集比例必須介於 5% 到 95%')
+        groups = {}
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get('target'), dict):
+                raise ValueError('分類資料夾 samples 每筆必須是含 target 的物件')
+            if not isinstance(row.get('image_path'), str) or not row['image_path'].strip():
+                raise ValueError('分類資料夾 samples 每筆必須提供 image_path')
+            label = row['target'].get('classification_label')
+            if not isinstance(label, str) or not label.strip():
+                raise ValueError('分類資料夾缺少類別名稱')
+            groups.setdefault(label, []).append(row)
+        if len(groups) < 2:
+            raise ValueError('分類訓練至少需要兩個類別')
+        for label, group in groups.items():
+            if len(group) < 2:
+                raise ValueError(f'類別「{label}」至少需要 2 張圖片')
+            # Stable across requests; the configured seed controls the shuffle.
+            ordered = sorted(group, key=lambda row: hashlib.sha256(
+                f'{seed}:{row["image_path"]}'.encode()).hexdigest())
+            train_count = min(len(group) - 1, max(1, math.floor(len(group) * train_ratio + .5)))
+            for index, row in enumerate(ordered):
+                row['split'] = 'train' if index < train_count else 'validation'
     samples = []
     for index,row in enumerate(rows):
         if not isinstance(row,dict) or row.get('split') not in ('train','validation'):

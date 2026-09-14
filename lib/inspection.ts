@@ -5,6 +5,8 @@ export type WorkspaceMode = 'train' | 'inference';
 export type TrainingConfig = {
   model_path: string;
   dataset_path: string;
+  dataset_id: string;
+  train_ratio: number;
   size: number;
   coreset_ratio: number;
   max_vectors: number;
@@ -18,6 +20,8 @@ export type TrainingConfig = {
 export const defaultTraining: TrainingConfig = {
   model_path: '',
   dataset_path: '',
+  dataset_id: '',
+  train_ratio: 0.8,
   size: 256,
   coreset_ratio: 0.1,
   max_vectors: 50000,
@@ -357,7 +361,7 @@ export const nodeContracts: Record<
     input: '流程選取的正常圖片或外部訓練資料集',
     output: '訓練資料快照',
     description:
-      'PatchCore 使用流程選取的正常圖片。分類與偵測讀取外部訓練資料集，包含類別或物件框及 train／validation 設定。',
+      'PatchCore 使用流程選取的正常圖片。分類可上傳資料集資料夾，以直接子資料夾名稱辨識類別並依比例切分訓練／驗證集。偵測使用含物件框及 train／validation 設定的 JSON 資料集。',
   },
   feature_extract: {
     input: '經 ROI 與前處理的正常圖片',

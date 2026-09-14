@@ -151,7 +151,7 @@ const trainingInput = render('train_input', {
   project: { ...project, method: 'classifier' },
 });
 assert.match(trainingInput, /訓練資料集 JSON 路徑/);
-assert.match(trainingInput, /類別標籤/);
+assert.match(trainingInput, /直接子資料夾/);
 assert.doesNotMatch(trainingInput, /Epochs|版本名稱|上傳校準圖片/);
 
 const patchcore = render('train_patchcore');
@@ -193,7 +193,7 @@ for (const method of ['classifier', 'detector']) {
     training,
     /Coreset 比例|校準圖片|版本名稱|保存校準與品質規則|外部訓練資料集 JSON 路徑/,
   );
-  assert.match(training, /請先在訓練資料節點設定已標註資料集 JSON 路徑/);
+  assert.match(training, /請先在訓練資料節點/);
   const configured = render(`train_${method}`, {
     project: {
       ...project,
@@ -425,3 +425,22 @@ assert.ok(
 console.log(
   'Calibration preview: raw scores above 1, threshold equality, separate region threshold, and raw-image fallback passed.',
 );
+
+const classifierInput = render('train_input', {
+  project: { ...project, method: 'classifier' },
+});
+assert.match(classifierInput, /上傳分類資料夾/);
+assert.match(classifierInput, /直接子資料夾/);
+assert.match(classifierInput, /訓練集比例/);
+assert.match(classifierInput, /80%/);
+assert.match(classifierInput, /20%/);
+const importedTraining = render('train_classifier', {
+  project: {
+    ...project,
+    method: 'classifier',
+    training: { dataset_id: 'a'.repeat(32), train_ratio: 0.7 },
+  },
+});
+assert.doesNotMatch(importedTraining, /請先在訓練資料節點/);
+assert.match(importedTraining, /70%/);
+assert.match(importedTraining, /30%/);

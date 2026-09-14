@@ -630,6 +630,11 @@ export default function LabelWorkbench({
                   disabled={busy}
                   detection={dataset.mode === 'detection'}
                   onDraw={addBox}
+                  onEdit={(index, next) =>
+                    updateBoxes(
+                      draft.boxes.map((item, i) => (i === index ? next : item)),
+                    )
+                  }
                   onSelect={setSelectedBox}
                 />
                 <div className="label-navigation">

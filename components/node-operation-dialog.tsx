@@ -168,7 +168,7 @@ export default function NodeOperationDialog(props: Props) {
           : node.data.kind === 'reference'
             ? `參考圖：${project.images.find((i) => i.id === project.golden_id)?.name || '尚未選擇'}`
             : null;
-  return (
+  const dialog = (
     <Dialog
       open={open}
       onOpenChange={(value) => {
@@ -214,6 +214,14 @@ export default function NodeOperationDialog(props: Props) {
         )}
       </DialogContent>
     </Dialog>
+  );
+  return supervisedInput && project.method === 'classifier' ? (
+    <details>
+      <summary>前處理預覽（選用）</summary>
+      {dialog}
+    </details>
+  ) : (
+    dialog
   );
 }
 

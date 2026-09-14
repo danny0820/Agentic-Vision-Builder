@@ -37,6 +37,8 @@ class TrainingConfig(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
     model_path: str = ''
     dataset_path: str = ''
+    dataset_id: str = Field(default='', pattern=r'^(|[0-9a-f]{32})$')
+    train_ratio: float = Field(default=.8, ge=.05, le=.95)
     size: int = Field(default=256, ge=64, le=1024, multiple_of=32)
     coreset_ratio: float = Field(default=.1, gt=0, le=1)
     max_vectors: int = Field(default=50000, ge=1, le=50000)

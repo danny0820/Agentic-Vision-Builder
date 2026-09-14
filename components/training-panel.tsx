@@ -9,6 +9,9 @@ import {
   type Ref,
 } from 'react';
 import { Play, Upload, Save, CheckCircle2, Database } from 'lucide-react';
+import ClassificationDatasetInput, {
+  type ClassificationDataset,
+} from '@/components/classification-dataset-input';
 import NodeOutputAnchor from '@/components/node-output-anchor';
 import CalibrationPreview from '@/components/calibration-preview';
 import { Choice } from '@/components/inspection-controls';
@@ -153,8 +156,11 @@ export default function TrainingPanel({ ref, ...props }: Props) {
   const trainingIssue =
     project.method === 'patchcore'
       ? patchcoreTrainingIssue(project.image_sets.train)
-      : !config.dataset_path.trim()
-        ? '請先在訓練資料節點設定已標註資料集 JSON 路徑。'
+      : !config.dataset_path.trim() &&
+          !(project.method === 'classifier' && config.dataset_id)
+        ? project.method === 'classifier'
+          ? '請先在訓練資料節點上傳分類資料夾，或設定已標註資料集 JSON 路徑。'
+          : '請先在訓練資料節點設定已標註資料集 JSON 路徑。'
         : null;
   const [threshold, setThreshold] = useState(initialDefaults.threshold);
   const [pixelThreshold, setPixelThreshold] = useState(
@@ -263,6 +269,7 @@ export default function TrainingPanel({ ref, ...props }: Props) {
     try {
       await fn();
     } catch (e) {
+      setNotice('');
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
@@ -503,7 +510,55 @@ export default function TrainingPanel({ ref, ...props }: Props) {
       {notice && feedbackAction === selectedAction && (
         <output className="notice">{notice}</output>
       )}
-      {showDataset && (
+      {project.method === 'classifier' &&
+        (showDataset || supervisedTraining) && (
+          <ClassificationDatasetInput
+            projectId={project.id}
+            config={config}
+            disabled={locked}
+            onConfig={props.onConfig}
+            onImport={(files) =>
+              action(async () => {
+                const images = files.filter(
+                  (file) =>
+                    /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(file.name) &&
+                    !file.webkitRelativePath
+                      .split('/')
+                      .some((part) => part.startsWith('.')),
+                );
+                if (!images.length) throw Error('選取的資料夾沒有支援的圖片。');
+                if (
+                  images.length > 10000 ||
+                  images.reduce((sum, file) => sum + file.size, 0) >
+                    256 * 1024 * 1024
+                )
+                  throw Error('單次最多上傳 10000 張圖片、256 MB。');
+                const form = new FormData();
+                for (const file of images)
+                  form.append(
+                    'files',
+                    file,
+                    file.webkitRelativePath || file.name,
+                  );
+                setNotice(`正在匯入 ${images.length} 張分類圖片…`);
+                const dataset = await api<ClassificationDataset>(
+                  `/projects/${project.id}/classification-datasets`,
+                  'POST',
+                  form,
+                );
+                props.onConfig({
+                  ...config,
+                  dataset_id: dataset.id,
+                  dataset_path: '',
+                });
+                setNotice(
+                  `已匯入 ${Object.keys(dataset.classes).length} 類、${dataset.image_count} 張圖片。`,
+                );
+              })
+            }
+          />
+        )}
+      {showDataset && project.method !== 'classifier' && (
         <CollapsibleSection title="已標註訓練資料集">
           <label>
             訓練資料集 JSON 路徑
@@ -514,9 +569,8 @@ export default function TrainingPanel({ ref, ...props }: Props) {
               onChange={(event) => update('dataset_path', event.target.value)}
             />
             <small>
-              {project.method === 'classifier'
-                ? '每張圖片須有類別標籤，並分為 train／validation。'
-                : '每張圖片須有物件框標註，並分為 train／validation；無物件圖片使用空框清單。'}
+              每張圖片須有物件框標註，並分為
+              train／validation；無物件圖片使用空框清單。
             </small>
           </label>
         </CollapsibleSection>

@@ -3768,3 +3768,30 @@ details summary:hover {
 .flow-image-options label {
   overflow-wrap: anywhere;
 }
+
+.classification-dataset-table {
+  overflow-x: auto;
+}
+.classification-dataset-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+.classification-dataset-table th,
+.classification-dataset-table td {
+  padding: 0.4rem;
+  text-align: right;
+}
+.classification-dataset-table th:first-child {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.classification-dataset-table caption {
+  text-align: left;
+  margin-bottom: 0.4rem;
+}
+
+.classification-dataset-ratio {
+  display: block;
+  margin-bottom: 0.35rem;
+}

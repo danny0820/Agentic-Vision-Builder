@@ -313,7 +313,10 @@ async def upload(pid,file:UploadFile=File(...)):
 
 
 async def decode_upload(file):
-    content = await file.read(12*1024*1024+1)
+    return decode_image(await file.read(12*1024*1024+1))
+
+
+def decode_image(content):
     if len(content)>12*1024*1024:
         raise HTTPException(413,'圖片上限 12 MB')
     try:
@@ -442,3 +445,6 @@ from .agent_provider import register as register_agent_provider
 from .workflow_agent import register as register_workflow_agent
 register_agent_provider(app, sys.modules[__name__])
 register_workflow_agent(app, sys.modules[__name__])
+
+from .classification_datasets import register as register_classification_datasets
+register_classification_datasets(app, sys.modules[__name__])

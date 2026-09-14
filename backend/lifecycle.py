@@ -267,8 +267,15 @@ def start_training(pid,body:TrainRequest):
             if config['device'] not in ('cpu','cuda','cuda:0','0'):
                 raise ValueError('分類／偵測訓練目前支援 CPU 或 CUDA GPU 0')
         all_images = api.list_images(pid)
-        samples = (selected_images(project,all_images,'train') if body.method=='patchcore'
-                   else external_training_samples(config['dataset_path'],body.method))
+        if body.method == 'patchcore':
+            samples = selected_images(project, all_images, 'train')
+        else:
+            dataset_path = config['dataset_path']
+            if body.method == 'classifier' and config['dataset_id']:
+                from .classification_datasets import dataset_manifest
+                dataset_path = str(dataset_manifest(pid, config['dataset_id']))
+            samples = external_training_samples(dataset_path, body.method,
+                train_ratio=config['train_ratio'], seed=config['seed'])
         if not samples:
             raise ValueError('請在流程的訓練圖片清單選取正常圖片，再建立 Memory Bank。')
         golden_sources = []
