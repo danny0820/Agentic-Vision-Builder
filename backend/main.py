@@ -377,7 +377,7 @@ def workflow_template(method:Literal['patchcore','classifier','detector'],mode:L
 
 @app.get('/api/nodes')
 def nodes():
-    return [{'kind':k,'label':v,'implemented':True,'requires_model':k in ('patchcore','detector','classifier','train_patchcore','train_classifier','train_detector')} for k,v in LABELS.items() if k not in ('feature_extract','coreset')]
+    return [{'kind':k,'label':v,'implemented':True,'requires_model':k in ('patchcore','detector','classifier','train_patchcore','train_classifier','train_detector')} for k,v in LABELS.items() if k not in ('feature_extract','coreset','reference','pixel_compare')]
 
 
 class ValidateRequest(BaseModel):

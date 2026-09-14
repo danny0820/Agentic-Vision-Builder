@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, m
 Provider = Literal['openai', 'gemini']
 OPENAI_ENDPOINT = 'https://api.openai.com/v1/chat/completions'
 GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
+DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash'
 MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_OUTPUT_TOKENS = 8192
 _WINDOWS = sys.platform == 'win32'
@@ -219,12 +220,26 @@ def get_config(root, provider=None):
         return _snapshot(root, provider)[0]
 
 
+def _managed_snapshot(root):
+    # Runtime selection is application-owned. Legacy provider/model settings
+    # remain readable only for credential migration, never as runtime overrides.
+    state = _load_state(root)
+    key, storage = _credential(root, 'gemini', state['providers'].get('gemini', {}))
+    return {'provider': 'gemini', 'model': DEFAULT_GEMINI_MODEL,
+            'has_api_key': bool(key), 'configured': bool(key), 'key_storage': storage}, key
+
+
+def get_managed_config(root):
+    with _LOCK:
+        return _managed_snapshot(root)[0]
+
+
 def prepare_session(root):
     """Pin one request's destination and credential, including any repair call."""
     with _LOCK:
-        config, key = _snapshot(root)
+        config, key = _managed_snapshot(root)
         if not config['configured']:
-            raise HTTPException(422, '請先設定 Agent 服務商、模型 ID 與 API 金鑰。')
+            raise HTTPException(503, 'Gemini 服務尚未就緒，請聯絡系統管理員。')
         return _ProviderSession(str(Path(root).resolve()), config['provider'], config['model'], key)
 
 
@@ -263,9 +278,9 @@ def _post(url, headers, payload):
                 status = response.status_code
                 if not 200 <= status < 300:
                     if status in (401, 403):
-                        message = 'API 金鑰無效或沒有模型權限，請確認服務商與金鑰。'
+                        message = 'Gemini 服務驗證失敗，請聯絡系統管理員檢查金鑰權限。'
                     elif status in (400, 404, 422):
-                        message = 'API 無法使用此模型或輸入格式，請確認模型 ID，並選擇支援圖片與 JSON 回覆的模型。'
+                        message = 'Gemini 無法處理此請求，請稍後重試或聯絡系統管理員。'
                     elif status == 429:
                         message = 'API 配額不足或請求過於頻繁，請檢查服務商用量後重試。'
                     else:
@@ -349,12 +364,8 @@ def register(app, api):
     router = APIRouter(prefix='/api/agent', route_class=AgentRoute)
 
     @router.get('/config')
-    def config(provider: Provider | None = None):
-        return get_config(api.ROOT, provider)
-
-    @router.put('/config')
-    def configure(payload: ConfigureAgent):
-        return save_config(api.ROOT, payload)
+    def config():
+        return get_managed_config(api.ROOT)
 
     @router.post('/test')
     def test_connection(payload: TestConnection | None = None):
@@ -363,7 +374,7 @@ def register(app, api):
             (payload.expected_provider is not None and payload.expected_provider != session.provider)
             or (payload.expected_model is not None and payload.expected_model != session.model)
         ):
-            raise HTTPException(409, 'Agent API 設定已變更，請重新載入或保存設定後再測試。')
+            raise HTTPException(409, 'Agent 服務已更新，請重新載入頁面後再試。')
         result = complete(api.ROOT,
                           'Test the API connection. Reply only with JSON: {"message":"connected"}.',
                           payload.message if payload else 'Test connection', [], session=session)

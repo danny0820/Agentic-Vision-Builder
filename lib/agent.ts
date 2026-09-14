@@ -2,7 +2,7 @@ import type { Flow, Method } from '@/lib/inspection';
 
 export type AgentProvider = 'openai' | 'gemini';
 export type AgentConfig = {
-  provider: AgentProvider;
+  provider: 'gemini';
   model: string;
   has_api_key: boolean;
   configured: boolean;

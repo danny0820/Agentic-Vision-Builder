@@ -50,12 +50,13 @@ import {
   registerNodeUpload,
 } from '@/lib/node-images';
 import {
-  NODE_GROUPS,
+  availableNodeGroups,
   insertWorkflowNode,
   removeWorkflowNode,
   nodeInsertionIssue,
 } from '@/lib/node-library';
 import NodeIcon from '@/components/node-icon';
+import NodeHelp, { NodeDescription } from '@/components/node-help';
 import { Choice } from '@/components/inspection-controls';
 import NodeOperationDialog from '@/components/node-operation-dialog';
 import InspectionVersionManager from '@/components/inspection-version-manager';
@@ -602,7 +603,7 @@ function Studio() {
     if (
       !project ||
       !editable ||
-      nodeInsertionIssue(kind, project.method, project.mode)
+      nodeInsertionIssue(kind, project.method, project.mode, flow)
     )
       return;
     const id = crypto.randomUUID();
@@ -1231,8 +1232,13 @@ function Studio() {
                 <aside className="panel lifecycle-palette">
                   <PanelResizeHandle side="left" label="節點清單" />
                   <h2>節點庫</h2>
+                  <p className="muted">停留查看說明，點選節點開啟操作。</p>
                   <div className="palette-items">
-                    {NODE_GROUPS.map((group) => (
+                    {availableNodeGroups(
+                      project.method,
+                      project.mode,
+                      flow,
+                    ).map((group) => (
                       <section
                         className="palette-group"
                         key={group.label}
@@ -1247,27 +1253,32 @@ function Studio() {
                             kind,
                             project.method,
                             project.mode,
+                            flow,
                           );
                           return (
-                            <StudioButton
+                            <NodeHelp
                               key={kind}
-                              className="palette-item"
-                              aria-label={
-                                item ? labels[kind] : `新增${labels[kind]}節點`
-                              }
-                              aria-pressed={!!item && selected === item.id}
-                              title={
-                                item
-                                  ? labels[kind]
-                                  : issue || `加入${labels[kind]}`
-                              }
-                              disabled={!item && (!editable || !!issue)}
-                              onClick={() => chooseLibraryNode(kind)}
+                              kind={kind}
+                              className="palette-help"
+                              unavailableReason={!item ? issue : null}
                             >
-                              <NodeIcon kind={kind} />
-                              <span>{labels[kind]}</span>
-                              {!item && !issue && <Plus size={13} />}
-                            </StudioButton>
+                              <StudioButton
+                                key={kind}
+                                className="palette-item"
+                                aria-label={
+                                  item
+                                    ? labels[kind]
+                                    : `新增${labels[kind]}節點`
+                                }
+                                aria-pressed={!!item && selected === item.id}
+                                disabled={!item && (!editable || !!issue)}
+                                onClick={() => chooseLibraryNode(kind)}
+                              >
+                                <NodeIcon kind={kind} />
+                                <span>{labels[kind]}</span>
+                                {!item && !issue && <Plus size={13} />}
+                              </StudioButton>
+                            </NodeHelp>
                           );
                         })}
                       </section>
@@ -1592,6 +1603,7 @@ function Studio() {
                   <div className="inspector-body">
                     {node ? (
                       <>
+                        <NodeDescription kind={node.data.kind} />
                         {[
                           'input',
                           'train_input',

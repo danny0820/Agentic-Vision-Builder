@@ -8,7 +8,7 @@
 
 Agentic Vision Builder 將圖片準備、流程編輯、模型訓練、品質規則校準與版本化檢測整合在同一個工作站。使用者可選擇 **PatchCore 異常檢測、影像分類、物件偵測**，在 **Train（訓練）／Inference（檢測）**之間切換，並逐節點查看實際輸出。
 
-系統另提供獨立 **Label 標註工作區**與 **Agent 流程規劃工作區**。圖片訓練與檢測在本機執行；使用 Agent 時，需求文字及當次附加的參考圖片會送至所選的 OpenAI 或 Google Gemini API。
+系統另提供獨立 **Label 標註工作區**與 **Agent 流程規劃工作區**。圖片訓練與檢測在本機執行；使用 Agent 時，需求文字及當次附加的參考圖片會送至系統預設的 Google Gemini API。
 
 - [詳細系統介紹報告](系統介紹報告.md)：架構、演算法、資料生命週期、API、驗證與限制。
 - [部署與執行指南](部署與執行指南.md)：其他設備連線網址、主機正式部署、背景啟停及第 3 張 GPU 限制。
@@ -178,11 +178,10 @@ DETECTOR_MODEL_PATH=models/yolo11n.pt
 | `INSPECTFLOW_PUBLIC_URL` | 正式操作網址與 HTTPS 就緒檢查位址，本機為 `https://140.113.164.135` |
 | `INSPECTFLOW_CADDY_BINARY`、`INSPECTFLOW_CADDY_CONFIG` | Caddy 執行檔與設定檔；設定後由啟動器同步管理 HTTPS 代理 |
 | `VINEXT_TRUSTED_HOSTS` | 允許 Caddy 傳入的 Host；本機為 `140.113.164.135`，讓前端辨認 HTTPS |
-| `OPENAI_API_KEY`、`OPENAI_MODEL` | 選用的 Agent OpenAI 連線設定 |
-| `GEMINI_API_KEY`、`GEMINI_MODEL` | 選用的 Agent Gemini 連線設定 |
+| `GEMINI_API_KEY` | 由管理員提供的 Gemini 金鑰；模型由系統固定，使用者無需設定 |
 | `OLLAMA_MODEL`、`OLLAMA_URL` | 舊 `/plan` 相容 API 使用；現行 Agent 頁面不使用此介面 |
 
-Agent 也可在頁面設定。Linux／macOS 從頁面輸入的金鑰只保留至本次服務結束；Windows 使用目前使用者的 DPAPI 加密保存。若自行將金鑰寫入 `.env`，它仍是本機明文設定，並不會被頁面儲存機制自動加密。不要提交金鑰、權重與資料集。
+Agent 頁面不提供供應商、模型或金鑰設定，設定 API 也不接受寫入。Windows 後端可使用目前使用者的 DPAPI 加密金鑰；新部署由管理員透過 `GEMINI_API_KEY` 提供。若將金鑰寫入 `.env`，它仍是本機明文設定；不要提交金鑰、權重與資料集。
 
 若分開啟動前後端，需自行匯出模型與 Agent 環境變數；直接執行 uvicorn 不會套用啟動器的 `.env` 讀取邏輯：
 
@@ -253,7 +252,7 @@ PatchCore 分數是最近鄰**平方 L2 距離**，可大於 1，不是瑕疵機
 
 ### Agent：產生可檢查的流程建議
 
-在 Agent 頁面選擇供應商，填入可用的模型 ID 與金鑰，保存並測試連線。描述需求，可附最多 4 張參考圖片，每張最多 8 MiB；使用圖片時需選擇支援圖片輸入的模型。
+Agent 固定使用 [Gemini 3.5 Flash](https://ai.google.dev/gemini-api/docs/generate-content/whats-new-gemini-3.5)，不採用舊設定中的供應商或模型覆寫。使用者直接描述需求，可附最多 4 張參考圖片，每張最多 8 MiB，預覽後套用流程即可。金鑰僅由後端使用，不會回傳給前端或寫入專案匯出。
 
 Agent 產生兩套流程及資料準備事項，經後端 schema 與接線驗證後供使用者預覽、修改需求與套用。它只組合已支援的節點，不執行系統命令、不修改原始碼，也不自動訓練或保存檢測版本。無效回覆最多修正一次，失敗會明確回報。
 
@@ -331,7 +330,7 @@ done
 | 瀏覽器 | 新版建立專案、上傳圖片、PatchCore 建庫及 Label／Agent 頁面切換通過 |
 | Python 相依性 | `pip check` 通過；測試仍有第三方套件棄用警告 |
 | npm 安全稽核 | 仍有 4 項 high，位於 Cloudflare／Wrangler 相關相依鏈，尚未修正 |
-| 外部 Agent 實際連線 | 本次未設定金鑰；以模擬 HTTP 回應測試供應商介面與流程套用 |
+| 外部 Agent 實際連線 | 2026-09-14 已用後端加密金鑰完成 Gemini 文字加合成圖片的流程建議、接線驗證與隔離專案套用；自動化測試使用模擬回應 |
 
 以上驗證確認程式與資料流可執行，不構成工業瑕疵召回率、誤報率或準確率證據。
 
@@ -345,7 +344,7 @@ done
 | Inference 沒有可用版本 | 先完成產物、必要校準與保存版本；來源遺失或權重變更也會使版本失效 |
 | 校準／待測圖片被拒絕 | 檢查是否與建庫、訓練、validation 或校準來源重複／群組重疊 |
 | Label 匯出後不能直接訓練 | 另行準備 train／validation 分組與外部 JSON；Label 與流程資料分離 |
-| Agent 未完成設定 | 保存供應商、模型 ID 與 API 金鑰；Linux／macOS 頁面金鑰在重啟後需重新輸入 |
+| Gemini 服務尚未就緒 | 由管理員檢查後端加密金鑰或 `GEMINI_API_KEY`；使用者不需輸入 API 設定 |
 | 連接埠已被占用 | 查看原啟動器與程序；啟動器不會自動終止不相關的連接埠使用者 |
 
 ## 目前限制

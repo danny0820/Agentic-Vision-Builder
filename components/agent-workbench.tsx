@@ -9,10 +9,8 @@ import {
   Check,
   ChevronDown,
   ImagePlus,
-  KeyRound,
   RefreshCw,
   Send,
-  Settings2,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -31,7 +29,7 @@ import StudioButton from '@/components/studio-button';
 import './agent-workbench.css';
 
 type Attachment = { id: string; file: File; url: string };
-type Pending = 'load' | 'save' | 'test' | 'generate' | 'apply' | null;
+type Pending = 'load' | 'generate' | 'apply' | null;
 type Target = 'new' | 'current';
 
 const providerNames: Record<AgentProvider, string> = {
@@ -203,16 +201,6 @@ export default function AgentWorkbench({
   onApply: (plan: AgentPlan, target: Target, name: string) => Promise<void>;
 }) {
   const [config, setConfig] = useState<AgentConfig | null>(null);
-  const [provider, setProvider] = useState<AgentProvider>('openai');
-  const [activeProvider, setActiveProvider] = useState<AgentProvider | null>(
-    null,
-  );
-  const [model, setModel] = useState('');
-  const [apiKey, setApiKey] = useState('');
-  const [clearKey, setClearKey] = useState(false);
-  const [configOpen, setConfigOpen] = useState(false);
-  const [configError, setConfigError] = useState('');
-  const [configNotice, setConfigNotice] = useState('');
   const [prompt, setPrompt] = useState('');
   const [method, setMethod] = useState<Method | 'auto'>('auto');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -229,13 +217,7 @@ export default function AgentWorkbench({
   const pendingRef = useRef(false);
   const busy = pending !== null;
   const actualTarget = target === 'current' && project ? 'current' : 'new';
-  const configDirty =
-    !config ||
-    provider !== activeProvider ||
-    model.trim() !== config.model ||
-    !!apiKey.trim() ||
-    clearKey;
-  const configured = !!config?.configured && !configDirty;
+  const configured = !!config?.configured;
   const inputSignature = JSON.stringify([
     prompt.trim(),
     method,
@@ -250,15 +232,10 @@ export default function AgentWorkbench({
       .then((next) => {
         if (controller.signal.aborted) return;
         setConfig(next);
-        setProvider(next.provider);
-        setActiveProvider(next.provider);
-        setModel(next.model);
-        setConfigOpen(!next.configured);
       })
       .catch((reason: unknown) => {
         if (!controller.signal.aborted) {
-          setConfigError(errorMessage(reason));
-          setConfigOpen(true);
+          setError(errorMessage(reason));
         }
       })
       .finally(() => {
@@ -289,70 +266,6 @@ export default function AgentWorkbench({
   function unlock() {
     pendingRef.current = false;
     setPending(null);
-  }
-  async function chooseProvider(value: string) {
-    const nextProvider = value as AgentProvider;
-    if (nextProvider === provider || !lock('load')) return;
-    setProvider(nextProvider);
-    setConfig(null);
-    setModel('');
-    setApiKey('');
-    setClearKey(false);
-    setConfigError('');
-    setConfigNotice('');
-    try {
-      const next = await api<AgentConfig>(
-        `/agent/config?provider=${nextProvider}`,
-      );
-      setConfig(next);
-      setModel(next.model);
-    } catch (reason) {
-      setConfigError(errorMessage(reason));
-    } finally {
-      unlock();
-    }
-  }
-  async function saveConfig(event: React.SyntheticEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!model.trim() || !lock('save')) return;
-    setConfigError('');
-    setConfigNotice('');
-    try {
-      const next = await api<AgentConfig>('/agent/config', 'PUT', {
-        provider,
-        model: model.trim(),
-        ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
-        ...(clearKey ? { clear_api_key: true } : {}),
-      });
-      setConfig(next);
-      setActiveProvider(next.provider);
-      setModel(next.model);
-      setApiKey('');
-      setClearKey(false);
-      setConfigNotice(
-        next.configured ? 'API 設定已保存' : '設定已保存，請加入 API Key',
-      );
-    } catch (reason) {
-      setConfigError(errorMessage(reason));
-    } finally {
-      unlock();
-    }
-  }
-  async function testConfig() {
-    if (!configured || !lock('test')) return;
-    setConfigError('');
-    setConfigNotice('');
-    try {
-      const result = await api<{ message: string }>('/agent/test', 'POST', {
-        expected_provider: provider,
-        expected_model: model.trim(),
-      });
-      setConfigNotice(result.message);
-    } catch (reason) {
-      setConfigError(errorMessage(reason));
-    } finally {
-      unlock();
-    }
   }
   function uploadReferences(files: FileList | null) {
     if (!files || busy) return;
@@ -402,8 +315,8 @@ export default function AgentWorkbench({
       const body = new FormData();
       body.append('prompt', prompt.trim());
       body.append('method', method);
-      body.append('expected_provider', provider);
-      body.append('expected_model', model.trim());
+      body.append('expected_provider', 'gemini');
+      if (config) body.append('expected_model', config.model);
       if (plan) body.append('previous_plan_id', plan.id);
       for (const item of attachments)
         body.append('files', item.file, item.file.name);
@@ -474,120 +387,6 @@ export default function AgentWorkbench({
       </header>
       <div className="agent-layout">
         <div className="agent-input-column">
-          <details
-            className="agent-config"
-            open={configOpen}
-            onToggle={(event) => setConfigOpen(event.currentTarget.open)}
-          >
-            <summary>
-              <Settings2 size={17} />
-              <span>API 設定</span>
-              <small>
-                {configured
-                  ? `${providerNames[provider]} · 已設定`
-                  : '尚未完成設定'}
-              </small>
-              <ChevronDown size={16} />
-            </summary>
-            <form onSubmit={(event) => void saveConfig(event)}>
-              <label htmlFor="agent-provider">
-                API 供應商
-                <Choice
-                  id="agent-provider"
-                  label="Agent API 供應商"
-                  value={provider}
-                  onChange={(value) => void chooseProvider(value)}
-                  options={Object.entries(providerNames).map(
-                    ([value, label]) => ({ value, label }),
-                  )}
-                  disabled={busy}
-                />
-              </label>
-              <label htmlFor="agent-model">
-                模型 ID
-                <input
-                  id="agent-model"
-                  value={model}
-                  onChange={(event) => setModel(event.target.value)}
-                  placeholder="輸入模型 ID"
-                  required
-                  maxLength={200}
-                  disabled={busy}
-                />
-              </label>
-              <label htmlFor="agent-api-key">
-                API Key
-                <input
-                  id="agent-api-key"
-                  type="password"
-                  autoComplete="new-password"
-                  value={apiKey}
-                  onChange={(event) => {
-                    setApiKey(event.target.value);
-                    setClearKey(false);
-                  }}
-                  placeholder={
-                    config?.has_api_key
-                      ? '已設定，留空保留原金鑰'
-                      : '輸入 API Key'
-                  }
-                  disabled={busy || clearKey}
-                />
-              </label>
-              {config?.has_api_key && (
-                <p className="agent-key-status">
-                  <KeyRound size={13} />
-                  {config.key_storage === 'environment'
-                    ? '使用本機環境中的 API Key'
-                    : 'API Key 已設定'}
-                </p>
-              )}
-              {config?.has_api_key && config.key_storage !== 'environment' && (
-                <label className="agent-check">
-                  <input
-                    type="checkbox"
-                    checked={clearKey}
-                    onChange={(event) => {
-                      setClearKey(event.target.checked);
-                      setApiKey('');
-                    }}
-                    disabled={busy}
-                  />
-                  移除已儲存的 API Key
-                </label>
-              )}
-              {configError && (
-                <p className="agent-error" role="alert">
-                  {configError}
-                </p>
-              )}
-              {configNotice && (
-                <output className="agent-config-notice">
-                  <Check size={14} />
-                  {configNotice}
-                </output>
-              )}
-              <div className="agent-config-actions">
-                <StudioButton
-                  className="secondary"
-                  type="submit"
-                  disabled={busy || !model.trim()}
-                  busy={pending === 'save'}
-                >
-                  保存設定
-                </StudioButton>
-                <StudioButton
-                  className="text-button"
-                  type="button"
-                  disabled={busy || !configured}
-                  busy={pending === 'test'}
-                  onClick={() => void testConfig()}
-                >
-                  測試連線
-                </StudioButton>
-              </div>
-            </form>
-          </details>
           <form
             className="agent-request"
             onSubmit={(event) => void generate(event)}
@@ -691,7 +490,7 @@ export default function AgentWorkbench({
               </div>
             )}
             <p className="agent-api-note">
-              需求與參考圖片會傳送至選定的 API。圖片每張最多 8 MB。
+              需求與參考圖片會交由 Google Gemini 分析。圖片每張最多 8 MB。
             </p>
             {error && (
               <div className="agent-error" role="alert">
@@ -700,7 +499,9 @@ export default function AgentWorkbench({
               </div>
             )}
             {!configured && !busy && (
-              <p className="agent-muted">請先完成並保存上方 API 設定。</p>
+              <p className="agent-muted">
+                Gemini 服務尚未就緒，請聯絡系統管理員。
+              </p>
             )}
             <StudioButton
               className="primary agent-generate"
@@ -746,7 +547,7 @@ export default function AgentWorkbench({
                 </div>
                 <p>{plan.summary}</p>
                 <small>
-                  {providerNames[plan.provider]} · {plan.model}
+                  {providerNames[plan.provider]}
                   {plan.image_count ? ` · ${plan.image_count} 張參考圖片` : ''}
                 </small>
               </div>
@@ -858,7 +659,7 @@ export default function AgentWorkbench({
                   </p>
                 )}
                 {applied && (
-                  <output className="agent-config-notice">
+                  <output className="agent-apply-notice">
                     <Check size={14} />
                     {applied}
                   </output>

@@ -15,6 +15,7 @@ register(
 );
 const {
   NODE_GROUPS,
+  availableNodeGroups,
   nodeInsertionIssue,
   insertWorkflowNode,
   removeWorkflowNode,
@@ -58,7 +59,6 @@ const kinds = NODE_GROUPS.flatMap((group) => group.kinds);
 const active = [
   'train_input',
   'input',
-  'reference',
   'align',
   'crop',
   'image_adjust',
@@ -77,13 +77,51 @@ const active = [
   'classification_decision',
   'detection_decision',
   'threshold',
-  'pixel_compare',
   'result',
   'validation',
   'publish',
 ];
 assert.deepEqual(new Set(kinds), new Set(active));
 assert.equal(kinds.length, active.length, 'each active kind appears once');
+const visible = (method, mode, flow = { nodes: [] }) =>
+  availableNodeGroups(method, mode, flow).flatMap((group) => group.kinds);
+assert.deepEqual(visible('patchcore', 'train'), [
+  'train_input',
+  'align',
+  'crop',
+  'image_adjust',
+  'denoise',
+  'grayscale',
+  'clahe',
+  'preprocess',
+  'train_patchcore',
+  'train_classifier',
+  'train_detector',
+  'validation',
+  'publish',
+]);
+assert.ok(visible('classifier', 'train').includes('train_patchcore'));
+assert.ok(visible('classifier', 'train').includes('train_classifier'));
+for (const method of ['patchcore', 'classifier', 'detector']) {
+  const trainingFlow = chain([`train_${method}`]);
+  for (const other of ['patchcore', 'classifier', 'detector']) {
+    if (other === method) continue;
+    assert.match(
+      nodeInsertionIssue(`train_${other}`, method, 'train', trainingFlow),
+      /只能使用一種/,
+    );
+    assert.equal(
+      insertWorkflowNode(trainingFlow, `train_${other}`, 'new'),
+      trainingFlow,
+    );
+  }
+}
+assert.deepEqual(
+  visible('patchcore', 'inference', {
+    nodes: [node('bank', 'memory_bank', 0), node('score', 'patchcore', 10)],
+  }),
+  ['memory_bank', 'patchcore'],
+);
 for (const method of ['patchcore', 'classifier', 'detector']) {
   for (const kind of kinds) {
     assert.ok(nodeInsertionIssue(kind, method, 'inference'));

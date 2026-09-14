@@ -43,7 +43,6 @@
   display: grid;
   gap: 16px;
 }
-.agent-config,
 .agent-request,
 .agent-result-column {
   border: 1px solid var(--border);
@@ -70,69 +69,17 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.agent-config > summary {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 14px 16px;
-  list-style: none;
-  font-weight: 500;
-}
-.agent-config > summary::-webkit-details-marker,
 .agent-plan-details > summary::-webkit-details-marker {
   display: none;
 }
-.agent-config > summary > svg:first-child {
-  color: var(--champagne);
-}
-.agent-config > summary small {
-  margin-left: auto;
-  font-size: 11px;
-  font-weight: 400;
-  color: var(--muted-foreground);
-  text-align: right;
-}
-.agent-config > summary > svg:last-child,
 .agent-plan-details > summary > svg {
   transition: transform 150ms ease;
   flex-shrink: 0;
 }
-.agent-config[open] > summary > svg:last-child,
 .agent-plan-details[open] > summary > svg {
   transform: rotate(180deg);
 }
-.agent-config > form {
-  border-top: 1px solid var(--border);
-  display: grid;
-  gap: 14px;
-  padding: 16px;
-}
-.agent-workbench .agent-check {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-  color: var(--muted-foreground);
-}
-.agent-check input {
-  width: 15px;
-  height: 15px;
-}
-.agent-key-status {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin: -4px 0 0;
-  font-size: 12px;
-  color: var(--muted-foreground);
-}
-.agent-config-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.agent-config-notice {
+.agent-apply-notice {
   display: flex;
   align-items: flex-start;
   gap: 7px;
@@ -141,7 +88,7 @@
   font-size: 13px;
   overflow-wrap: anywhere;
 }
-.agent-config-notice svg {
+.agent-apply-notice svg {
   flex-shrink: 0;
   margin-top: 2px;
 }
@@ -576,12 +523,6 @@
   .agent-flow-pair {
     grid-template-columns: minmax(0, 1fr);
   }
-  .agent-config > summary {
-    flex-wrap: wrap;
-  }
-  .agent-config > summary small {
-    font-size: 11px;
-  }
   .agent-request {
     padding: 14px;
   }
@@ -595,7 +536,6 @@
     width: 100%;
     opacity: 0.65;
   }
-  .agent-config > summary > svg,
   .agent-plan-details > summary > svg {
     transition: none;
   }

@@ -31,11 +31,12 @@ def good(response):
     return response.json()
 
 
-def configure(client, selected='openai', key='test-openai-secret', **kwargs):
+def configure(fixture, selected='gemini', key='test-gemini-secret', **kwargs):
+    client, api, module = fixture
     payload = {'provider': selected, 'model': 'gpt-4.1-mini' if selected == 'openai' else 'gemini-2.5-flash'}
     if key is not None:
         payload['api_key'] = key
-    return good(client.put('/api/agent/config', json=payload | kwargs))
+    return module.save_config(api.ROOT, module.ConfigureAgent(**(payload | kwargs)))
 
 
 def fake_http(monkeypatch, module, handler):
@@ -47,16 +48,13 @@ def fake_http(monkeypatch, module, handler):
 
 def test_keys_are_private_per_provider_and_root(provider, tmp_path):
     client, api, module = provider
-    initial = good(client.get('/api/agent/config'))
-    assert initial['provider'] == 'openai' and not initial['configured']
-    saved = configure(client)
-    assert saved['configured'] and saved['has_api_key']
-    assert 'test-openai-secret' not in json.dumps(saved)
-    second = configure(client, 'gemini', None)
-    assert not second['has_api_key'] and not second['configured']
-    configure(client, 'gemini', 'test-gemini-secret')
-    restored = configure(client, 'openai', None)
-    assert restored['configured']
+    assert not good(client.get('/api/agent/config'))['configured']
+    saved = configure(provider, 'openai', 'test-openai-secret')
+    assert saved['configured'] and 'test-openai-secret' not in json.dumps(saved)
+    second = configure(provider, 'gemini', None)
+    assert not second['has_api_key']
+    configure(provider)
+    assert module.get_config(api.ROOT, 'openai')['has_api_key']
     assert not module.get_config(tmp_path / 'another-root')['has_api_key']
     for path in api.ROOT.rglob('*'):
         if path.is_file():
@@ -66,37 +64,37 @@ def test_keys_are_private_per_provider_and_root(provider, tmp_path):
 
 def test_clear_key_does_not_reuse_other_provider_or_environment(provider, monkeypatch):
     client, _, _ = provider
-    monkeypatch.setenv('OPENAI_API_KEY', 'test-environment-secret')
+    monkeypatch.setenv('GEMINI_API_KEY', 'test-environment-secret')
     assert good(client.get('/api/agent/config'))['key_storage'] == 'environment'
-    cleared = configure(client, key=None, clear_api_key=True)
+    cleared = configure(provider, key=None, clear_api_key=True)
     assert not cleared['configured'] and cleared['key_storage'] == 'none'
-    configure(client, 'gemini', 'test-gemini-secret')
-    assert not configure(client, key=None)['has_api_key']
+    configure(provider, 'openai', 'test-openai-secret')
+    assert not configure(provider, key=None)['has_api_key']
 
 
 def test_non_windows_keys_are_session_only(provider, monkeypatch):
     client, api, module = provider
     monkeypatch.setattr(module, '_WINDOWS', False)
-    saved = configure(client)
+    saved = configure(provider)
     assert saved['key_storage'] == 'session'
     module._SESSION_KEYS.clear()
     assert not module.get_config(api.ROOT)['has_api_key']
 
 
-def test_provider_preview_does_not_change_active_configuration(provider):
+def test_browser_provider_query_cannot_change_managed_configuration(provider):
     client, _, _ = provider
-    configure(client, 'gemini', 'test-gemini-secret')
-    configure(client)
-    preview = good(client.get('/api/agent/config?provider=gemini'))
-    assert preview['model'] == 'gemini-2.5-flash' and preview['has_api_key']
-    assert good(client.get('/api/agent/config'))['provider'] == 'openai'
+    configure(provider)
+    configure(provider, 'openai', 'test-openai-secret')
+    preview = good(client.get('/api/agent/config?provider=openai'))
+    assert preview['provider'] == 'gemini' and preview['has_api_key']
+    assert good(client.get('/api/agent/config')) == preview
 
 
 def test_windows_keys_survive_session_reset_encrypted(provider):
     client, api, module = provider
     if not module._WINDOWS:
         pytest.skip('Windows DPAPI is not available')
-    assert configure(client)['key_storage'] == 'windows'
+    assert configure(provider)['key_storage'] == 'windows'
     module._SESSION_KEYS.clear()
     assert module.get_config(api.ROOT)['has_api_key']
 
@@ -113,13 +111,13 @@ def test_windows_keys_survive_session_reset_encrypted(provider):
 def test_invalid_config_never_echoes_secrets(provider, payload):
     client, _, _ = provider
     response = client.put('/api/agent/config', json=payload)
-    assert response.status_code == 422
+    assert response.status_code == 405
     assert 'private-value' not in response.text
 
 
 def test_openai_multimodal_request_is_bounded_json_without_tools(provider, monkeypatch):
     client, api, module = provider
-    configure(client)
+    configure(provider, 'openai', 'test-openai-secret')
     requests = []
 
     def handler(request):
@@ -129,7 +127,8 @@ def test_openai_multimodal_request_is_bounded_json_without_tools(provider, monke
 
     fake_http(monkeypatch, module, handler)
     result = module.complete(api.ROOT, 'Return JSON using supported nodes.', 'Find scratches', [
-        {'mime_type': 'image/png', 'data': 'aW1hZ2U='}])
+        {'mime_type': 'image/png', 'data': 'aW1hZ2U='}], session=module._ProviderSession(
+            str(api.ROOT.resolve()), 'openai', 'gpt-4.1-mini', 'test-openai-secret'))
     assert result == {'text': '{"method":"patchcore"}', 'provider': 'openai', 'model': 'gpt-4.1-mini'}
     request = requests[0]
     assert str(request.url) == 'https://api.openai.com/v1/chat/completions'
@@ -143,7 +142,7 @@ def test_openai_multimodal_request_is_bounded_json_without_tools(provider, monke
 
 def test_gemini_multimodal_uses_native_inline_data_and_private_header(provider, monkeypatch):
     client, api, module = provider
-    configure(client, 'gemini', 'test-gemini-secret')
+    configure(provider, 'gemini', 'test-gemini-secret')
     requests = []
 
     def handler(request):
@@ -157,7 +156,7 @@ def test_gemini_multimodal_uses_native_inline_data_and_private_header(provider, 
         {'mime_type': 'image/jpeg', 'data': 'aW1hZ2U='}])
     assert result['text'] == '{"method":"classifier"}'
     request = requests[0]
-    assert str(request.url) == 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'
+    assert str(request.url) == module.GEMINI_ENDPOINT.format(model=module.DEFAULT_GEMINI_MODEL)
     assert request.headers['x-goog-api-key'] == 'test-gemini-secret'
     assert 'test-gemini-secret' not in str(request.url)
     data = json.loads(request.content)
@@ -170,28 +169,28 @@ def test_gemini_multimodal_uses_native_inline_data_and_private_header(provider, 
 @pytest.mark.parametrize('status', [400, 401, 403, 404, 429, 500, 302])
 def test_provider_failures_do_not_return_sensitive_body_or_fallback(provider, monkeypatch, status):
     client, api, module = provider
-    configure(client)
+    configure(provider)
     calls = []
 
     def handler(request):
         calls.append(request)
-        return httpx.Response(status, text='test-openai-secret user prompt secret',
+        return httpx.Response(status, text='test-gemini-secret user prompt secret',
                               headers={'location': 'https://example.com/leak'})
 
     fake_http(monkeypatch, module, handler)
     response = client.post('/api/agent/test', json={'message': 'Test'})
     assert response.status_code in (422, 502, 503)
-    assert 'test-openai-secret' not in response.text and 'user prompt secret' not in response.text
+    assert 'test-gemini-secret' not in response.text and 'user prompt secret' not in response.text
     assert len(calls) == 1
     assert module.get_config(api.ROOT)['configured']
 
 
 def test_test_connection_requires_real_response(provider, monkeypatch):
     client, _, module = provider
-    assert client.post('/api/agent/test', json={'message': 'Test'}).status_code == 422
-    configure(client)
+    assert client.post('/api/agent/test', json={'message': 'Test'}).status_code == 503
+    configure(provider)
     fake_http(monkeypatch, module, lambda request: httpx.Response(200, json={
-        'choices': [{'finish_reason': 'stop', 'message': {'content': '{"message":"connected"}'}}]}))
+        'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': '{"message":"connected"}'}]}}]}))
     response = good(client.post('/api/agent/test', json={'message': 'Test'}))
     assert response['message']
     assert good(client.post('/api/agent/test'))['message']
@@ -206,7 +205,7 @@ def test_test_connection_requires_real_response(provider, monkeypatch):
 ])
 def test_incomplete_refused_or_tool_replies_fail(provider, monkeypatch, reply):
     client, api, module = provider
-    configure(client)
+    configure(provider)
     fake_http(monkeypatch, module, lambda request: httpx.Response(200, json=reply))
     with pytest.raises(HTTPException) as error:
         module.complete(api.ROOT, 'Return JSON.', 'Test', [])
@@ -215,24 +214,24 @@ def test_incomplete_refused_or_tool_replies_fail(provider, monkeypatch, reply):
 
 def test_transport_timeout_is_safe(provider, monkeypatch):
     client, _, module = provider
-    configure(client)
+    configure(provider)
 
     def handler(request):
-        raise httpx.ReadTimeout('test-openai-secret', request=request)
+        raise httpx.ReadTimeout('test-gemini-secret', request=request)
 
     fake_http(monkeypatch, module, handler)
     response = client.post('/api/agent/test', json={'message': 'Test'})
-    assert response.status_code == 504 and 'test-openai-secret' not in response.text
+    assert response.status_code == 504 and 'test-gemini-secret' not in response.text
 
 
 def test_successful_provider_text_cannot_expose_credential(provider, monkeypatch):
     client, api, module = provider
-    configure(client)
+    configure(provider)
     fake_http(monkeypatch, module, lambda request: httpx.Response(200, json={
-        'choices': [{'finish_reason': 'stop', 'message': {
-            'content': '{"summary":"test-openai-secret"}'}}]}))
+        'candidates': [{'finishReason': 'STOP', 'content': {'parts': [
+            {'text': '{"summary":"test-gemini-secret"}'}]}}]}))
     result = module.complete(api.ROOT, 'Return JSON.', 'Test', [])
-    assert 'test-openai-secret' not in result['text']
+    assert 'test-gemini-secret' not in result['text']
 
 
 @pytest.mark.parametrize('reply', [
@@ -243,7 +242,7 @@ def test_successful_provider_text_cannot_expose_credential(provider, monkeypatch
 ])
 def test_gemini_blocked_thinking_or_tool_only_reply_is_not_success(provider, monkeypatch, reply):
     client, api, module = provider
-    configure(client, 'gemini', 'test-gemini-secret')
+    configure(provider, 'gemini', 'test-gemini-secret')
     fake_http(monkeypatch, module, lambda request: httpx.Response(200, json=reply))
     with pytest.raises(HTTPException) as error:
         module.complete(api.ROOT, 'Return JSON.', 'Test', [])
@@ -252,7 +251,7 @@ def test_gemini_blocked_thinking_or_tool_only_reply_is_not_success(provider, mon
 
 def test_oversized_provider_response_is_bounded(provider, monkeypatch):
     client, api, module = provider
-    configure(client)
+    configure(provider)
     monkeypatch.setattr(module, 'MAX_RESPONSE_BYTES', 100)
     fake_http(monkeypatch, module, lambda request: httpx.Response(200, text='x' * 101))
     with pytest.raises(HTTPException) as error:
@@ -260,35 +259,32 @@ def test_oversized_provider_response_is_bounded(provider, monkeypatch):
     assert error.value.status_code == 502
 
 
-def test_completion_session_pins_provider_model_and_key_across_config_edits(provider, monkeypatch):
+def test_completion_session_pins_key_across_server_credential_rotation(provider, monkeypatch):
     client, api, module = provider
-    configure(client)
+    configure(provider)
     session = module.prepare_session(api.ROOT)
-    configure(client, 'gemini', 'test-gemini-secret')
-    configure(client, key='test-replacement-openai-secret', model='different-model')
-    configure(client, 'gemini', None)
+    configure(provider, key='replacement-gemini-secret', model='ignored-model')
+    configure(provider, 'openai', 'irrelevant-openai-secret')
     requests = []
 
     def handler(request):
         requests.append(request)
-        return httpx.Response(200, json={'choices': [{'finish_reason': 'stop',
-            'message': {'content': '{"method":"patchcore"}'}}]})
+        return httpx.Response(200, json={'candidates': [{'finishReason': 'STOP',
+            'content': {'parts': [{'text': '{"method":"patchcore"}'}]}}]})
 
     fake_http(monkeypatch, module, handler)
     for prompt in ('first request', 'repair invalid JSON'):
-        result = module.complete(api.ROOT, 'Return JSON.', prompt, [
-            {'mime_type': 'image/png', 'data': 'aW1hZ2U='}], session=session)
-        assert result['provider'] == 'openai' and result['model'] == 'gpt-4.1-mini'
+        result = module.complete(api.ROOT, 'Return JSON.', prompt, [], session=session)
+        assert result['provider'] == 'gemini' and result['model'] == module.DEFAULT_GEMINI_MODEL
     assert len(requests) == 2
-    assert all(request.headers['authorization'] == 'Bearer test-openai-secret' for request in requests)
-    assert all(str(request.url) == 'https://api.openai.com/v1/chat/completions' for request in requests)
-    assert 'test-openai-secret' not in repr(session)
-    assert module.get_config(api.ROOT)['provider'] == 'gemini'
+    assert all(request.headers['x-goog-api-key'] == 'test-gemini-secret' for request in requests)
+    assert 'test-gemini-secret' not in repr(session)
+    assert module.prepare_session(api.ROOT).key == 'replacement-gemini-secret'
 
 
 def test_completion_session_cannot_be_reused_for_other_data_root(provider, tmp_path):
     client, api, module = provider
-    configure(client)
+    configure(provider)
     session = module.prepare_session(api.ROOT)
     with pytest.raises(HTTPException) as error:
         module.complete(tmp_path / 'another-root', 'Return JSON.', 'Test', [], session=session)
@@ -297,48 +293,44 @@ def test_completion_session_cannot_be_reused_for_other_data_root(provider, tmp_p
 
 def test_connection_rejects_stale_displayed_provider_or_model_before_network(provider, monkeypatch):
     client, _, module = provider
-    configure(client)
+    configure(provider)
     requests = []
 
     def handler(request):
         requests.append(request)
-        return httpx.Response(200, json={'choices': [{'finish_reason': 'stop',
-            'message': {'content': '{"message":"connected"}'}}]})
+        return httpx.Response(200, json={'candidates': [{'finishReason': 'STOP',
+            'content': {'parts': [{'text': '{"message":"connected"}'}]}}]})
 
     fake_http(monkeypatch, module, handler)
     for expected in (
-        {'expected_provider': 'gemini', 'expected_model': 'gemini-2.5-flash'},
-        {'expected_provider': 'openai', 'expected_model': 'different-model'},
+        {'expected_provider': 'openai', 'expected_model': 'gpt-4.1-mini'},
+        {'expected_provider': 'gemini', 'expected_model': 'different-model'},
     ):
-        response = client.post('/api/agent/test', json=expected)
-        assert response.status_code == 409
+        assert client.post('/api/agent/test', json=expected).status_code == 409
     assert requests == []
-    result = good(client.post('/api/agent/test', json={
-        'expected_provider': 'openai', 'expected_model': 'gpt-4.1-mini'}))
-    assert result['message'] and len(requests) == 1
+    assert good(client.post('/api/agent/test', json={
+        'expected_provider': 'gemini', 'expected_model': module.DEFAULT_GEMINI_MODEL}))['message']
+    assert len(requests) == 1
 
 
-def test_connection_uses_checked_snapshot_when_active_provider_changes(provider, monkeypatch):
+def test_connection_uses_checked_snapshot_when_credential_changes(provider, monkeypatch):
     client, api, module = provider
-    configure(client)
+    configure(provider)
     original = module.prepare_session
     requests = []
 
-    def switch_after_snapshot(root):
+    def rotate_after_snapshot(root):
         snapshot = original(root)
-        module.save_config(api.ROOT, module.ConfigureAgent(
-            provider='gemini', model='gemini-2.5-flash', api_key='test-gemini-secret'))
+        configure(provider, key='replacement-gemini-secret')
         return snapshot
 
     def handler(request):
         requests.append(request)
-        return httpx.Response(200, json={'choices': [{'finish_reason': 'stop',
-            'message': {'content': '{"message":"connected"}'}}]})
+        return httpx.Response(200, json={'candidates': [{'finishReason': 'STOP',
+            'content': {'parts': [{'text': '{"message":"connected"}'}]}}]})
 
-    monkeypatch.setattr(module, 'prepare_session', switch_after_snapshot)
+    monkeypatch.setattr(module, 'prepare_session', rotate_after_snapshot)
     fake_http(monkeypatch, module, handler)
-    good(client.post('/api/agent/test', json={
-        'expected_provider': 'openai', 'expected_model': 'gpt-4.1-mini'}))
+    good(client.post('/api/agent/test'))
     assert len(requests) == 1
-    assert str(requests[0].url) == 'https://api.openai.com/v1/chat/completions'
-    assert requests[0].headers['authorization'] == 'Bearer test-openai-secret'
+    assert requests[0].headers['x-goog-api-key'] == 'test-gemini-secret'

@@ -276,7 +276,7 @@ def register(app, api):
         session = await run_in_threadpool(agent_provider.prepare_session, api.ROOT)
         if ((expected_provider is not None and expected_provider != session.provider)
                 or (expected_model is not None and expected_model != session.model)):
-            raise HTTPException(409, 'Agent 設定已變更，請重新確認服務商與模型後再送出')
+            raise HTTPException(409, 'Agent 服務已更新，請重新載入頁面後再送出')
         images = []
         try:
             for file in files:

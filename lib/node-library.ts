@@ -8,7 +8,7 @@ import {
 } from './inspection';
 
 export const NODE_GROUPS: { label: string; kinds: Kind[] }[] = [
-  { label: '資料', kinds: ['train_input', 'input', 'reference'] },
+  { label: '資料', kinds: ['train_input', 'input'] },
   {
     label: '影像處理',
     kinds: [
@@ -36,12 +36,27 @@ export const NODE_GROUPS: { label: string; kinds: Kind[] }[] = [
       'classification_decision',
       'detection_decision',
       'threshold',
-      'pixel_compare',
       'result',
     ],
   },
   { label: '完成', kinds: ['validation', 'publish'] },
 ];
+
+export function availableNodeGroups(
+  method: Method,
+  mode: WorkspaceMode,
+  flow: Pick<Flow, 'nodes'>,
+) {
+  return NODE_GROUPS.map((group) => ({
+    ...group,
+    kinds: group.kinds.filter((kind) =>
+      mode === 'train'
+        ? !!modelMethods[kind] ||
+          nodeInsertionIssue(kind, method, mode) === null
+        : flow.nodes.some((node) => node.data.kind === kind),
+    ),
+  })).filter((group) => group.kinds.length > 0);
+}
 
 const stage: Partial<Record<Kind, number>> = {
   train_input: 0,
@@ -74,10 +89,16 @@ export function nodeInsertionIssue(
   kind: Kind,
   method: Method,
   mode: WorkspaceMode,
+  flow?: Pick<Flow, 'nodes'>,
 ): string | null {
   if (mode === 'inference')
     return 'Inference 載入已保存的固定版本；請切換到 Train 編輯流程。';
   const nodeMethod = modelMethods[kind];
+  const existingTraining = flow?.nodes.find(
+    (node) => modelMethods[node.data.kind],
+  );
+  if (nodeMethod && existingTraining && existingTraining.data.kind !== kind)
+    return `流程已加入「${labels[existingTraining.data.kind]}」，同一流程只能使用一種訓練節點。`;
   if (nodeMethod && nodeMethod !== method)
     return `請選用「${methodNames[nodeMethod]}」預建流程，再加入此訓練節點。`;
   if (kind === 'reference' || kind === 'pixel_compare')
@@ -176,6 +197,8 @@ export function insertWorkflowNode(
   selectedId: string | null = null,
 ): Flow {
   if (flow.nodes.some((n) => n.id === id || n.data.kind === kind)) return flow;
+  if (modelMethods[kind] && flow.nodes.some((n) => modelMethods[n.data.kind]))
+    return flow;
   const ordered = orderedStages(flow);
   const rank = stage[kind];
   let insertion = -1;
