@@ -231,6 +231,43 @@ def template(method='patchcore', align=False, mode='inference', crop=None):
     return flow
 
 
+
+def align_supervised_inference_drafts(project: Project):
+    """Remove legacy draft crops absent from training; frozen versions stay intact."""
+    for method in ('classifier', 'detector'):
+        if project.active_versions.get(method):
+            continue
+        training = project.workspaces.get(f'{method}:train')
+        inference = project.workspaces.get(f'{method}:inference')
+        if training is None or inference is None:
+            continue
+        if any(node.data.kind == 'crop' for node in training.workflow.nodes):
+            continue
+        if not any(node.data.kind == 'crop' for node in inference.workflow.nodes):
+            continue
+        flow = inference.workflow.model_copy(deep=True)
+        try:
+            order = validate_flow(flow)
+        except ValueError:
+            # Leave malformed drafts for normal workflow validation to explain.
+            continue
+        crops = [node for node in order if node.data.kind == 'crop']
+        if any(sum(edge.target == node.id for edge in flow.edges) != 1
+               or sum(edge.source == node.id for edge in flow.edges) != 1 for node in crops):
+            continue
+        for node in crops:
+            incoming = next(edge for edge in flow.edges if edge.target == node.id)
+            outgoing = next(edge for edge in flow.edges if edge.source == node.id)
+            outgoing.source = incoming.source
+            outgoing.sourceHandle = incoming.sourceHandle
+            flow.edges.remove(incoming)
+            flow.nodes.remove(node)
+        validate_flow(flow)
+        inference.workflow = flow
+        if project.method == method and project.mode == 'inference':
+            project.workflow = flow.model_copy(deep=True)
+
+
 def validate_flow(flow: Workflow, executable=False, target_id=None, _bank_connected=False):
     nodes = {n.id: n for n in flow.nodes}
     if not nodes or len(nodes) != len(flow.nodes):

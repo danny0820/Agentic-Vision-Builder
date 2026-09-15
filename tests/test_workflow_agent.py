@@ -397,3 +397,97 @@ def test_agent_rules_survive_training_recipe_without_inheriting_draft_preprocess
         assert nodes['detection_decision'].expected_count == 4
         assert nodes['detection_decision'].decision_enabled is False
     assert project.model_dump() == original
+
+
+def test_plan_explains_both_flows_and_defaults_to_no_augmentation(agent):
+    client, _, _, _, responses = agent
+    responses.append(recipe('classifier'))
+    plan = good(generate(client))
+    assert plan['augmentation_assessment']['status'] == 'uncertain'
+    assert plan['augmentation_assessment']['reason']
+    for mode in ('train', 'inference'):
+        steps = plan['explanations'][mode]
+        assert {step['node_id'] for step in steps} == {n['id'] for n in plan[f'{mode}_workflow']['nodes']}
+        assert all(step['description'] for step in steps)
+        assert not any(n['data']['kind'].startswith('augment_') for n in plan[f'{mode}_workflow']['nodes'])
+    assert '訓練資料' in plan['todos'][0]
+    assert '正常類別' not in ' '.join(plan['todos'])
+
+
+def suitable(**changes):
+    return {'status': 'suitable', 'reason': '使用者確認變化符合實際拍攝情境，不改變類別與標註。',
+            'orientation_invariant': True, 'color_invariant': True,
+            'mixing_safe': True, 'fine_detail_sensitive': False, **changes}
+
+
+@pytest.mark.parametrize('kind', ['augment_flip', 'augment_rotate', 'augment_color',
+                                  'augment_mosaic', 'augment_mixup', 'augment_cutmix', 'augment_hsv'])
+def test_agent_augmentation_nodes_train_only_with_default_probability(kind):
+    r = workflow_agent.Recipe.model_validate(recipe('detector',
+        augmentation_assessment=suitable(), augmentations=[{'kind': kind, 'reason': '此變化符合實際拍攝情境。'}]))
+    flows = workflow_agent.flows_for(r)
+    train = validate_flow(flows['train'])
+    augmentation = next(n for n in train if n.data.kind == kind)
+    assert augmentation.data.augment_probability == .15
+    kinds = [n.data.kind for n in train]
+    assert kinds.index('preprocess') < kinds.index(kind) < kinds.index('train_detector')
+    assert not any(n.data.kind.startswith('augment_') for n in flows['inference'].nodes)
+
+
+@pytest.mark.parametrize('changes', [
+    {},
+    {'augmentation_assessment': suitable(status='unsuitable')},
+    {'augmentation_assessment': suitable(orientation_invariant=False)},
+    {'augmentations': [{'kind': 'augment_flip', 'reason': ' ' }], 'augmentation_assessment': suitable()},
+    {'augmentations': [{'kind': 'augment_hsv', 'reason': '色彩變化'}], 'augmentation_assessment': suitable(color_invariant=False)},
+    {'augmentations': [{'kind': 'augment_mixup', 'reason': '混合場景'}], 'augmentation_assessment': suitable(fine_detail_sensitive=True)},
+])
+def test_agent_rejects_unjustified_or_unsafe_augmentation(changes):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        workflow_agent.Recipe.model_validate(recipe('detector',
+            **{'augmentations': [{'kind': 'augment_flip', 'reason': '方向變化'}], **changes}))
+
+
+@pytest.mark.parametrize('method', ['patchcore', 'classifier'])
+def test_agent_rejects_unsupported_augmentation_methods(method):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        workflow_agent.Recipe.model_validate(recipe(method, augmentation_assessment=suitable(),
+            augmentations=[{'kind': 'augment_mosaic', 'reason': '拼接场景'}]))
+
+
+def test_augmented_plan_apply_matches_preview_and_explanation(agent):
+    client, _, _, _, responses = agent
+    responses.append(recipe('classifier', augmentation_assessment=suitable(),
+                            augmentations=[{'kind': 'augment_rotate', 'rotation_angle': 180,
+                                            'augment_probability': .1, 'reason': '工件可正反放置且類別不變。'}]))
+    plan = good(generate(client))
+    assert '10%' in next(x['description'] for x in plan['explanations']['train'] if x['kind'] == 'augment_rotate')
+    project = good(client.post(f"/api/agent/plans/{plan['id']}/apply", json={'name': 'Augmentation plan'}))
+    node = next(n for n in project['workflow']['nodes'] if n['data']['kind'] == 'augment_rotate')
+    assert node['data']['rotation_angle'] == 180 and node['data']['augment_probability'] == .1
+    assert not any(n['data']['kind'].startswith('augment_') for n in project['workspaces']['classifier:inference']['workflow']['nodes'])
+
+
+@pytest.mark.parametrize('kind', ['augment_mosaic', 'augment_mixup', 'augment_cutmix'])
+def test_fixed_count_tasks_never_receive_mixing(kind):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        workflow_agent.Recipe.model_validate(recipe('detector', expected_count=4,
+            augmentation_assessment=suitable(), augmentations=[{'kind': kind, 'reason': '更多場景'}]))
+
+
+@pytest.mark.parametrize('probability', [-.1, 0, 1.1, True, float('nan')])
+def test_agent_rejects_invalid_augmentation_probability(probability):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        workflow_agent.Recipe.model_validate(recipe('classifier', augmentation_assessment=suitable(),
+            augmentations=[{'kind': 'augment_flip', 'augment_probability': probability, 'reason': '方向不影響類別'}]))
+
+
+def test_agent_rejects_duplicate_augmentation():
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        workflow_agent.Recipe.model_validate(recipe('classifier', augmentation_assessment=suitable(),
+            augmentations=[{'kind': 'augment_flip', 'reason': '方向不影響類別'}] * 2))

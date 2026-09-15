@@ -22,7 +22,12 @@ import {
   type Method,
   type Project,
 } from '@/lib/inspection';
-import type { AgentConfig, AgentPlan, AgentProvider } from '@/lib/agent';
+import type {
+  AgentConfig,
+  AgentPlan,
+  AgentProvider,
+  AgentStepExplanation,
+} from '@/lib/agent';
 import { Choice } from '@/components/inspection-controls';
 import NodeIcon from '@/components/node-icon';
 import StudioButton from '@/components/studio-button';
@@ -47,13 +52,13 @@ const examples: { method: Method; label: string; prompt: string }[] = [
     method: 'classifier',
     label: '影像分類',
     prompt:
-      '我有正常、刮傷、污漬三種類別的標註圖片，想判斷每張圖片屬於哪一類，並將刮傷與污漬判定為異常。',
+      '我有正常、刮傷、污漬三種類別的標註圖片，想判斷每張圖片屬於哪一類。刮傷可能很細微，請先以不擴增資料的流程建立基準並說明原因。',
   },
   {
     method: 'detector',
     label: '物件偵測',
     prompt:
-      '我要框出圖片中的螺絲，檢查每張圖片是否剛好有四顆，並顯示每個物件的位置與信心分數。',
+      '我要框出圖片中的螺絲，檢查每張圖片是否剛好有四顆，並直接顯示檢測框。請評估擴增是否會改變數量或位置關係，不適合就不要加入。',
   },
 ];
 
@@ -65,6 +70,20 @@ function nodeSettings(
   data: Flow['nodes'][number]['data'],
   preserveSettings: boolean,
 ) {
+  if (data.kind.startsWith('augment_')) {
+    const probability = `隨機套用 ${Math.round((data.augment_probability ?? 0.15) * 100)}% · 僅訓練`;
+    if (data.kind === 'augment_flip') {
+      const axes = { horizontal: '水平', vertical: '垂直', both: '水平與垂直' };
+      return `${probability} · ${axes[data.flip_axis ?? 'horizontal']}翻轉`;
+    }
+    if (data.kind === 'augment_rotate')
+      return `${probability} · ${data.rotation_angle ?? 90}°`;
+    if (data.kind === 'augment_color')
+      return `${probability} · 亮度幅度 ${data.augment_brightness ?? 20} · 對比幅度 ${data.augment_contrast ?? 0.2}`;
+    if (data.kind === 'augment_hsv')
+      return `${probability} · H ${data.hsv_h ?? 0.015} / S ${data.hsv_s ?? 0.4} / V ${data.hsv_v ?? 0.2}`;
+    return probability;
+  }
   switch (data.kind) {
     case 'preprocess':
       return preserveSettings
@@ -102,10 +121,12 @@ function FlowPreview({
   title,
   flow,
   preserveSettings,
+  explanations = [],
 }: {
   title: string;
   flow: Flow;
   preserveSettings: boolean;
+  explanations?: AgentStepExplanation[];
 }) {
   const chainNodes = flow.nodes.filter(
     (node) => node.data.kind !== 'memory_bank',
@@ -144,6 +165,16 @@ function FlowPreview({
                     <NodeIcon kind={node.data.kind} size={16} />
                     <span>
                       {labels[node.data.kind] || node.data.label}
+                      {explanations.find((step) => step.node_id === node.id)
+                        ?.description && (
+                        <small className="agent-step-explanation">
+                          {
+                            explanations.find(
+                              (step) => step.node_id === node.id,
+                            )?.description
+                          }
+                        </small>
+                      )}
                       {flow.edges
                         .filter((edge) => edge.target === node.id)
                         .map((edge) => {
@@ -496,9 +527,7 @@ export default function AgentWorkbench({
               </div>
             )}
             {!configured && !busy && (
-              <p className="agent-muted">
-                服務尚未就緒，請聯絡系統管理員。
-              </p>
+              <p className="agent-muted">服務尚未就緒，請聯絡系統管理員。</p>
             )}
             <StudioButton
               className="primary agent-generate"
@@ -561,15 +590,47 @@ export default function AgentWorkbench({
                   </ul>
                 </details>
               )}
+              {plan.flow_explanation && (
+                <section
+                  className="agent-plan-details agent-reasoning"
+                  aria-label="流程設計說明"
+                >
+                  <h3>流程設計說明</h3>
+                  <p>{plan.flow_explanation}</p>
+                </section>
+              )}
+              {plan.augmentation_assessment && (
+                <section
+                  className="agent-plan-details agent-reasoning"
+                  aria-label="資料擴增評估"
+                >
+                  <h3>
+                    資料擴增評估 ·{' '}
+                    {
+                      {
+                        suitable: '可評估採用',
+                        unsuitable: '不建議使用',
+                        uncertain: '資訊不足，先不使用',
+                      }[plan.augmentation_assessment.status]
+                    }
+                  </h3>
+                  <p>{plan.augmentation_assessment.reason}</p>
+                  <p className="muted">
+                    先建立不擴增的基準，再逐項比較漏檢、誤檢及各類別表現；驗證、校準與檢測圖片不擴增。
+                  </p>
+                </section>
+              )}
               <div className="agent-flow-pair">
                 <FlowPreview
                   title="Train · 訓練"
                   flow={plan.train_workflow}
+                  explanations={plan.explanations?.train}
                   preserveSettings={actualTarget === 'current'}
                 />
                 <FlowPreview
                   title="Inference · 檢測"
                   flow={plan.inference_workflow}
+                  explanations={plan.explanations?.inference}
                   preserveSettings={actualTarget === 'current'}
                 />
               </div>

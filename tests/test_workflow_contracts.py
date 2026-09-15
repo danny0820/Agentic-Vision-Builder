@@ -205,3 +205,17 @@ def test_model_resource_required_and_wrong_modes_cannot_infer():
             run_image(Project(workflow=template(method)), None, image)
         with pytest.raises(ValueError, match='訓練'):
             run_image(Project(workflow=template(method, mode='train')), None, image)
+
+
+def test_incomplete_inference_draft_is_not_rewired():
+    from backend.contracts import Workspace, align_supervised_inference_drafts
+    flow = template('classifier', crop=True)
+    flow.nodes = flow.nodes[:2]
+    flow.edges = flow.edges[:1]
+    original = flow.model_dump()
+    project = Project(workspaces={
+        'classifier:train': Workspace(workflow=template('classifier', mode='train')),
+        'classifier:inference': Workspace(workflow=flow),
+    })
+    align_supervised_inference_drafts(project)
+    assert project.workspaces['classifier:inference'].workflow.model_dump() == original

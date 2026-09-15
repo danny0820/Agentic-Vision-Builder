@@ -604,3 +604,52 @@ def test_real_supervised_train_calibrate_publish_and_inference_api(workspace, me
 
     invalid = {**active_rules, 'normal_classes' if method == 'classifier' else 'class_names': ['not-a-model-class']}
     assert client.post(f'/api/jobs/{calibration["id"]}/calibrate', json=invalid).status_code == 422
+
+
+@pytest.mark.parametrize('method', ['classifier', 'detector'])
+@pytest.mark.parametrize('active_mode', ['train', 'inference'])
+def test_legacy_inference_draft_removes_crop_when_training_uses_full_image(workspace, method, active_mode):
+    from backend.contracts import Project, Rect, validate_flow
+    from backend.vision import prepare_image
+    client, _ = workspace
+    pid = good(client.post('/api/projects', json={'name': 'Full image migration'}))['id']
+    training = Workspace(workflow=template(method, mode='train'))
+    inference = Workspace(workflow=template(method, mode='inference', crop=True),
+                          roi=Rect(x=.25, y=.25, w=.5, h=.5))
+    decision = next(n for n in inference.workflow.nodes if n.data.kind in ('classification_decision', 'detection_filter'))
+    decision.data.confidence = .73
+    project = api.load_project(pid)
+    project.method, project.mode = method, active_mode
+    project.workspaces.update({f'{method}:train': training, f'{method}:inference': inference})
+    selected = training if active_mode == 'train' else inference
+    for field in Workspace.model_fields:
+        setattr(project, field, getattr(selected, field))
+    api.store_project(pid, project)
+
+    loaded = good(client.get(f'/api/projects/{pid}'))
+    draft = Workspace.model_validate(loaded['workspaces'][f'{method}:inference'])
+    order = validate_flow(draft.workflow)
+    assert 'crop' not in [n.data.kind for n in order]
+    assert next(n for n in order if n.data.kind == decision.data.kind).data.confidence == .73
+    image = np.zeros((30, 50, 3), np.uint8)
+    prepared, offset = prepare_image(Project(**draft.model_dump(), method=method, mode='inference'), image, None)
+    assert prepared.shape == image.shape and offset == (0, 0)
+    if active_mode == 'inference':
+        assert loaded['workflow'] == draft.workflow.model_dump()
+    # Repeated reads remain stable and do not rewrite stored versions/data.
+    assert good(client.get(f'/api/projects/{pid}'))['workflow'] == loaded['workflow']
+
+
+@pytest.mark.parametrize('method', ['classifier', 'detector'])
+@pytest.mark.parametrize('preserve', ['training_crop', 'saved_version'])
+def test_inference_crop_migration_preserves_matching_training_and_versions(workspace, method, preserve):
+    client, _ = workspace
+    pid = good(client.post('/api/projects', json={'name': 'Preserve geometry'}))['id']
+    project = api.load_project(pid)
+    project.workspaces[f'{method}:train'] = Workspace(workflow=template(method, mode='train', crop=preserve == 'training_crop'))
+    project.workspaces[f'{method}:inference'] = Workspace(workflow=template(method, crop=True))
+    if preserve == 'saved_version':
+        project.active_versions[method] = 'frozen-version'
+    api.store_project(pid, project)
+    loaded = api.load_project(pid)
+    assert any(n.data.kind == 'crop' for n in loaded.workspaces[f'{method}:inference'].workflow.nodes)

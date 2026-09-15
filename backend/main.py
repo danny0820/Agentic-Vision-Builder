@@ -21,7 +21,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
-from .contracts import Project, Workspace, template, validate_flow, LABELS
+from .contracts import Project, Workspace, template, validate_flow, LABELS, align_supervised_inference_drafts
 from .patchcore import NotReady as PatchCoreNotReady
 
 ROOT = Path(os.getenv('INSPECTFLOW_DATA', Path(__file__).resolve().parents[1]/'data')).resolve()
@@ -123,6 +123,7 @@ def load_project(pid):
                 workspace.training.size = 224 if method == 'classifier' else 640 if method == 'detector' else 256
                 project.workspaces[key] = workspace
     project.workspaces[f'{project.method}:{project.mode}'] = Workspace.model_validate(project.model_dump())
+    align_supervised_inference_drafts(project)
     return project
 
 

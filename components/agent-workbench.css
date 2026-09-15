@@ -540,3 +540,25 @@
     transition: none;
   }
 }
+
+.agent-step-explanation {
+  display: block;
+  margin-top: 6px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.65;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.agent-reasoning {
+  padding: 16px;
+}
+.agent-reasoning h3 {
+  margin: 0 0 8px;
+}
+.agent-reasoning p {
+  margin: 0 0 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

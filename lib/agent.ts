@@ -8,11 +8,30 @@ export type AgentConfig = {
   configured: boolean;
   key_storage: 'windows' | 'session' | 'environment' | 'none';
 };
+export type AgentStepExplanation = {
+  node_id: string;
+  kind: Flow['nodes'][number]['data']['kind'];
+  label: string;
+  description: string;
+};
 export type AgentPlan = {
   id: string;
   method: Exclude<Method, 'pixel_compare'>;
   project_name: string;
   summary: string;
+  flow_explanation?: string;
+  augmentation_assessment?: {
+    status: 'unsuitable' | 'uncertain' | 'suitable';
+    reason: string;
+    orientation_invariant: boolean;
+    color_invariant: boolean;
+    mixing_safe: boolean;
+    fine_detail_sensitive: boolean;
+  };
+  explanations?: {
+    train: AgentStepExplanation[];
+    inference: AgentStepExplanation[];
+  };
   observations: string[];
   warnings: string[];
   todos: string[];
