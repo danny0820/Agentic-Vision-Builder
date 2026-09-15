@@ -7,6 +7,20 @@ import {
   type WorkspaceMode,
 } from './inspection';
 
+export const yoloAugmentationKinds = new Set<Kind>([
+  'augment_mosaic',
+  'augment_mixup',
+  'augment_cutmix',
+  'augment_hsv',
+]);
+
+export const augmentationKinds = new Set<Kind>([
+  'augment_flip',
+  'augment_rotate',
+  'augment_color',
+  ...yoloAugmentationKinds,
+]);
+
 export const NODE_GROUPS: { label: string; kinds: Kind[] }[] = [
   { label: '資料', kinds: ['train_input', 'input'] },
   {
@@ -39,6 +53,11 @@ export const NODE_GROUPS: { label: string; kinds: Kind[] }[] = [
       'result',
     ],
   },
+  {
+    label: '資料擴增（分類／YOLO）',
+    kinds: ['augment_flip', 'augment_rotate', 'augment_color'],
+  },
+  { label: 'YOLO 訓練時擴增', kinds: [...yoloAugmentationKinds] },
   { label: '完成', kinds: ['validation', 'publish'] },
 ];
 
@@ -68,6 +87,13 @@ const stage: Partial<Record<Kind, number>> = {
   grayscale: 3,
   clahe: 3,
   preprocess: 4,
+  augment_flip: 4.5,
+  augment_rotate: 4.5,
+  augment_color: 4.5,
+  augment_mosaic: 4.6,
+  augment_mixup: 4.6,
+  augment_cutmix: 4.6,
+  augment_hsv: 4.6,
   train_patchcore: 5,
   train_classifier: 5,
   train_detector: 5,
@@ -93,6 +119,10 @@ export function nodeInsertionIssue(
 ): string | null {
   if (mode === 'inference')
     return 'Inference 載入已保存的固定版本；請切換到 Train 編輯流程。';
+  if (yoloAugmentationKinds.has(kind) && method !== 'detector')
+    return '此擴增節點僅適用於 YOLO 物件偵測訓練。';
+  if (augmentationKinds.has(kind) && method === 'patchcore')
+    return '資料擴增僅適用於分類與 YOLO 訓練。';
   const nodeMethod = modelMethods[kind];
   const existingTraining = flow?.nodes.find(
     (node) => modelMethods[node.data.kind],
@@ -137,7 +167,10 @@ function orderedStages(flow: Flow): InspectNode[] | null {
       const currentStage = stage[current.data.kind]!;
       if (
         currentStage < previousStage ||
-        (currentStage === previousStage && currentStage !== 3)
+        (currentStage === previousStage &&
+          currentStage !== 3 &&
+          currentStage !== 4.5 &&
+          currentStage !== 4.6)
       )
         return null;
     }
@@ -164,6 +197,21 @@ function defaultData(flow: Flow, kind: Kind): InspectNode['data'] {
         ? 640
         : 256);
   const data: InspectNode['data'] = { kind, label: labels[kind], size };
+  if (augmentationKinds.has(kind)) data.augment_probability = 1;
+  if (yoloAugmentationKinds.has(kind))
+    data.augment_probability = kind === 'augment_mosaic' ? 0.5 : 0.1;
+  if (kind === 'augment_hsv') {
+    data.augment_probability = 1;
+    data.hsv_h = 0.015;
+    data.hsv_s = 0.4;
+    data.hsv_v = 0.2;
+  }
+  if (kind === 'augment_flip') data.flip_axis = 'horizontal';
+  if (kind === 'augment_rotate') data.rotation_angle = 90;
+  if (kind === 'augment_color') {
+    data.augment_brightness = 20;
+    data.augment_contrast = 0.2;
+  }
   if (kind === 'align') data.match_threshold = 0.7;
   if (kind === 'image_adjust') {
     data.brightness = 0;
@@ -205,13 +253,19 @@ export function insertWorkflowNode(
   if (
     ordered &&
     rank !== undefined &&
-    !ordered.some((n) => rank !== 3 && stage[n.data.kind] === rank)
+    !ordered.some(
+      (n) =>
+        rank !== 3 &&
+        rank !== 4.5 &&
+        rank !== 4.6 &&
+        stage[n.data.kind] === rank,
+    )
   ) {
     insertion = ordered.findIndex((n) => stage[n.data.kind]! > rank);
     if (insertion === -1) insertion = ordered.length;
-    if (rank === 3) {
+    if (rank === 3 || rank === 4.5 || rank === 4.6) {
       const selected = ordered.findIndex(
-        (n) => n.id === selectedId && stage[n.data.kind] === 3,
+        (n) => n.id === selectedId && stage[n.data.kind] === rank,
       );
       if (selected !== -1) insertion = selected + 1;
     }

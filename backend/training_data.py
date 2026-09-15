@@ -4,10 +4,13 @@ Quality labels and model class labels are separate. This module never invents
 class labels, negative images, validation samples, or filesystem names from them.
 """
 
+import copy
 import hashlib
 import json
 import math
 from pathlib import Path
+
+from .yolo_augmentation import YOLO_AUGMENTATION_KINDS, yolo_augmentation_options, hsv_probability
 
 import cv2
 import numpy as np
@@ -119,9 +122,21 @@ def prepare_dataset(method, samples, directory: Path, config):
     directory.mkdir(parents=True, exist_ok=True)
     class_names = sorted(classes)
     mapping = {name: index for index, name in enumerate(class_names)}
-    for index, (path, split, name, boxes, digest) in enumerate(records):
+    configured_operations = config.get('augmentations', [])
+    native_options = yolo_augmentation_options(method, configured_operations)
+    operations = [op for op in configured_operations if op.get('kind') not in YOLO_AUGMENTATION_KINDS]
+    rng = np.random.default_rng(int(config.get('seed', 0)))
+    source_counts = copy.deepcopy(counts)
+    augmentation = {'operations': operations, 'added': 0, 'skipped_duplicates': 0, 'skipped_probability': 0,
+                    'hsv_probability': hsv_probability(configured_operations),
+                    'yolo_training': native_options if method == 'detector' else {}}
+    output_digests = set()
+
+    def image_digest(image):
+        return hashlib.sha256(str(image.shape).encode() + image.tobytes()).hexdigest()
+
+    def write_sample(image, split, name, boxes, stem):
         split_path = 'train' if split == 'train' else 'val'
-        stem = f'sample_{index:08d}'
         if method == 'classifier':
             target = directory / split_path / f'class_{mapping[name]:06d}' / f'{stem}.png'
         else:
@@ -134,13 +149,43 @@ def prepare_dataset(method, samples, directory: Path, config):
                 for b in boxes
             ), encoding='utf-8')
         target.parent.mkdir(parents=True, exist_ok=True)
-        image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
-        if image is None or hashlib.sha256(str(image.shape).encode() + image.tobytes()).hexdigest() != digest:
-            raise ValueError('準備過程中影像已變更，請重新建立資料快照')
-        success, encoded = cv2.imencode('.png', resize_roi(image, size))
+        success, encoded = cv2.imencode('.png', image)
         if not success:
             raise ValueError('訓練 ROI 影像無法保存')
         encoded.tofile(target)
+
+    # Materialize all original samples first so a generated image cannot
+    # duplicate any validation image, even one that appears later in the input.
+    for index, (path, split, name, boxes, digest) in enumerate(records):
+        image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if image is None or image_digest(image) != digest:
+            raise ValueError('準備過程中影像已變更，請重新建立資料快照')
+        image = resize_roi(image, size)
+        output_digests.add(image_digest(image))
+        write_sample(image, split, name, boxes, f'sample_{index:08d}')
+    if operations:
+        from .augmentation import augment_image, sample_operations
+        for index, (path, split, name, boxes, digest) in enumerate(records):
+            if split != 'train':
+                continue
+            selected_operations = sample_operations(operations, rng)
+            if not selected_operations:
+                augmentation['skipped_probability'] += 1
+                continue
+            image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if image is None or image_digest(image) != digest:
+                raise ValueError('擴增過程中來源影像已變更')
+            image, augmented_boxes = augment_image(resize_roi(image, size), boxes, selected_operations, rng)
+            transformed_digest = image_digest(image)
+            if transformed_digest in output_digests:
+                augmentation['skipped_duplicates'] += 1
+                continue
+            output_digests.add(transformed_digest)
+            write_sample(image, split, name, augmented_boxes, f'sample_{index:08d}_aug')
+            augmentation['added'] += 1
+            counts['train'] += 1
+            for label in ({name} if method == 'classifier' else {b['label'] for b in boxes}):
+                counts['per_class'][label]['train'] += 1
 
     data_path = directory
     if method == 'detector':
@@ -154,6 +199,7 @@ def prepare_dataset(method, samples, directory: Path, config):
         'method': method, 'data_path': str(data_path), 'directory': str(directory),
         'class_names': class_names, 'class_mapping': mapping, 'counts': counts,
         'size': size, 'preprocessing': PREPROCESSING,
+        'source_counts': source_counts, 'augmentation': augmentation,
     }
     (directory / 'dataset_manifest.json').write_text(
         json.dumps(metadata, ensure_ascii=False, indent=2), encoding='utf-8'

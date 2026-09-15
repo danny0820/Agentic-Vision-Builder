@@ -1,4 +1,11 @@
 import {
+  Grid2X2,
+  Blend,
+  Scissors,
+  Rainbow,
+  FlipHorizontal,
+  RotateCw,
+  Palette,
   Image,
   Images,
   Move,
@@ -25,6 +32,13 @@ import {
 import type { Kind } from '@/lib/inspection';
 
 const icons = {
+  augment_mosaic: Grid2X2,
+  augment_mixup: Blend,
+  augment_cutmix: Scissors,
+  augment_hsv: Rainbow,
+  augment_flip: FlipHorizontal,
+  augment_rotate: RotateCw,
+  augment_color: Palette,
   input: Image,
   reference: Images,
   align: Move,

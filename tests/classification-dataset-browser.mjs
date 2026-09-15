@@ -143,13 +143,111 @@ try {
     await page.getByRole('button', { name: '重新上傳分類資料夾' }).isEnabled(),
     true,
   );
+  await page.getByText('進階：使用既有 JSON 資料集', { exact: true }).click();
+  const manifestPath = path.join(folder, 'training.json');
+  await writeFile(
+    manifestPath,
+    JSON.stringify({
+      samples: ['正常', '刮傷', '缺角'].flatMap((label) =>
+        Array.from({ length: 5 }, (_, i) => ({
+          image_path: `${label}/批次一/${i}.bmp`,
+          split: i < 3 ? 'train' : 'validation',
+          target: { classification_label: label },
+        })),
+      ),
+    }),
+  );
+  await page.getByLabel('訓練資料集 JSON 檔案').setInputFiles(manifestPath);
+  await page.getByLabel('JSON 圖片資料夾').setInputFiles(folder);
+  await page
+    .getByRole('button', { name: '匯入 JSON 資料集', exact: true })
+    .click();
+  await page
+    .getByText('已匯入 training.json，共 15 張圖片。', { exact: true })
+    .waitFor();
+  assert.equal(await page.getByLabel('訓練集比例（%）').count(), 0);
+  await page.getByRole('button', { name: '加入旋轉擴增', exact: true }).click();
+  await page.getByRole('button', { name: '設定旋轉擴增', exact: true }).click();
+  await page.getByRole('combobox', { name: '順時針旋轉角度' }).click();
+  await page.getByRole('option', { name: '180°', exact: true }).click();
+  await page.getByRole('spinbutton', { name: /隨機套用圖片比例/ }).fill('30');
+  await page.getByRole('button', { name: '套用並保存', exact: true }).click();
+  await page.getByRole('button', { name: '保存流程', exact: true }).click();
+  await page.getByText('流程已保存', { exact: true }).waitFor();
+  await page.reload();
+  await page.getByRole('button', { name: '加入旋轉擴增', exact: true }).click();
+  await page.getByRole('button', { name: '設定旋轉擴增', exact: true }).click();
+  assert.match(
+    await page.getByRole('combobox', { name: '順時針旋轉角度' }).innerText(),
+    /180/,
+  );
+  assert.equal(
+    await page
+      .getByRole('spinbutton', { name: /隨機套用圖片比例/ })
+      .inputValue(),
+    '30',
+  );
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+  await page.getByText('進階：使用既有 JSON 資料集', { exact: true }).click();
+  await page
+    .getByText('目前已設定 JSON 訓練資料集。', { exact: true })
+    .waitFor();
+  await page.getByRole('button', { name: '設定 ROI', exact: true }).click();
+  await page.getByRole('button', { name: '框選 ROI', exact: true }).click();
+  assert.equal(
+    await page
+      .getByRole('button', { name: '上傳框選用圖片', exact: true })
+      .isEnabled(),
+    true,
+  );
+  await page.getByRole('button', { name: '取消', exact: true }).click();
   await page.screenshot({
     path: '/tmp/inspectflow-classification-dataset.png',
     fullPage: true,
   });
+  await page.goto(
+    server.resolvedUrls.local[0] +
+      'tests/classification-dataset.html?method=detector',
+  );
+  for (const title of [
+    'Mosaic 四圖拼接',
+    'MixUp 影像混合',
+    'CutMix 區域混合',
+    'HSV 色彩擴增',
+  ])
+    await page
+      .getByRole('button', { name: `加入${title}`, exact: true })
+      .waitFor();
+  await page
+    .getByRole('button', { name: '加入CutMix 區域混合', exact: true })
+    .click();
+  await page
+    .getByRole('button', { name: '設定 CutMix 擴增', exact: true })
+    .click();
+  await page.getByRole('spinbutton', { name: /隨機套用圖片比例/ }).fill('25');
+  await page.getByRole('button', { name: '套用並保存', exact: true }).click();
+  await page.getByRole('button', { name: '保存流程', exact: true }).click();
+  await page.getByText('流程已保存', { exact: true }).waitFor();
+  await page.reload();
+  await page
+    .getByRole('button', { name: '加入CutMix 區域混合', exact: true })
+    .click();
+  await page
+    .getByRole('button', { name: '設定 CutMix 擴增', exact: true })
+    .click();
+  assert.equal(
+    await page
+      .getByRole('spinbutton', { name: /隨機套用圖片比例/ })
+      .inputValue(),
+    '25',
+  );
+  await page.screenshot({
+    path: '/tmp/inspectflow-yolo-cutmix.png',
+    fullPage: true,
+  });
   assert.deepEqual(errors, []);
   console.log(
-    'Classification browser: real folder upload, 3 classes, per-class split, save/reload and failed replacement passed.',
+    'Classification browser: real folder upload, 3 classes, per-class split, save/reload, failed replacement, JSON file import and rotation node configuration passed.',
   );
 } finally {
   await browser?.close();

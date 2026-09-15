@@ -58,6 +58,7 @@ import {
 import NodeIcon from '@/components/node-icon';
 import NodeHelp, { NodeDescription } from '@/components/node-help';
 import { Choice } from '@/components/inspection-controls';
+import { augmentationKinds } from '@/lib/node-library';
 import NodeOperationDialog from '@/components/node-operation-dialog';
 import InspectionVersionManager from '@/components/inspection-version-manager';
 import LabelWorkbench from '@/components/label-workbench';
@@ -74,6 +75,7 @@ import TrainingPanel, {
 } from '@/components/training-panel';
 import {
   trainingNodeAction,
+  nodeHasVisualOutput,
   refreshWorkspaceImages,
 } from '@/lib/training-flow';
 import InspectionReport from '@/components/inspection-report';
@@ -179,10 +181,6 @@ function Studio() {
   const [job, setJob] = useState<Job | null>(null);
   const [artifacts, setArtifacts] = useState<TrainingArtifact[]>([]);
   const [versions, setVersions] = useState<InspectionVersion[]>([]);
-  const [trainingArtifact, setTrainingArtifact] = useState<{
-    key: string;
-    id: string;
-  } | null>(null);
   const [history, setHistory] = useState<Record<string, Flow[]>>({});
   const [viewports, setViewports] = useState<Record<string, Viewport>>({});
   const [createOpen, setCreateOpen] = useState(false);
@@ -209,12 +207,6 @@ function Studio() {
   const workspaceKey = project
     ? `${project.id}:${project.method}:${project.mode}`
     : '';
-  const selectTrainingArtifact = useCallback(
-    (id: string) => {
-      setTrainingArtifact({ key: workspaceKey, id });
-    },
-    [workspaceKey],
-  );
   const node = flow.nodes.find((n) => n.id === selected),
     outputNode = flow.nodes.find((n) => n.id === shown && n.id === selected);
   const version = versions.find(
@@ -352,7 +344,6 @@ function Studio() {
       setShown(null);
       setSelectedImage(next.images[0]?.id || '');
       setJob(null);
-      setTrainingArtifact(null);
       setResultsOpen(false);
       setArtifacts([]);
       setVersions([]);
@@ -410,7 +401,6 @@ function Studio() {
     setArtifacts([]);
     setVersions([]);
     setResultsOpen(false);
-    setTrainingArtifact(null);
     const remaining = await api<Project[]>('/projects');
     setProjects(remaining);
     if (remaining.length) {
@@ -722,19 +712,6 @@ function Studio() {
   const methodArtifacts = artifacts.filter((a) => a.method === project?.method),
     methodVersions = versions.filter((v) => v.method === project?.method),
     methodJobs = project?.jobs.filter((j) => j.method === project.method) || [];
-  const resourceArtifact = isTrain
-    ? running && job?.kind === 'training' && job.method === project?.method
-      ? undefined
-      : trainingArtifact?.key === workspaceKey
-        ? methodArtifacts.find((a) => a.id === trainingArtifact.id)
-        : job?.method === project?.method &&
-            (job.kind === 'training' || job.kind === 'calibration')
-          ? methodArtifacts.find((a) => a.id === job.artifact_id)
-          : methodArtifacts[0]
-    : methodArtifacts.find((a) => a.id === version?.artifact_id);
-  const validationJob = methodJobs.find(
-    (j) => j.kind === 'calibration' && j.artifact_id === resourceArtifact?.id,
-  );
   const recordedOutputs =
     project && outputNode
       ? latestNodeOutputs(
@@ -1066,10 +1043,10 @@ function Studio() {
               {!isTrain && (
                 <div className="inference-version-control">
                   <label htmlFor="inference-version">
-                    檢測版本
+                    選擇檢測模型
                     <Choice
                       id="inference-version"
-                      label="選用檢測版本"
+                      label="選擇檢測模型"
                       value={version?.id || ''}
                       disabled={locked}
                       onChange={(id) =>
@@ -1088,8 +1065,8 @@ function Studio() {
                         {
                           value: '',
                           label: methodVersions.length
-                            ? '請選擇版本'
-                            : '尚無完成版本',
+                            ? '請選擇已保存的模型版本'
+                            : '尚無可用模型版本',
                         },
                         ...methodVersions.map((v) => ({
                           value: v.id,
@@ -1098,11 +1075,14 @@ function Studio() {
                       ]}
                     />
                   </label>
+                  <p className="muted">
+                    載入已保存版本的模型權重、前處理與品質規則。
+                  </p>
                   {!version?.valid && (
                     <p className="notice">
                       {version?.reason ||
                         (methodVersions.some((item) => item.valid)
-                          ? '請在上方選用檢測版本。'
+                          ? '請在上方選擇檢測模型。'
                           : '請先完成訓練並保存檢測版本。')}
                     </p>
                   )}
@@ -1431,143 +1411,24 @@ function Studio() {
                         <Background gap={24} />
                         <Controls showInteractive={false} />
                         {outputNode &&
+                          nodeHasVisualOutput(
+                            outputNode.data.kind,
+                            project.mode,
+                          ) &&
                           !(
                             isTrain && outputNode.data.kind === 'validation'
                           ) && (
                             <NodeOutputAnchor nodeId={outputNode.id}>
-                              {(isTrain &&
-                                ![
-                                  'train_input',
-                                  'align',
-                                  'crop',
-                                  'preprocess',
-                                  'image_adjust',
-                                  'denoise',
-                                  'grayscale',
-                                  'clahe',
-                                ].includes(outputNode.data.kind)) ||
-                              outputNode.data.kind === 'memory_bank' ? (
-                                <section
-                                  className="node-output-preview nodrag nopan nowheel"
-                                  aria-label={`${labels[outputNode.data.kind]}產物資訊`}
-                                >
-                                  <div className="node-output-header">
-                                    <strong>
-                                      {labels[outputNode.data.kind]}
-                                    </strong>
-                                    <button
-                                      type="button"
-                                      aria-label="收合產物資訊"
-                                      onClick={() => setShown(null)}
-                                    >
-                                      <XCircle size={16} />
-                                    </button>
-                                  </div>
-                                  <div className="node-resource-preview">
-                                    <p className="muted">
-                                      {outputNode.data.kind ===
-                                      'train_patchcore'
-                                        ? '建庫輸出為特徵記憶庫，沒有獨立訓練圖片。可在上游查看 ROI 與前處理圖片。'
-                                        : outputNode.data.kind ===
-                                            'feature_extract'
-                                          ? '輸出為局部特徵向量，沒有可直接顯示的訓練圖片。'
-                                          : outputNode.data.kind === 'coreset'
-                                            ? '輸出為代表性特徵及來源索引，沒有獨立圖片。'
-                                            : outputNode.data.kind ===
-                                                'memory_bank'
-                                              ? '此節點輸出記憶庫資料；異常熱圖請查看 PatchCore 評分節點。'
-                                              : '此階段顯示已完成的驗證或版本資料。'}
-                                    </p>
-                                    <p>
-                                      {running
-                                        ? `工作進度：${job?.stage || job?.status} · ${job?.progress}/${job?.total}`
-                                        : '最近完成的產物／已保存設定'}
-                                    </p>
-                                    <details>
-                                      <summary>產物詳情</summary>
-                                      <pre className="metadata-json">
-                                        {JSON.stringify(
-                                          outputNode.data.kind === 'validation'
-                                            ? validationJob
-                                              ? {
-                                                  status: validationJob.status,
-                                                  progress:
-                                                    validationJob.progress,
-                                                  total: validationJob.total,
-                                                  error: validationJob.error,
-                                                  rules_saved:
-                                                    validationJob.calibration
-                                                      ?.job_id ===
-                                                      validationJob.id ||
-                                                    project.calibration
-                                                      ?.job_id ===
-                                                      validationJob.id,
-                                                  results:
-                                                    validationJob.calibration
-                                                      ?.report?.results ||
-                                                    validationJob.results,
-                                                }
-                                              : {
-                                                  status:
-                                                    '尚未執行校準；請按此節點的「校準」。',
-                                                }
-                                            : outputNode.data.kind === 'publish'
-                                              ? methodVersions.map((v) => ({
-                                                  id: v.id,
-                                                  name: v.name,
-                                                  valid: v.valid,
-                                                }))
-                                              : resourceArtifact
-                                                ? {
-                                                    artifact_id:
-                                                      resourceArtifact.id,
-                                                    artifact_status:
-                                                      resourceArtifact.status,
-                                                    artifact_created: time(
-                                                      resourceArtifact.created,
-                                                    ),
-                                                    ...resourceArtifact.metadata,
-                                                    ...(job?.kind ===
-                                                      'training' &&
-                                                    job.method ===
-                                                      project.method &&
-                                                    job.error
-                                                      ? {
-                                                          latest_training_error:
-                                                            job.error,
-                                                        }
-                                                      : {}),
-                                                  }
-                                                : {
-                                                    status:
-                                                      '尚無已完成訓練產物',
-                                                    error:
-                                                      job?.kind ===
-                                                        'training' &&
-                                                      job.method ===
-                                                        project.method
-                                                        ? job.error
-                                                        : undefined,
-                                                  },
-                                          null,
-                                          2,
-                                        )}
-                                      </pre>
-                                    </details>
-                                  </div>
-                                </section>
-                              ) : (
-                                <NodeOutputPreview
-                                  key={`${outputNode.id}:${project.mode}`}
-                                  kind={outputNode.data.kind}
-                                  entries={outputEntries}
-                                  running={
-                                    running && job?.method === project.method
-                                  }
-                                  initialImageId={selectedImage}
-                                  onClose={() => setShown(null)}
-                                />
-                              )}
+                              <NodeOutputPreview
+                                key={`${outputNode.id}:${project.mode}`}
+                                kind={outputNode.data.kind}
+                                entries={outputEntries}
+                                running={
+                                  running && job?.method === project.method
+                                }
+                                initialImageId={selectedImage}
+                                onClose={() => setShown(null)}
+                              />
                             </NodeOutputAnchor>
                           )}
                       </ReactFlow>
@@ -1618,6 +1479,13 @@ function Studio() {
                           'denoise',
                           'grayscale',
                           'clahe',
+                          'augment_flip',
+                          'augment_rotate',
+                          'augment_color',
+                          'augment_mosaic',
+                          'augment_mixup',
+                          'augment_cutmix',
+                          'augment_hsv',
                           'detection_filter',
                           'detection_decision',
                           'classification_decision',
@@ -1730,31 +1598,37 @@ function Studio() {
                           </div>
                         )}
                         <div className="toolbar inspector-actions">
-                          {!(
-                            isTrain &&
-                            trainingNodeAction(node.data.kind) &&
-                            node.data.kind !== 'memory_bank'
+                          {!augmentationKinds.has(node.data.kind) &&
+                            !(
+                              isTrain &&
+                              trainingNodeAction(node.data.kind) &&
+                              node.data.kind !== 'memory_bank'
+                            ) && (
+                              <StudioButton
+                                className="secondary"
+                                disabled={locked}
+                                onClick={() => void runUntil(node.id)}
+                              >
+                                <Play size={15} />
+                                執行至此
+                              </StudioButton>
+                            )}
+                          {nodeHasVisualOutput(
+                            node.data.kind,
+                            project.mode,
                           ) && (
                             <StudioButton
                               className="secondary"
-                              disabled={locked}
-                              onClick={() => void runUntil(node.id)}
+                              aria-expanded={shown === node.id}
+                              onClick={() =>
+                                setShown((current) =>
+                                  current === node.id ? null : node.id,
+                                )
+                              }
                             >
-                              <Play size={15} />
-                              執行至此
+                              {shown === node.id ? '收合輸出' : '顯示輸出'}
                             </StudioButton>
                           )}
-                          <StudioButton
-                            className="secondary"
-                            aria-expanded={shown === node.id}
-                            onClick={() =>
-                              setShown((current) =>
-                                current === node.id ? null : node.id,
-                              )
-                            }
-                          >
-                            {shown === node.id ? '收合輸出' : '顯示輸出'}
-                          </StudioButton>
                           {isTrain && (
                             <StudioButton
                               className="danger-quiet"
@@ -1813,7 +1687,6 @@ function Studio() {
                           setDirty(true);
                         }}
                         onProject={(next) => accept({ ...project, ...next })}
-                        onArtifact={selectTrainingArtifact}
                         onJob={rememberJob}
                         onBusyChange={(value) => {
                           setBusy(value);
@@ -1874,25 +1747,12 @@ function Studio() {
               </label>
               {job && (
                 <>
-                  <p>
-                    {job.stage || job.status} · {job.progress}/{job.total} ·{' '}
-                    {job.version_id
-                      ? `版本 ${job.version_id}`
-                      : `產物 ${job.artifact_id || '尚未產生'}`}
-                  </p>
+                  <JobActivity job={job} />
                   <InspectionReport
                     key={job.id}
                     job={job}
                     versions={versions}
                   />
-                  {job.metrics && (
-                    <details>
-                      <summary>訓練／驗證指標</summary>
-                      <pre className="metadata-json">
-                        {JSON.stringify(job.metrics, null, 2)}
-                      </pre>
-                    </details>
-                  )}
                   {job.error && (
                     <p role="alert" className="notice error">
                       {job.error}
@@ -2028,7 +1888,7 @@ function Studio() {
                       {running
                         ? '工作執行中，結果會逐步出現。'
                         : job.kind === 'training'
-                          ? '訓練產物與驗證資訊請在 Train 的「訓練產物與驗證」查看。'
+                          ? '訓練工作不產生逐張檢測結果。完成後可執行校準或保存檢測版本。'
                           : '此工作尚無圖片結果。'}
                     </p>
                   )}

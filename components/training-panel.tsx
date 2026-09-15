@@ -8,7 +8,8 @@ import {
   useState,
   type Ref,
 } from 'react';
-import { Play, Upload, Save, CheckCircle2, Database } from 'lucide-react';
+import { Play, Upload, Save, CheckCircle2 } from 'lucide-react';
+import TrainingJsonInput from '@/components/training-json-input';
 import ClassificationDatasetInput, {
   type ClassificationDataset,
 } from '@/components/classification-dataset-input';
@@ -63,7 +64,6 @@ type Props = {
   onConfig: (config: TrainingConfig) => void;
   onProject: (project: Project) => void;
   onJob: (job: Job) => void;
-  onArtifact: (id: string) => void;
   onRefresh: () => Promise<void>;
   onImages: (sets: ImageSets) => void;
   onUpload: () => void;
@@ -88,12 +88,6 @@ export default function TrainingPanel({ ref, ...props }: Props) {
   const showCoresetSettings =
     selectedKind === 'coreset' || selectedKind === 'train_patchcore';
   const showTraining = showFeatureSettings || showCoresetSettings;
-  const showArtifact =
-    selectedKind === 'memory_bank' ||
-    selectedKind === 'train_patchcore' ||
-    supervisedTraining ||
-    selectedKind === 'validation' ||
-    selectedKind === 'publish';
   const config = { ...defaultTraining, ...project.training };
   const projectCalibration =
     project.calibration &&
@@ -159,8 +153,8 @@ export default function TrainingPanel({ ref, ...props }: Props) {
       : !config.dataset_path.trim() &&
           !(project.method === 'classifier' && config.dataset_id)
         ? project.method === 'classifier'
-          ? '請先在訓練資料節點上傳分類資料夾，或設定已標註資料集 JSON 路徑。'
-          : '請先在訓練資料節點設定已標註資料集 JSON 路徑。'
+          ? '請先在訓練資料節點上傳分類資料夾，或選擇 JSON 資料集。'
+          : '請先在訓練資料節點選擇 JSON 資料集。'
         : null;
   const [threshold, setThreshold] = useState(initialDefaults.threshold);
   const [pixelThreshold, setPixelThreshold] = useState(
@@ -278,6 +272,27 @@ export default function TrainingPanel({ ref, ...props }: Props) {
     }
   }
 
+  function importJson(form: FormData) {
+    return action(async () => {
+      setNotice('正在匯入 JSON 訓練資料集…');
+      const result = await api<{
+        dataset_path: string;
+        name: string;
+        image_count: number;
+      }>(
+        `/projects/${project.id}/training-datasets/${project.method}`,
+        'POST',
+        form,
+      );
+      props.onConfig({
+        ...config,
+        dataset_path: result.dataset_path,
+        dataset_id: '',
+      });
+      setNotice(`已匯入 ${result.name}，共 ${result.image_count} 張圖片。`);
+    });
+  }
+
   function reveal(section: HTMLDetailsElement | null) {
     if (!section) return;
     section.open = true;
@@ -297,7 +312,7 @@ export default function TrainingPanel({ ref, ...props }: Props) {
 
   async function runCalibration() {
     if (!artifact || artifact.status !== 'ready') {
-      throw Error('尚無可用訓練產物。請先完成建庫／訓練，再執行校準。');
+      throw Error('尚無可用模型。請先完成建庫／訓練，再執行校準。');
     }
     if (calibrationIssue) throw Error(calibrationIssue);
     await props.prepare();
@@ -316,7 +331,7 @@ export default function TrainingPanel({ ref, ...props }: Props) {
 
   async function publishVersion() {
     if (!artifact || artifact.status !== 'ready') {
-      throw Error('尚無可用訓練產物。請先完成建庫／訓練。');
+      throw Error('尚無可用模型。請先完成建庫／訓練。');
     }
     if (!canPublish) {
       reveal(calibrationSection.current);
@@ -373,7 +388,7 @@ export default function TrainingPanel({ ref, ...props }: Props) {
     }
   }, [error, feedbackAction, selectedAction]);
 
-  function selectArtifact(value: string) {
+  function restoreArtifact(value: string) {
     const restored = latestCalibration(project, value);
     const saved =
       restored?.calibration ||
@@ -401,13 +416,8 @@ export default function TrainingPanel({ ref, ...props }: Props) {
     setDecisionEnabled(next.decision_enabled);
   }
   const restoreLoadedArtifact = useEffectEvent((value: string) =>
-    selectArtifact(value),
+    restoreArtifact(value),
   );
-
-  const onArtifact = props.onArtifact;
-  useEffect(() => {
-    onArtifact(artifact?.id || '');
-  }, [artifact?.id, onArtifact]);
 
   useEffect(() => {
     if (!artifact || loadedRuleSource.current.artifactId === artifact.id)
@@ -473,7 +483,7 @@ export default function TrainingPanel({ ref, ...props }: Props) {
   }
 
   // Keep job state and the imperative runner alive as the node selection changes.
-  if (!showDataset && !showTraining && !showArtifact) return null;
+  if (!showDataset && !showTraining && !selectedAction) return null;
 
   return (
     <section className="training-panel" aria-label="節點設定">
@@ -510,69 +520,68 @@ export default function TrainingPanel({ ref, ...props }: Props) {
       {notice && feedbackAction === selectedAction && (
         <output className="notice">{notice}</output>
       )}
-      {project.method === 'classifier' &&
-        (showDataset || supervisedTraining) && (
-          <ClassificationDatasetInput
-            projectId={project.id}
-            config={config}
-            disabled={locked}
-            onConfig={props.onConfig}
-            onImport={(files) =>
-              action(async () => {
-                const images = files.filter(
-                  (file) =>
-                    /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(file.name) &&
-                    !file.webkitRelativePath
-                      .split('/')
-                      .some((part) => part.startsWith('.')),
+      {selectedAction && artifact?.reason && (
+        <p className="notice">{artifact.reason}</p>
+      )}
+      {selectedAction && recipeIssue && (
+        <output className="notice">{recipeIssue}</output>
+      )}
+      {project.method === 'classifier' && showDataset && (
+        <ClassificationDatasetInput
+          projectId={project.id}
+          config={config}
+          disabled={locked}
+          onConfig={props.onConfig}
+          onJsonImport={importJson}
+          onImport={(files) =>
+            action(async () => {
+              const images = files.filter(
+                (file) =>
+                  /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(file.name) &&
+                  !file.webkitRelativePath
+                    .split('/')
+                    .some((part) => part.startsWith('.')),
+              );
+              if (!images.length) throw Error('選取的資料夾沒有支援的圖片。');
+              if (
+                images.length > 10000 ||
+                images.reduce((sum, file) => sum + file.size, 0) >
+                  256 * 1024 * 1024
+              )
+                throw Error('單次最多上傳 10000 張圖片、256 MB。');
+              const form = new FormData();
+              for (const file of images)
+                form.append(
+                  'files',
+                  file,
+                  file.webkitRelativePath || file.name,
                 );
-                if (!images.length) throw Error('選取的資料夾沒有支援的圖片。');
-                if (
-                  images.length > 10000 ||
-                  images.reduce((sum, file) => sum + file.size, 0) >
-                    256 * 1024 * 1024
-                )
-                  throw Error('單次最多上傳 10000 張圖片、256 MB。');
-                const form = new FormData();
-                for (const file of images)
-                  form.append(
-                    'files',
-                    file,
-                    file.webkitRelativePath || file.name,
-                  );
-                setNotice(`正在匯入 ${images.length} 張分類圖片…`);
-                const dataset = await api<ClassificationDataset>(
-                  `/projects/${project.id}/classification-datasets`,
-                  'POST',
-                  form,
-                );
-                props.onConfig({
-                  ...config,
-                  dataset_id: dataset.id,
-                  dataset_path: '',
-                });
-                setNotice(
-                  `已匯入 ${Object.keys(dataset.classes).length} 類、${dataset.image_count} 張圖片。`,
-                );
-              })
-            }
-          />
-        )}
+              setNotice(`正在匯入 ${images.length} 張分類圖片…`);
+              const dataset = await api<ClassificationDataset>(
+                `/projects/${project.id}/classification-datasets`,
+                'POST',
+                form,
+              );
+              props.onConfig({
+                ...config,
+                dataset_id: dataset.id,
+                dataset_path: '',
+              });
+              setNotice(
+                `已匯入 ${Object.keys(dataset.classes).length} 類、${dataset.image_count} 張圖片。`,
+              );
+            })
+          }
+        />
+      )}
       {showDataset && project.method !== 'classifier' && (
         <CollapsibleSection title="已標註訓練資料集">
-          <label>
-            訓練資料集 JSON 路徑
-            <input
-              value={config.dataset_path}
-              disabled={locked}
-              placeholder="例如 C:/datasets/part/training.json"
-              onChange={(event) => update('dataset_path', event.target.value)}
-            />
-            <small>
-              每張圖片須有物件框標註，並分為
-              train／validation；無物件圖片使用空框清單。
-            </small>
-          </label>
+          <TrainingJsonInput
+            datasetPath={config.dataset_path}
+            disabled={locked}
+            onImport={importJson}
+          />
+          <small>每張圖片須有物件框標註；無物件圖片使用空框清單。</small>
         </CollapsibleSection>
       )}
       {showTraining && (
@@ -755,56 +764,6 @@ export default function TrainingPanel({ ref, ...props }: Props) {
           )}
         </CollapsibleSection>
       )}
-      {showArtifact && (
-        <CollapsibleSection title="訓練產物">
-          <label htmlFor="training-artifact">
-            選擇產物
-            <Choice
-              id="training-artifact"
-              label="訓練產物"
-              value={artifact?.id || ''}
-              disabled={locked}
-              onChange={selectArtifact}
-              options={[
-                { value: '', label: '尚無可用訓練產物' },
-                ...artifacts.map((a) => ({
-                  value: a.id,
-                  label: `${a.id.slice(0, 8)} · ${a.status === 'ready' ? '已完成' : '無效'} · ${new Date(a.created * 1000).toLocaleString()}`,
-                })),
-              ]}
-            />
-          </label>
-          {artifact ? (
-            <>
-              {artifact.reason && <p className="notice">{artifact.reason}</p>}
-              {recipeIssue && <output className="notice">{recipeIssue}</output>}
-              <details>
-                <summary>驗證指標與產物資訊</summary>
-                <p className="muted">
-                  <Database size={14} /> {artifact.id}
-                </p>
-                {artifact.recipe && (
-                  <p className="muted">
-                    輸入 {artifact.recipe.training?.size} px · ROI{' '}
-                    {JSON.stringify(artifact.recipe.roi)}
-                  </p>
-                )}
-                <pre className="metadata-json">
-                  {JSON.stringify(artifact.metadata, null, 2)}
-                </pre>
-              </details>
-              {Array.isArray(artifact.metadata.class_names) && (
-                <p className="muted">
-                  模型類別：
-                  {artifact.metadata.class_names.map(String).join('、')}
-                </p>
-              )}
-            </>
-          ) : (
-            <p className="muted">尚無產物，請先完成訓練。</p>
-          )}
-        </CollapsibleSection>
-      )}
       {selectedKind === 'validation' && (
         <CollapsibleSection ref={calibrationSection} title="品質規則與校準">
           <div className="toolbar">
@@ -952,14 +911,6 @@ export default function TrainingPanel({ ref, ...props }: Props) {
                       : ''}
                   </p>
                 ))}
-              {report.metrics && (
-                <details>
-                  <summary>完整驗證指標</summary>
-                  <pre className="metadata-json">
-                    {JSON.stringify(report.metrics, null, 2)}
-                  </pre>
-                </details>
-              )}
             </div>
           )}
           {!!activeCalibration?.results.length && (

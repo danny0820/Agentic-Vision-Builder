@@ -13,6 +13,7 @@ import StudioButton from '@/components/studio-button';
 import { Choice } from '@/components/inspection-controls';
 import RegionEditor from '@/components/region-editor';
 import FlowImagePicker from '@/components/flow-image-picker';
+import { yoloAugmentationKinds } from '@/lib/node-library';
 import { reconcileImageSets } from '@/lib/training-flow';
 import { inferenceSelection } from '@/lib/inference-selection';
 import { nodeImages } from '@/lib/node-images';
@@ -70,10 +71,23 @@ const taskNames: Partial<Record<Kind, string>> = {
   detection_filter: '篩選設定',
   detection_decision: '判定規則',
   classification_decision: '判定規則',
+  augment_flip: '設定翻轉擴增',
+  augment_rotate: '設定旋轉擴增',
+  augment_color: '設定亮度／對比擴增',
+  augment_mosaic: '設定 Mosaic 擴增',
+  augment_mixup: '設定 MixUp 擴增',
+  augment_cutmix: '設定 CutMix 擴增',
+  augment_hsv: '設定 HSV 擴增',
 };
 
 type ImageOperationField = {
   key:
+    | 'augment_probability'
+    | 'hsv_h'
+    | 'hsv_s'
+    | 'hsv_v'
+    | 'augment_brightness'
+    | 'augment_contrast'
     | 'brightness'
     | 'contrast'
     | 'blur_kernel'
@@ -88,6 +102,55 @@ type ImageOperationField = {
 };
 
 const imageOperationFields: Partial<Record<Kind, ImageOperationField[]>> = {
+  augment_hsv: [
+    {
+      key: 'hsv_h',
+      label: '色相變動強度',
+      defaultValue: 0.015,
+      min: 0,
+      max: 1,
+      step: 'any',
+      hint: '0 不改變色相；適合從小幅度開始。',
+    },
+    {
+      key: 'hsv_s',
+      label: '飽和度變動強度',
+      defaultValue: 0.4,
+      min: 0,
+      max: 1,
+      step: 'any',
+      hint: '控制色彩濃淡的隨機變化範圍；0 不改變。',
+    },
+    {
+      key: 'hsv_v',
+      label: '明度變動強度',
+      defaultValue: 0.2,
+      min: 0,
+      max: 1,
+      step: 'any',
+      hint: '控制影像明暗的隨機變化範圍；0 不改變。',
+    },
+  ],
+  augment_color: [
+    {
+      key: 'augment_brightness',
+      label: '隨機亮度偏移範圍（±）',
+      defaultValue: 20,
+      min: 0,
+      max: 100,
+      step: 1,
+      hint: '例如 20 表示在 -20 到 +20 像素亮度之間隨機調整。',
+    },
+    {
+      key: 'augment_contrast',
+      label: '隨機對比變動範圍（±）',
+      defaultValue: 0.2,
+      min: 0,
+      max: 0.9,
+      step: 0.05,
+      hint: '例如 0.2 表示對比倍率在 0.8 到 1.2 之間隨機變化。',
+    },
+  ],
   image_adjust: [
     {
       key: 'brightness',
@@ -163,12 +226,13 @@ export default function NodeOperationDialog(props: Props) {
           : '尚未框選定位模板'
         : ['input', 'train_input'].includes(node.data.kind)
           ? node.data.kind === 'train_input'
-            ? `${supervisedInput ? '前處理預覽' : '訓練圖片'}：${nodeImages(project, 'train').length} 張`
+            ? `訓練圖片：${nodeImages(project, 'train').length} 張`
             : `已選 ${inference.imageIds.length} 張圖片`
           : node.data.kind === 'reference'
             ? `參考圖：${project.images.find((i) => i.id === project.golden_id)?.name || '尚未選擇'}`
             : null;
-  const dialog = (
+  if (supervisedInput) return null;
+  return (
     <Dialog
       open={open}
       onOpenChange={(value) => {
@@ -181,27 +245,21 @@ export default function NodeOperationDialog(props: Props) {
         }
       >
         <Maximize2 size={16} />
-        {supervisedInput
-          ? '管理前處理預覽圖片'
-          : taskNames[node.data.kind] || '開啟節點操作'}
+        {taskNames[node.data.kind] || '開啟節點操作'}
       </DialogTrigger>
       {summary && <p className="muted operation-summary">{summary}</p>}
       <DialogContent
         className={`node-operation-dialog ${['crop', 'align', 'input', 'train_input'].includes(node.data.kind) ? 'operation-wide' : ''}`}
         showCloseButton={!saving}
       >
-        <DialogTitle>
-          {supervisedInput ? '前處理預覽圖片' : labels[node.data.kind]}
-        </DialogTitle>
+        <DialogTitle>{labels[node.data.kind]}</DialogTitle>
         <DialogDescription>
           {node.data.kind === 'crop'
             ? '拖曳框選檢查範圍，ROI 依比例套用至流程圖片。'
             : node.data.kind === 'align'
               ? '在參考圖上框選定位特徵，僅校正平移。'
               : node.data.kind === 'train_input'
-                ? supervisedInput
-                  ? '這些圖片僅供 ROI 與前處理預覽。訓練使用此節點設定的已標註資料集。'
-                  : '上傳的圖片全部用於正常建庫。'
+                ? '上傳的圖片全部用於正常建庫。'
                 : '完成後套用設定。'}
         </DialogDescription>
         {open && (
@@ -214,14 +272,6 @@ export default function NodeOperationDialog(props: Props) {
         )}
       </DialogContent>
     </Dialog>
-  );
-  return supervisedInput && project.method === 'classifier' ? (
-    <details>
-      <summary>前處理預覽（選用）</summary>
-      {dialog}
-    </details>
-  ) : (
-    dialog
   );
 }
 
@@ -351,6 +401,13 @@ function OperationForm({
     if (kind === 'crop' && rect) patch.roi = rect;
     if (kind === 'align' && rect) patch.template_roi = rect;
     const nextData = { ...data };
+    if (kind.startsWith('augment_'))
+      nextData.augment_probability ??=
+        kind === 'augment_mosaic'
+          ? 0.5
+          : ['augment_mixup', 'augment_cutmix'].includes(kind)
+            ? 0.1
+            : 1;
     for (const field of imageOperationFields[kind] || [])
       nextData[field.key] ??= field.defaultValue;
     if (kind === 'detection_filter')
@@ -441,6 +498,25 @@ function OperationForm({
                 />
               </label>
             )}
+            {project.mode === 'train' && project.method !== 'patchcore' && (
+              <>
+                <StudioButton
+                  type="button"
+                  className="secondary"
+                  disabled={locked}
+                  onClick={onUpload}
+                >
+                  <Upload size={16} />
+                  上傳框選用圖片
+                </StudioButton>
+                <small>
+                  此圖片用於設定 ROI／定位；訓練仍使用已匯入的資料集。
+                </small>
+                {uploadProgress && (
+                  <output aria-live="polite">{uploadProgress}</output>
+                )}
+              </>
+            )}
             {image ? (
               <fieldset disabled={locked} className="operation-editor">
                 <RegionEditor
@@ -457,7 +533,9 @@ function OperationForm({
               <div className="operation-empty">
                 {kind === 'align'
                   ? '請先匯入正常參考圖片，再選擇並框選定位模板。'
-                  : '尚無可框選圖片。請先從影像輸入節點上傳圖片。'}
+                  : project.mode === 'train' && project.method !== 'patchcore'
+                    ? '請上傳一張框選用圖片，再選擇並設定 ROI。'
+                    : '尚無可框選圖片。請先從影像輸入節點上傳圖片。'}
               </div>
             )}
           </section>
@@ -650,6 +728,102 @@ function OperationForm({
       ) : (
         <div className="operation-fields">
           {usesGolden && referencePicker}
+          {yoloAugmentationKinds.has(kind) && (
+            <p className="muted">
+              由 YOLO
+              在每輪訓練依內建順序隨機套用，混合來源僅限訓練集，不產生固定副本。驗證、校準與檢測不套用。
+            </p>
+          )}
+          {kind.startsWith('augment_') && !yoloAugmentationKinds.has(kind) && (
+            <p className="muted">
+              只在完整訓練時套用，保留原圖；每張訓練圖最多新增一張依擴增節點順序組合的副本，重複內容會跳過。驗證與檢測圖片不做擴增。
+            </p>
+          )}
+          {kind.startsWith('augment_') && (
+            <label htmlFor="operation-augmentation-percent">
+              隨機套用圖片比例（%）
+              <input
+                id="operation-augmentation-percent"
+                type="number"
+                min={0}
+                max={100}
+                step="any"
+                required
+                value={
+                  Number.isNaN(data.augment_probability)
+                    ? ''
+                    : Number(
+                        (
+                          (data.augment_probability ??
+                            (kind === 'augment_mosaic'
+                              ? 0.5
+                              : ['augment_mixup', 'augment_cutmix'].includes(
+                                    kind,
+                                  )
+                                ? 0.1
+                                : 1)) * 100
+                        ).toFixed(8),
+                      )
+                }
+                disabled={locked}
+                aria-describedby="augmentation-percent-hint"
+                onChange={(event) =>
+                  setData({
+                    ...data,
+                    augment_probability: event.target.valueAsNumber / 100,
+                  })
+                }
+              />
+              <small id="augmentation-percent-hint">
+                例如 30 代表每張訓練圖片約 30% 機率套用；各節點獨立抽樣，0
+                關閉、100 每張都嘗試套用。實際張數可能略有差異，CutMix
+                無合適區域時仍會跳過。
+              </small>
+            </label>
+          )}
+          {kind === 'augment_flip' && (
+            <label htmlFor="operation-flip-axis">
+              翻轉方向
+              <Choice
+                id="operation-flip-axis"
+                label="翻轉方向"
+                value={data.flip_axis ?? 'horizontal'}
+                disabled={locked}
+                onChange={(value) =>
+                  setData({
+                    ...data,
+                    flip_axis: value as 'horizontal' | 'vertical' | 'both',
+                  })
+                }
+                options={[
+                  { value: 'horizontal', label: '水平翻轉' },
+                  { value: 'vertical', label: '垂直翻轉' },
+                  { value: 'both', label: '水平與垂直翻轉' },
+                ]}
+              />
+            </label>
+          )}
+          {kind === 'augment_rotate' && (
+            <label htmlFor="operation-rotation-angle">
+              順時針旋轉角度
+              <Choice
+                id="operation-rotation-angle"
+                label="順時針旋轉角度"
+                value={String(data.rotation_angle ?? 90)}
+                disabled={locked}
+                onChange={(value) =>
+                  setData({
+                    ...data,
+                    rotation_angle: Number(value) as 90 | 180 | 270,
+                  })
+                }
+                options={[90, 180, 270].map((angle) => ({
+                  value: String(angle),
+                  label: `${angle}°`,
+                }))}
+              />
+            </label>
+          )}
           {(imageOperationFields[kind] || []).map((field) => (
             <label key={field.key} htmlFor={`operation-${field.key}`}>
               {field.label}

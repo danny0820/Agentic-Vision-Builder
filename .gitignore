@@ -15,7 +15,8 @@
 /.next/
 /.vinext/
 /out/
-
+/img/
+/classifier/
 # misc
 .DS_Store
 *.pem

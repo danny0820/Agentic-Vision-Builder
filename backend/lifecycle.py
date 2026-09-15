@@ -16,7 +16,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from .contracts import (IMAGE_PROCESSING_KINDS, Project, TrainingConfig, Workspace, Node, NodeData, Edge,
+from .contracts import (AUGMENTATION_KINDS, IMAGE_PROCESSING_KINDS, Project, TrainingConfig, Workspace, Node, NodeData, Edge,
                         template, validate_flow, digest, fingerprint)
 from .vision import NotReady, prepare_image, run_image, render, apply_quality
 from .flow_data import selected_images, external_training_samples
@@ -258,6 +258,7 @@ def start_training(pid,body:TrainRequest):
         path = config['model_path'] or os.getenv(env,'')
         if not path or not Path(path).is_file():
             raise ValueError(f'請先安裝可信任的本機模型並設定 {env} 或訓練權重路徑')
+        config['augmentations'] = [n.data.model_dump() for n in order if n.data.kind in AUGMENTATION_KINDS]
         config['model_path'] = str(Path(path).resolve())
         config['model_signature'] = sha(path)
         if body.method!='patchcore':
@@ -609,6 +610,8 @@ def start_run(pid,body:RunRequest):
             resource = artifact_resource(pid,record('artifacts',pid,version['artifact_id']))
             resource.update(calibrated=not version.get('recognition_only'),heat_max=version.get('heat_max',1.))
         order = validate_flow(project.workflow,target_id=body.target_id)
+        if any(n.data.kind in AUGMENTATION_KINDS for n in order):
+            raise ValueError('資料擴增會在完整訓練時執行，請使用開始訓練')
         model_kinds = {'patchcore','classifier','detector','train_patchcore','feature_extract','coreset','train_classifier','train_detector','validation','publish'}
         if project.method!='pixel_compare' and (body.target_id is None or any(n.data.kind in model_kinds for n in order)) and not resource:
             raise ValueError('請先在 Train 完成訓練／校準，再選取可用檢測版本；訓練節點請使用開始訓練')

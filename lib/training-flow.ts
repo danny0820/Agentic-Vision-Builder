@@ -24,6 +24,12 @@ export function trainingNodeAction(kind: Kind) {
   return null;
 }
 
+// Resource-only nodes have no image preview to show.
+export function nodeHasVisualOutput(kind: Kind, mode: 'train' | 'inference') {
+  if (kind === 'memory_bank' || kind.startsWith('augment_')) return false;
+  return mode !== 'train' || !trainingNodeAction(kind) || kind === 'validation';
+}
+
 export type TrainingNodeAction = NonNullable<
   ReturnType<typeof trainingNodeAction>
 >;

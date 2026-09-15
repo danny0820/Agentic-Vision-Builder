@@ -2,12 +2,31 @@ import assert from 'node:assert/strict';
 import {
   reconcileImageSets,
   latestTrainingArtifactId,
+  nodeHasVisualOutput,
   latestCalibration,
   trainingRecipeIssue,
   calibrationImageIssue,
   refreshWorkspaceImages,
   assignUploadedImages,
 } from '../lib/training-flow.ts';
+
+for (const kind of [
+  'train_classifier',
+  'train_detector',
+  'feature_extract',
+  'coreset',
+  'train_patchcore',
+  'memory_bank',
+  'publish',
+]) {
+  assert.equal(nodeHasVisualOutput(kind, 'train'), false);
+}
+for (const kind of ['crop', 'preprocess', 'validation']) {
+  assert.equal(nodeHasVisualOutput(kind, 'train'), true);
+}
+assert.equal(nodeHasVisualOutput('memory_bank', 'inference'), false);
+assert.equal(nodeHasVisualOutput('classifier', 'inference'), true);
+assert.equal(nodeHasVisualOutput('augment_flip', 'train'), false);
 
 const base = { train: ['a', 'b'], calibration: [], test: [] };
 assert.deepEqual(

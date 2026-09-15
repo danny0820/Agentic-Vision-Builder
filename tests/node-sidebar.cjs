@@ -63,7 +63,6 @@ const props = {
   onConfig: noop,
   onProject: noop,
   onJob: noop,
-  onArtifact: noop,
   onRefresh: async () => {},
   onImages: noop,
   onUpload: noop,
@@ -122,7 +121,8 @@ assert.match(
 );
 assert.match(agentDetectorCalibration, /預期物件數量<input[^>]*value="4"/);
 assert.match(calibration, /校準圖片/);
-assert.match(calibration, /選擇產物/);
+assert.doesNotMatch(calibration, /訓練結果|metadata-json/);
+assert.doesNotMatch(calibration, /training-artifact|選擇產物/);
 assert.match(calibration, /檢視圖片與調整門檻/);
 assert.doesNotMatch(calibration, /class="calibration-preview"/);
 assert.doesNotMatch(
@@ -132,7 +132,8 @@ assert.doesNotMatch(
 
 const publish = render('publish');
 assert.match(publish, /版本名稱/);
-assert.match(publish, /選擇產物/);
+assert.doesNotMatch(publish, /訓練結果|metadata-json/);
+assert.doesNotMatch(publish, /training-artifact|選擇產物/);
 assert.doesNotMatch(publish, /上傳校準圖片|Coreset 比例|本機初始權重路徑/);
 
 const coreset = render('coreset');
@@ -144,13 +145,14 @@ assert.match(extract, /本機初始權重路徑/);
 assert.doesNotMatch(extract, /Coreset 比例|版本名稱|校準圖片/);
 
 const memory = render('memory_bank');
-assert.match(memory, /選擇產物/);
+assert.doesNotMatch(memory, /訓練結果|metadata-json/);
+assert.doesNotMatch(memory, /training-artifact|選擇產物/);
 assert.doesNotMatch(memory, /Coreset 比例|版本名稱|校準圖片|本機初始權重路徑/);
 
 const trainingInput = render('train_input', {
   project: { ...project, method: 'classifier' },
 });
-assert.match(trainingInput, /訓練資料集 JSON 路徑/);
+assert.match(trainingInput, /選擇 JSON 檔案/);
 assert.match(trainingInput, /直接子資料夾/);
 assert.doesNotMatch(trainingInput, /Epochs|版本名稱|上傳校準圖片/);
 
@@ -224,14 +226,13 @@ for (const method of ['patchcore', 'classifier', 'detector']) {
       onApply: async () => {},
     }),
   );
-  assert.match(
-    operation,
-    method === 'patchcore' ? /管理訓練圖片/ : /管理前處理預覽圖片/,
-  );
-  assert.doesNotMatch(
-    operation,
-    method === 'patchcore' ? /管理前處理預覽圖片/ : /管理訓練圖片/,
-  );
+  if (method === 'patchcore') assert.match(operation, /管理訓練圖片/);
+  else
+    assert.equal(
+      operation,
+      '',
+      'Supervised inputs must not show preprocessing preview management',
+    );
 }
 
 console.log('Node sidebar: selection isolation and training controls passed.');
@@ -442,5 +443,8 @@ const importedTraining = render('train_classifier', {
   },
 });
 assert.doesNotMatch(importedTraining, /請先在訓練資料節點/);
-assert.match(importedTraining, /70%/);
-assert.match(importedTraining, /30%/);
+assert.doesNotMatch(
+  importedTraining,
+  /重新上傳分類資料夾|上傳分類資料夾|選擇 JSON 檔案|type="file"|訓練集比例/,
+);
+assert.match(importedTraining, /訓練設定/);

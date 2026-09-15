@@ -65,6 +65,13 @@ const active = [
   'denoise',
   'grayscale',
   'clahe',
+  'augment_flip',
+  'augment_rotate',
+  'augment_color',
+  'augment_mosaic',
+  'augment_mixup',
+  'augment_cutmix',
+  'augment_hsv',
   'preprocess',
   'train_patchcore',
   'train_classifier',
@@ -424,3 +431,67 @@ assert.ok(
 console.log(
   'Node library: complete catalog, mode gates, safe insertion, defaults, and immutable placement passed.',
 );
+
+for (const method of ['classifier', 'detector']) {
+  let flow = chain([
+    'train_input',
+    'crop',
+    'preprocess',
+    `train_${method}`,
+    'validation',
+    'publish',
+  ]);
+  for (const kind of ['augment_flip', 'augment_rotate', 'augment_color']) {
+    assert.ok(visible(method, 'train').includes(kind));
+    flow = insertWorkflowNode(flow, kind, kind);
+  }
+  assert.deepEqual(order(flow), [
+    'train_input',
+    'crop',
+    'preprocess',
+    'augment_flip',
+    'augment_rotate',
+    'augment_color',
+    `train_${method}`,
+    'validation',
+    'publish',
+  ]);
+  assert.equal(
+    flow.nodes.find((n) => n.data.kind === 'augment_flip').data.flip_axis,
+    'horizontal',
+  );
+  assert.ok(nodeInsertionIssue('augment_flip', 'patchcore', 'train'));
+  assert.ok(nodeInsertionIssue('augment_flip', method, 'inference'));
+}
+
+const nativeKinds = [
+  'augment_mosaic',
+  'augment_mixup',
+  'augment_cutmix',
+  'augment_hsv',
+];
+let nativeFlow = chain([
+  'train_input',
+  'crop',
+  'preprocess',
+  'train_detector',
+  'validation',
+  'publish',
+]);
+for (const kind of nativeKinds) {
+  assert.ok(visible('detector', 'train').includes(kind));
+  assert.ok(!visible('classifier', 'train').includes(kind));
+  assert.ok(nodeInsertionIssue(kind, 'classifier', 'train'));
+  nativeFlow = insertWorkflowNode(nativeFlow, kind, kind);
+}
+nativeFlow = insertWorkflowNode(nativeFlow, 'augment_flip', 'flip');
+assert.deepEqual(order(nativeFlow), [
+  'train_input',
+  'crop',
+  'preprocess',
+  'flip',
+  ...nativeKinds,
+  'train_detector',
+  'validation',
+  'publish',
+]);

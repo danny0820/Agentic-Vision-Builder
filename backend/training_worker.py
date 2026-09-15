@@ -16,6 +16,7 @@ import sys
 import time
 
 from .training_data import PREPROCESSING
+from .yolo_augmentation import yolo_augmentation_options, configure_hsv_probability
 
 
 class TrainingCancelled(RuntimeError):
@@ -47,6 +48,7 @@ def validate_request(request):
     if method not in ('classifier', 'detector'):
         raise ValueError('不支援的監督式訓練方法')
     config = request.get('config') or {}
+    yolo_augmentation_options(method, config.get('augmentations', []))
     path = Path(config.get('model_path') or '')
     if not path.is_file() or path.suffix.lower() not in ('.pt', '.pth'):
         raise ValueError('請提供可信任且存在的本機 .pt／.pth 初始權重；不會自動下載模型')
@@ -123,6 +125,7 @@ def run_training(request):
         os.environ['YOLO_AUTOINSTALL'] = 'false'
         os.environ['YOLO_CONFIG_DIR'] = str(output / 'ultralytics_config')
         from ultralytics import YOLO
+        from ultralytics.cfg import DEFAULT_CFG_DICT
         from ultralytics.data import ClassificationDataset
         from ultralytics.models.yolo.classify import ClassificationTrainer, ClassificationValidator
         from ultralytics.models.yolo.detect import DetectionTrainer
@@ -188,7 +191,15 @@ def run_training(request):
                 return FullRoiValidator(self.test_loader, self.save_dir, args=copy(self.args), _callbacks=self.callbacks)
 
         class LocalDetectionTrainer(LocalDatasetTrainer, DetectionTrainer):
-            pass
+            def build_dataset(self, img_path, mode='train', batch=None):
+                # Only explicitly configured augmentation should run, regardless
+                # of whether the optional Albumentations package is installed.
+                self.args.augmentations = []
+                built = super().build_dataset(img_path, mode, batch)
+                if mode == 'train':
+                    configure_hsv_probability(built, config.get('augmentations', []))
+                return built
+
 
         model = YOLO(str(Path(config['model_path']).resolve()))
         expected = 'classify' if method == 'classifier' else 'detect'
@@ -222,8 +233,9 @@ def run_training(request):
         model.add_callback('on_train_batch_end', check_cancel)
         model.add_callback('on_val_batch_start', check_cancel)
         model.add_callback('on_model_save', on_model_save)
-        # Geometry-changing augmentation is deliberately disabled: the version
-        # records exactly the full-ROI preprocessing used for inference.
+        # Simple transforms are materialized; native YOLO mixing/color nodes
+        # run randomly inside the train loader on every epoch, never on val.
+        native_augmentation = yolo_augmentation_options(method, config.get('augmentations', []), supported=DEFAULT_CFG_DICT)
         model.train(
             trainer=FullRoiTrainer if method == 'classifier' else LocalDetectionTrainer,
             data=dataset['data_path'], imgsz=int(config.get('size', 256)),
@@ -234,9 +246,10 @@ def run_training(request):
             project=str(output), name='run', exist_ok=False,
             pretrained=True, resume=False, val=True, save=True,
             plots=False, verbose=False, amp=False, cache=False,
-            mosaic=0, mixup=0, copy_paste=0, degrees=0, translate=0, scale=0,
+            **native_augmentation,
+            copy_paste=0, degrees=0, translate=0, scale=0,
             shear=0, perspective=0, flipud=0, fliplr=0,
-            hsv_h=0, hsv_s=0, hsv_v=0, erasing=0, auto_augment=None,
+            erasing=0, auto_augment=None,
         )
         check_cancel()
         if best['epoch'] is None or not checkpoint.is_file():

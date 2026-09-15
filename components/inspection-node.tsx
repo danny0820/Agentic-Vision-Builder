@@ -5,7 +5,8 @@ import { Play, Eye } from 'lucide-react';
 import NodeIcon from '@/components/node-icon';
 import { labels, nodeContracts, type InspectNode } from '@/lib/inspection';
 import NodeHelp from '@/components/node-help';
-import { trainingNodeAction } from '@/lib/training-flow';
+import { augmentationKinds } from '@/lib/node-library';
+import { trainingNodeAction, nodeHasVisualOutput } from '@/lib/training-flow';
 export const NodeExecutionContext = createContext<{
   run: (id: string) => void;
   show: (id: string) => void;
@@ -76,39 +77,45 @@ export default function InspectionNode({
           {nodeContracts[data.kind].output}。
         </span>
         <div className="node-actions nodrag nopan">
-          <button
-            disabled={
-              (!trainingAction &&
-                !(data.kind === 'reference'
-                  ? context.canRunReference
-                  : context.canRun)) ||
-              context.running
-            }
-            aria-label={`${labels[data.kind]}：${trainingAction ? runLabel : '執行到此'}`}
-            title={
-              data.kind === 'train_patchcore'
-                ? '執行完整特徵提取、Coreset 抽樣與 Memory Bank 建庫'
-                : undefined
-            }
-            onClick={(event) => {
-              event.stopPropagation();
-              context.run(id);
-            }}
-          >
-            <Play size={13} />
-            {runLabel}
-          </button>
-          <button
-            aria-label={`${labels[data.kind]}：${context.shownNodeId === id ? '收合' : '顯示'}輸出`}
-            aria-expanded={context.shownNodeId === id}
-            onClick={(event) => {
-              event.stopPropagation();
-              context.show(id);
-            }}
-          >
-            <Eye size={13} />
-            {context.shownNodeId === id ? '收合' : '顯示'}
-          </button>
+          {!augmentationKinds.has(data.kind) && (
+            <>
+              <button
+                disabled={
+                  (!trainingAction &&
+                    !(data.kind === 'reference'
+                      ? context.canRunReference
+                      : context.canRun)) ||
+                  context.running
+                }
+                aria-label={`${labels[data.kind]}：${trainingAction ? runLabel : '執行到此'}`}
+                title={
+                  data.kind === 'train_patchcore'
+                    ? '執行完整特徵提取、Coreset 抽樣與 Memory Bank 建庫'
+                    : undefined
+                }
+                onClick={(event) => {
+                  event.stopPropagation();
+                  context.run(id);
+                }}
+              >
+                <Play size={13} />
+                {runLabel}
+              </button>
+              {nodeHasVisualOutput(data.kind, context.mode) && (
+                <button
+                  aria-label={`${labels[data.kind]}：${context.shownNodeId === id ? '收合' : '顯示'}輸出`}
+                  aria-expanded={context.shownNodeId === id}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    context.show(id);
+                  }}
+                >
+                  <Eye size={13} />
+                  {context.shownNodeId === id ? '收合' : '顯示'}
+                </button>
+              )}
+            </>
+          )}
         </div>
         {!['result', 'publish'].includes(data.kind) && (
           <Handle type="source" position={Position.Right} />

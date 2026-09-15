@@ -4,8 +4,12 @@ import json
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .yolo_augmentation import YOLO_AUGMENTATION_KINDS
+
 Method = Literal['patchcore', 'classifier', 'detector', 'pixel_compare']
 Mode = Literal['train', 'inference']
+OFFLINE_AUGMENTATION_KINDS = frozenset({'augment_flip', 'augment_rotate', 'augment_color'})
+AUGMENTATION_KINDS = OFFLINE_AUGMENTATION_KINDS | YOLO_AUGMENTATION_KINDS
 IMAGE_PROCESSING_KINDS = frozenset({'image_adjust', 'denoise', 'grayscale', 'clahe'})
 
 
@@ -54,6 +58,8 @@ class NodeData(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
     kind: Literal['input', 'reference', 'align', 'crop', 'preprocess', 'patchcore',
                   'image_adjust', 'denoise', 'grayscale', 'clahe',
+                  'augment_flip', 'augment_rotate', 'augment_color',
+                  'augment_mosaic', 'augment_mixup', 'augment_cutmix', 'augment_hsv',
                   'pixel_compare', 'threshold', 'result', 'detector', 'classifier',
                   'detection_filter', 'detection_decision', 'classification_decision',
                   'train_input', 'train_patchcore', 'feature_extract', 'coreset', 'memory_bank',
@@ -67,6 +73,14 @@ class NodeData(BaseModel):
     expected_count: int = Field(default=-1, ge=-1, le=10000)
     decision_enabled: bool = True
     iou: float = Field(default=.7, gt=0, le=1)
+    flip_axis: Literal['horizontal', 'vertical', 'both'] = 'horizontal'
+    rotation_angle: Literal[90, 180, 270] = 90
+    augment_probability: float = Field(default=1., ge=0, le=1)
+    hsv_h: float = Field(default=.015, ge=0, le=1)
+    hsv_s: float = Field(default=.4, ge=0, le=1)
+    hsv_v: float = Field(default=.2, ge=0, le=1)
+    augment_brightness: int = Field(default=20, ge=0, le=100)
+    augment_contrast: float = Field(default=.2, ge=0, le=.9)
     brightness: int = Field(default=0, ge=-100, le=100)
     contrast: float = Field(default=1., ge=.1, le=3)
     blur_kernel: int = Field(default=3, ge=1, le=15)
@@ -178,6 +192,9 @@ LABELS = {
     'pixel_compare': '像素差異（非 AI）', 'threshold': '異常判定與區域定位', 'result': '結果顯示',
     'detector': '物件偵測模型', 'classifier': '分類模型', 'detection_filter': '偵測信心／類別篩選',
     'detection_decision': '瑕疵／數量判定', 'classification_decision': '分類品質判定',
+    'augment_mosaic': 'Mosaic 四圖拼接', 'augment_mixup': 'MixUp 影像混合',
+    'augment_cutmix': 'CutMix 區域混合', 'augment_hsv': 'HSV 色彩擴增',
+    'augment_flip': '翻轉擴增', 'augment_rotate': '旋轉擴增', 'augment_color': '亮度／對比擴增',
     'train_input': '訓練資料集', 'train_patchcore': 'PatchCore 建庫',
     'feature_extract': 'PatchCore 特徵提取', 'coreset': 'Coreset 抽樣',
     'memory_bank': 'Memory Bank', 'train_classifier': '分類訓練', 'train_detector': '偵測訓練',
@@ -217,6 +234,12 @@ def validate_flow(flow: Workflow, executable=False, target_id=None, _bank_connec
     if not nodes or len(nodes) != len(flow.nodes):
         raise ValueError('流程必須有節點，且節點 ID 不可重複')
     is_training = any(n.data.kind == 'train_input' for n in nodes.values())
+    if any(n.data.kind in AUGMENTATION_KINDS for n in nodes.values()) and (
+        not is_training or not any(n.data.kind in ('train_classifier', 'train_detector') for n in nodes.values())
+    ):
+        raise ValueError('資料擴增僅適用於分類與 YOLO 訓練流程')
+    if any(n.data.kind in YOLO_AUGMENTATION_KINDS for n in nodes.values()) and not any(n.data.kind == 'train_detector' for n in nodes.values()):
+        raise ValueError('Mosaic／MixUp／CutMix／HSV 僅適用於 YOLO 物件偵測訓練')
     banks = [n for n in nodes.values() if n.data.kind == 'memory_bank'] if not is_training else []
     if banks:
         if len(banks) != 1:
@@ -285,6 +308,13 @@ def validate_flow(flow: Workflow, executable=False, target_id=None, _bank_connec
         raise ValueError('流程不可循環或有未連接節點')
     kinds = [nodes[i].data.kind for i in order]
     for index, kind in enumerate(kinds):
+        if kind in OFFLINE_AUGMENTATION_KINDS and any(previous in YOLO_AUGMENTATION_KINDS for previous in kinds[:index]):
+            raise ValueError('固定副本擴增必須放在 YOLO 訓練時擴增之前')
+        if kind in AUGMENTATION_KINDS and (
+            index == 0 or kinds[index-1] not in AUGMENTATION_KINDS | {'preprocess'}
+            or any(later not in AUGMENTATION_KINDS | {'train_classifier', 'train_detector', 'validation', 'publish'} for later in kinds[index+1:])
+        ):
+            raise ValueError('資料擴增節點必須放在模型前處理之後、分類／YOLO 訓練之前')
         if kind in IMAGE_PROCESSING_KINDS and (
             index == 0
             or kinds[index-1] not in IMAGE_PROCESSING_KINDS | {'input', 'train_input', 'align', 'crop'}
@@ -293,7 +323,7 @@ def validate_flow(flow: Workflow, executable=False, target_id=None, _bank_connec
             raise ValueError('影像處理節點必須放在定位／ROI 之後、模型前處理之前')
     # Optional pixel operations do not relax the exact model, decision, or
     # training chains. Their own placement was checked above.
-    core_kinds = [kind for kind in kinds if kind not in IMAGE_PROCESSING_KINDS]
+    core_kinds = [kind for kind in kinds if kind not in IMAGE_PROCESSING_KINDS | AUGMENTATION_KINDS]
     mode = 'train' if kinds[0] == 'train_input' else 'inference'
     candidates = []
     for method in ('patchcore', 'classifier', 'detector', 'pixel_compare'):

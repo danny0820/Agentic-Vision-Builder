@@ -3489,17 +3489,6 @@ details summary:hover {
   font-size: 23px;
   color: var(--ivory);
 }
-.metadata-json {
-  font-size: 12px;
-  line-height: 1.6;
-  padding: 12px;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  max-height: 300px;
-  background: var(--ink);
-  border-radius: 8px;
-}
 .calibration-readout {
   margin: 14px 0;
   font-size: 13px;

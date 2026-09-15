@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { FolderUp } from 'lucide-react';
 import CollapsibleSection from '@/components/collapsible-section';
+import TrainingJsonInput from '@/components/training-json-input';
 import StudioButton from '@/components/studio-button';
 import { api, type TrainingConfig } from '@/lib/inspection';
 
@@ -19,6 +20,7 @@ type Props = {
   disabled: boolean;
   onConfig: (config: TrainingConfig) => void;
   onImport: (files: File[]) => Promise<void>;
+  onJsonImport: (form: FormData) => Promise<void>;
 };
 
 export default function ClassificationDatasetInput({
@@ -27,6 +29,7 @@ export default function ClassificationDatasetInput({
   disabled,
   onConfig,
   onImport,
+  onJsonImport,
 }: Props) {
   const folderRef = useRef<HTMLInputElement>(null);
   const [ratioDraft, setRatioDraft] = useState<string | null>(null);
@@ -184,24 +187,13 @@ export default function ClassificationDatasetInput({
       )}
       <details>
         <summary>進階：使用既有 JSON 資料集</summary>
-        <label>
-          訓練資料集 JSON 路徑
-          <input
-            value={config.dataset_path}
-            disabled={disabled}
-            placeholder="例如 C:/datasets/part/training.json"
-            onChange={(event) =>
-              onConfig({
-                ...config,
-                dataset_path: event.target.value,
-                dataset_id: '',
-              })
-            }
-          />
-        </label>
+        <TrainingJsonInput
+          datasetPath={config.dataset_path}
+          disabled={disabled}
+          onImport={onJsonImport}
+        />
         <small>
-          JSON 使用檔案中指定的
-          train／validation，不套用資料夾切分比例。輸入路徑會切換資料來源。
+          JSON 使用檔案中指定的 train／validation，不套用資料夾切分比例。
         </small>
       </details>
     </CollapsibleSection>

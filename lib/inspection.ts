@@ -65,6 +65,13 @@ export type Kind =
   | 'denoise'
   | 'grayscale'
   | 'clahe'
+  | 'augment_flip'
+  | 'augment_rotate'
+  | 'augment_color'
+  | 'augment_mosaic'
+  | 'augment_mixup'
+  | 'augment_cutmix'
+  | 'augment_hsv'
   | 'preprocess'
   | 'patchcore'
   | 'train_input'
@@ -89,6 +96,14 @@ export type InspectNode = Node<
     kind: Kind;
     label: string;
     size?: number;
+    flip_axis?: 'horizontal' | 'vertical' | 'both';
+    rotation_angle?: 90 | 180 | 270;
+    augment_probability?: number;
+    hsv_h?: number;
+    hsv_s?: number;
+    hsv_v?: number;
+    augment_brightness?: number;
+    augment_contrast?: number;
     brightness?: number;
     contrast?: number;
     blur_kernel?: number;
@@ -303,6 +318,13 @@ export const labels: Record<Kind, string> = {
   denoise: '影像降噪',
   grayscale: '灰階轉換',
   clahe: '局部對比增強',
+  augment_flip: '翻轉擴增',
+  augment_rotate: '旋轉擴增',
+  augment_color: '亮度／對比擴增',
+  augment_mosaic: 'Mosaic 四圖拼接',
+  augment_mixup: 'MixUp 影像混合',
+  augment_cutmix: 'CutMix 區域混合',
+  augment_hsv: 'HSV 色彩擴增',
   patchcore: 'PatchCore 最近鄰評分',
   train_input: '訓練資料',
   feature_extract: 'PatchCore 特徵提取',
@@ -357,6 +379,48 @@ export const nodeContracts: Record<
   Kind,
   { input: string; output: string; description: string }
 > = {
+  augment_mosaic: {
+    input: 'YOLO 訓練集圖片與物件框',
+    output: '隨機四圖拼接的訓練樣本',
+    description:
+      '由 YOLO 在每輪訓練依機率拼接四張訓練圖片，同步縮放與裁切物件框。只用於物件偵測，不套用驗證與檢測。',
+  },
+  augment_mixup: {
+    input: 'YOLO 訓練集圖片與物件框',
+    output: '混合影像與兩張圖片的標註',
+    description:
+      '由 YOLO 在每輪訓練依機率將兩張訓練圖片加權混合，保留兩者物件框。混合強度由 YOLO 隨機取樣。',
+  },
+  augment_cutmix: {
+    input: 'YOLO 訓練集圖片與物件框',
+    output: '區域混合影像與更新後的物件框',
+    description:
+      '由 YOLO 在每輪訓練依機率將另一張訓練圖的矩形區域貼入，並篩選與裁切物件框；若找不到合適區域，該次可跳過。',
+  },
+  augment_hsv: {
+    input: 'YOLO 訓練集圖片',
+    output: '隨機色相／飽和度／明度的訓練樣本',
+    description:
+      '由 YOLO 每輪隨機擾動 HSV 色相、飽和度與明度，強度分別設定為 0 到 1，物件框不變。',
+  },
+  augment_flip: {
+    input: '訓練集圖片與類別／物件框',
+    output: '翻轉後的訓練副本',
+    description:
+      '水平、垂直或雙向翻轉，YOLO 物件框同步轉換。只在完整訓練時套用，不影響驗證與檢測。',
+  },
+  augment_rotate: {
+    input: '訓練集圖片與類別／物件框',
+    output: '旋轉後的訓練副本',
+    description:
+      '順時針旋轉 90、180 或 270 度，完整保留圖片並同步轉換 YOLO 物件框。只套用訓練集。',
+  },
+  augment_color: {
+    input: '訓練集圖片與類別／物件框',
+    output: '隨機亮度／對比的訓練副本',
+    description:
+      '依設定範圍隨機調整亮度與對比，保留類別及框座標；只套用訓練集，使用訓練設定的隨機種子。',
+  },
   train_input: {
     input: '流程選取的正常圖片或外部訓練資料集',
     output: '訓練資料快照',

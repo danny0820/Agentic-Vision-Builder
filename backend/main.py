@@ -448,3 +448,6 @@ register_workflow_agent(app, sys.modules[__name__])
 
 from .classification_datasets import register as register_classification_datasets
 register_classification_datasets(app, sys.modules[__name__])
+
+from .training_datasets import register as register_training_datasets
+register_training_datasets(app, sys.modules[__name__])
