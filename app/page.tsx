@@ -40,6 +40,7 @@ import {
 } from '@/components/ui/dialog';
 import JobActivity from '@/components/job-activity';
 import StudioButton from '@/components/studio-button';
+import ThemeToggle from '@/components/theme-toggle';
 import WorkflowPresets from '@/components/workflow-presets';
 import { applyWorkflowPreset } from '@/lib/workflow-presets';
 import { restoreTrainingProcessing } from '@/lib/training-workflow';
@@ -790,6 +791,7 @@ function Studio() {
           Agentic Vision Builder
         </div>
         <div className="top-status">
+          <ThemeToggle />
           <i className={health ? 'online' : ''} />
           {health ? '已連線' : '尚未連線'}
         </div>
@@ -1345,6 +1347,7 @@ function Studio() {
                       }}
                     >
                       <ReactFlow
+                        proOptions={{ hideAttribution: true }}
                         key={`${project.id}:${project.method}:${project.mode}`}
                         nodes={flow.nodes.map((item) => ({
                           ...item,

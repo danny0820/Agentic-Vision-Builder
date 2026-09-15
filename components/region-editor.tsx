@@ -111,16 +111,20 @@ export default function RegionEditor({
                   y={r.y * asset.height}
                   width={r.w * asset.width}
                   height={r.h * asset.height}
-                  fill="#bd9f6718"
-                  stroke={i === outlines.length - 1 ? '#e2c993' : '#bd9f67'}
+                  fill="color-mix(in srgb, var(--primary) 12%, transparent)"
+                  stroke={
+                    i === outlines.length - 1
+                      ? 'var(--champagne)'
+                      : 'var(--primary)'
+                  }
                   strokeWidth={2}
                   vectorEffect="non-scaling-stroke"
                 />
                 <text
                   x={r.x * asset.width + 4}
                   y={Math.max(16, r.y * asset.height - 5)}
-                  fill="#fff"
-                  stroke="#122639"
+                  fill="var(--card)"
+                  stroke="var(--foreground)"
                   strokeWidth={0.8}
                   paintOrder="stroke"
                   fontSize={Math.max(14, asset.width / 40)}
