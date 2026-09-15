@@ -67,6 +67,7 @@ try {
     css: { postcss: { plugins: [tailwindcss()] } },
     resolve: { alias: { '@': root } },
     server: {
+      watch: null,
       host: '127.0.0.1',
       port: 0,
       proxy: {
@@ -160,7 +161,7 @@ try {
   await page.getByLabel('訓練資料集 JSON 檔案').setInputFiles(manifestPath);
   await page.getByLabel('JSON 圖片資料夾').setInputFiles(folder);
   await page
-    .getByRole('button', { name: '匯入 JSON 資料集', exact: true })
+    .getByRole('button', { name: '上傳訓練資料集', exact: true })
     .click();
   await page
     .getByText('已匯入 training.json，共 15 張圖片。', { exact: true })
@@ -209,6 +210,127 @@ try {
     server.resolvedUrls.local[0] +
       'tests/classification-dataset.html?method=detector',
   );
+  await page
+    .getByRole('button', { name: '選擇圖片資料夾', exact: true })
+    .waitFor();
+  assert.equal(
+    await page
+      .getByRole('button', { name: '選擇 label 資料夾', exact: true })
+      .isEnabled(),
+    false,
+  );
+  await writeFile(path.join(folder, 'broken.png'), 'not an image');
+  for (let i = 0; i < 25; i++)
+    await writeFile(path.join(folder, `unsupported-${i}.txt`), 'unsupported');
+  await page.getByLabel('偵測訓練圖片資料夾').setInputFiles(folder);
+  const review = page.getByRole('dialog', { name: '訓練資料檢查' });
+  await review.waitFor();
+  await review.getByRole('button', { name: '下一頁', exact: true }).waitFor();
+  await review
+    .getByRole('button', { name: '一鍵移除全部問題資料', exact: true })
+    .click();
+  await review.getByRole('button', { name: '完成檢查', exact: true }).click();
+  // Review removal changes only the pending selection; the original still exists.
+  await page.getByText('已選取 15 張訓練圖片。', { exact: true }).waitFor();
+
+  const labelFolder = path.join(temporary, 'labels');
+  for (const label of ['正常', '刮傷', '缺角']) {
+    const directory = path.join(labelFolder, label, '批次一');
+    await mkdir(directory, { recursive: true });
+    for (let i = 0; i < 5; i++)
+      await writeFile(path.join(directory, `${i}.txt`), '0 0.5 0.5 0.4 0.4');
+  }
+  await writeFile(path.join(labelFolder, 'classes.txt'), 'part\n');
+  await rm(path.join(labelFolder, '正常', '批次一', '0.txt'));
+  await writeFile(
+    path.join(labelFolder, '正常', '批次一', '1.txt'),
+    '0 NaN 0.5 0.4 0.4',
+  );
+  await writeFile(path.join(labelFolder, 'extra.txt'), '0 0.5 0.5 0.4 0.4');
+  await page.getByLabel('偵測訓練 label 資料夾').setInputFiles(labelFolder);
+  await review.waitFor();
+  assert.equal(
+    await review
+      .getByRole('button', { name: '完成檢查', exact: true })
+      .isEnabled(),
+    false,
+  );
+  await review.getByText('正常/批次一/0.bmp', { exact: true }).waitFor();
+  await page.screenshot({
+    path: '/tmp/inspectflow-dataset-review.png',
+    fullPage: true,
+    animations: 'disabled',
+  });
+  const replacementLabel = path.join(temporary, 'corrected.txt');
+  await writeFile(replacementLabel, '0 0.5 0.5 0.4 0.4');
+  for (const name of ['正常/批次一/0.bmp', '正常/批次一/1.txt']) {
+    const row = review
+      .getByRole('row')
+      .filter({ has: page.getByText(name, { exact: true }) });
+    const chooser = page.waitForEvent('filechooser');
+    await row
+      .getByRole('button', { name: '補上／替換 label', exact: true })
+      .click();
+    await (await chooser).setFiles(replacementLabel);
+    await row.waitFor({ state: 'detached' });
+  }
+  await review
+    .getByRole('row')
+    .filter({ has: page.getByText('extra.txt', { exact: true }) })
+    .getByRole('button', { name: '從本次上傳移除', exact: true })
+    .click();
+  await review
+    .getByText('問題已全部處理完成，可以繼續確認類別與上傳。', { exact: true })
+    .waitFor();
+  await review.getByRole('button', { name: '完成檢查', exact: true }).click();
+
+  await page.getByText('已配對 15 張圖片與標註。', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('類別 0 名稱').inputValue(), 'part');
+  await page.getByLabel('訓練集比例（%）').fill('60');
+  await page.screenshot({
+    path: '/tmp/inspectflow-detection-upload-steps.png',
+    fullPage: true,
+  });
+  await page
+    .getByRole('button', { name: '確認並上傳訓練資料集', exact: true })
+    .click();
+  await page
+    .getByText(
+      '已匯入 YOLO 圖片與標註資料集，共 15 張圖片。訓練集 9 張、驗證集 6 張。',
+      { exact: true },
+    )
+    .waitFor();
+  await page.getByRole('button', { name: '保存流程', exact: true }).click();
+  await page.reload();
+  await page
+    .getByText('已設定訓練資料集；完成新的上傳後才會替換。', { exact: true })
+    .waitFor();
+  await rm(path.join(folder, 'broken.png'));
+  await page.getByText('其他格式：使用 JSON 資料集', { exact: true }).click();
+  await page.getByLabel('JSON 圖片資料夾').setInputFiles(folder);
+  const detectorManifest = path.join(temporary, 'detector.json');
+  await writeFile(
+    detectorManifest,
+    JSON.stringify({
+      samples: ['正常', '刮傷', '缺角'].flatMap((label) =>
+        Array.from({ length: 5 }, (_, i) => ({
+          image_path: `${label}/批次一/${i}.bmp`,
+          split: i < 3 ? 'train' : 'validation',
+          target: {
+            boxes: [{ label: 'part', x: 0.1, y: 0.1, w: 0.5, h: 0.5 }],
+          },
+        })),
+      ),
+    }),
+  );
+  await page.getByLabel('訓練資料集 JSON 檔案').setInputFiles(detectorManifest);
+  await page.getByText('已選取 15 張圖片。', { exact: true }).waitFor();
+  await page
+    .getByRole('button', { name: '上傳訓練資料集', exact: true })
+    .click();
+  await page
+    .getByText('已匯入 detector.json，共 15 張圖片。', { exact: true })
+    .waitFor();
   for (const title of [
     'Mosaic 四圖拼接',
     'MixUp 影像混合',

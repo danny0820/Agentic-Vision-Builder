@@ -318,7 +318,7 @@ const classifierPreview = renderPreview({
   ],
 });
 assert.match(classifierPreview, /分類 scratch/);
-assert.match(classifierPreview, /信心 93\.0%/);
+assert.doesNotMatch(classifierPreview, /信心|93\.0%/);
 assert.match(classifierPreview, /src="\/classifier-input.png"/);
 assert.doesNotMatch(classifierPreview, /熱圖|異常分數|門檻|分数分布/);
 
@@ -360,7 +360,7 @@ const filteredDetector = renderDetector({
   decision: 'OK',
   detections: [],
 });
-assert.match(filteredDetector, /目前圖片判定">正常/);
+assert.match(filteredDetector, /目前圖片判定">未偵測到物件/);
 assert.match(filteredDetector, /物件 0 個/);
 assert.doesNotMatch(filteredDetector, /<rect|scratch|stale-detector-overlay/);
 const detectorBeforeCalibration = renderDetector(detectorResult, {
@@ -448,3 +448,76 @@ assert.doesNotMatch(
   /重新上傳分類資料夾|上傳分類資料夾|選擇 JSON 檔案|type="file"|訓練集比例/,
 );
 assert.match(importedTraining, /訓練設定/);
+
+const NodeOutputPreview =
+  require('../components/node-output-preview.tsx').default;
+const { resultLabel } = require('../lib/result-presentation.ts');
+const renderResult = (method, payload, kind = 'result') =>
+  renderToStaticMarkup(
+    React.createElement(NodeOutputPreview, {
+      method,
+      kind,
+      running: false,
+      onClose: noop,
+      entries: [
+        {
+          name: 'sample.png',
+          stale: false,
+          output: {
+            kind,
+            image_id: 'sample',
+            url: '/generated-detection-overlay.png',
+            payload,
+          },
+        },
+      ],
+    }),
+  );
+const classResult = {
+  decision: 'OK',
+  predicted_class: 'scratch',
+  confidence: 0.973,
+};
+assert.equal(resultLabel('classifier', classResult), 'scratch');
+assert.equal(
+  resultLabel('classifier', {
+    classes: [
+      { name: 'a', confidence: 0.1 },
+      { name: 'b', confidence: 0.9 },
+    ],
+  }),
+  'b',
+);
+assert.equal(
+  resultLabel('classifier', { predicted_class: 'a', confidence: NaN }),
+  'a',
+);
+assert.equal(
+  resultLabel('classifier', { predicted_class: 'a', confidence: 0 }),
+  'a',
+);
+assert.match(renderResult('classifier', classResult), /scratch/);
+assert.doesNotMatch(
+  renderResult('classifier', classResult),
+  /正常|異常|信心|97\.3%/,
+);
+assert.match(
+  renderResult(
+    'classifier',
+    { classes: [{ name: 'b', confidence: 0.9 }] },
+    'classifier',
+  ),
+  /b/,
+);
+const detectionResult = renderResult('detector', {
+  decision: 'NG',
+  detections: [{ name: 'screw', confidence: 0.95, bbox: [1, 2, 30, 40] }],
+});
+assert.match(detectionResult, /src="\/generated-detection-overlay.png"/);
+assert.match(detectionResult, /偵測到 1 個物件/);
+assert.doesNotMatch(detectionResult, /正常|異常|result-image-status/);
+assert.equal(resultLabel('detector', { detections: [] }), '未偵測到物件');
+assert.match(renderResult('patchcore', { decision: 'NG' }), /異常/);
+console.log(
+  'Result presentation: classification labels, detection overlay, empty detections and PatchCore verdict passed.',
+);

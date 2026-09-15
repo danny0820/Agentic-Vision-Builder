@@ -10,6 +10,7 @@ from starlette.datastructures import UploadFile
 
 from .classification_datasets import MAX_BYTES, MAX_FILES, persist_image
 from .flow_data import external_training_samples
+from .yolo_datasets import import_yolo_folders
 
 router = APIRouter()
 api = None
@@ -85,6 +86,18 @@ def import_manifest(form, directory, method):
             'image_count': len(samples)}
 
 
+@router.post('/api/projects/{pid}/training-image-check')
+async def check_image(pid, request: Request):
+    # Browsers cannot decode TIFF reliably; validate without persisting a copy.
+    api.load_project(pid)
+    async with request.form(max_files=1, max_fields=0) as form:
+        file = form.get('file')
+        if not isinstance(file, UploadFile):
+            raise ValueError('請選擇要檢查的圖片')
+        image = await run_in_threadpool(lambda: api.decode_image(file.file.read(12 * 1024 * 1024 + 1)))
+        return {'width': image.shape[1], 'height': image.shape[0]}
+
+
 @router.post('/api/projects/{pid}/training-datasets/{method}')
 async def upload(pid, method: Literal['classifier', 'detector'], request: Request):
     api.load_project(pid)
@@ -93,8 +106,13 @@ async def upload(pid, method: Literal['classifier', 'detector'], request: Reques
     temporary = parent / f'.pending-{identifier}'
     temporary.mkdir(parents=True)
     try:
-        async with request.form(max_files=MAX_FILES + 1, max_fields=10) as form:
-            result = await run_in_threadpool(import_manifest, form, temporary, method)
+        async with request.form(max_files=MAX_FILES * 2 + 1, max_fields=10) as form:
+            if form.get('format') == 'yolo_folders':
+                if method != 'detector':
+                    raise ValueError('YOLO 標註資料夾僅適用於物件偵測')
+                result = await run_in_threadpool(import_yolo_folders, form, temporary)
+            else:
+                result = await run_in_threadpool(import_manifest, form, temporary, method)
         final = parent / identifier
         temporary.rename(final)
         return {**result, 'dataset_path': str(final / 'dataset.json')}

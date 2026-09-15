@@ -401,13 +401,7 @@ function OperationForm({
     if (kind === 'crop' && rect) patch.roi = rect;
     if (kind === 'align' && rect) patch.template_roi = rect;
     const nextData = { ...data };
-    if (kind.startsWith('augment_'))
-      nextData.augment_probability ??=
-        kind === 'augment_mosaic'
-          ? 0.5
-          : ['augment_mixup', 'augment_cutmix'].includes(kind)
-            ? 0.1
-            : 1;
+    if (kind.startsWith('augment_')) nextData.augment_probability ??= 0.15;
     for (const field of imageOperationFields[kind] || [])
       nextData[field.key] ??= field.defaultValue;
     if (kind === 'detection_filter')
@@ -753,16 +747,7 @@ function OperationForm({
                   Number.isNaN(data.augment_probability)
                     ? ''
                     : Number(
-                        (
-                          (data.augment_probability ??
-                            (kind === 'augment_mosaic'
-                              ? 0.5
-                              : ['augment_mixup', 'augment_cutmix'].includes(
-                                    kind,
-                                  )
-                                ? 0.1
-                                : 1)) * 100
-                        ).toFixed(8),
+                        ((data.augment_probability ?? 0.15) * 100).toFixed(8),
                       )
                 }
                 disabled={locked}

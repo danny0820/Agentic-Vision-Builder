@@ -77,7 +77,7 @@ def test_prepared_dataset_augments_train_only_and_is_reproducible(tmp_path, meth
         target = {'classification_label': str(i % 2)} if method == 'classifier' else {
             'boxes': [{'label': 'part', 'x': .1, 'y': .2, 'w': .3, 'h': .4}]}
         samples.append({'image_path': str(path), 'split': 'train' if i < 2 else 'validation', 'target': target})
-    config = {'size': 64, 'seed': 3, 'augmentations': [NodeData(kind='augment_flip').model_dump(), NodeData(kind='augment_color').model_dump()]}
+    config = {'size': 64, 'seed': 3, 'augmentations': [NodeData(kind='augment_flip', augment_probability=1).model_dump(), NodeData(kind='augment_color', augment_probability=1).model_dump()]}
     plain = prepare_dataset(method, samples, tmp_path / 'plain', {'size': 64})
     result = prepare_dataset(method, samples, tmp_path / 'aug', config)
     repeat = prepare_dataset(method, samples, tmp_path / 'repeat', config)
@@ -106,7 +106,7 @@ def test_augmented_copy_cannot_duplicate_validation_content(tmp_path):
         rows.append({'image_path': str(path), 'split': 'train' if index < 2 else 'validation',
                      'target': {'classification_label': str(index % 2)}})
     result = prepare_dataset('classifier', rows, tmp_path / 'dataset', {
-        'size': 64, 'augmentations': [NodeData(kind='augment_flip').model_dump()]})
+        'size': 64, 'augmentations': [NodeData(kind='augment_flip', augment_probability=1).model_dump()]})
     assert result['augmentation']['added'] == 1
     assert result['augmentation']['skipped_duplicates'] == 1
     assert result['counts']['validation'] == 2

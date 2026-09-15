@@ -78,6 +78,7 @@ import {
   nodeHasVisualOutput,
   refreshWorkspaceImages,
 } from '@/lib/training-flow';
+import { resultLabel } from '@/lib/result-presentation';
 import InspectionReport from '@/components/inspection-report';
 import ResizableWorkspace, {
   PanelResizeHandle,
@@ -86,7 +87,6 @@ import { latestNodeOutputs } from '@/lib/node-preview-history';
 import {
   api,
   labels,
-  decisionLabel,
   defaultTraining,
   emptyImageSets,
   methods,
@@ -769,12 +769,16 @@ function Studio() {
           stale: false,
         }))
       : [];
+  const effectiveResultFilter =
+    job?.method !== 'patchcore' && resultFilter !== 'error'
+      ? 'all'
+      : resultFilter;
   const results = job?.results || [],
     visibleResults = results.filter(
       (r) =>
-        resultFilter === 'all' ||
-        r.decision === resultFilter ||
-        (resultFilter === 'error' && r.error),
+        effectiveResultFilter === 'all' ||
+        r.decision === effectiveResultFilter ||
+        (effectiveResultFilter === 'error' && r.error),
     );
   const result =
     visibleResults.find((r) => r.image_id === resultImage) || visibleResults[0];
@@ -1422,6 +1426,7 @@ function Studio() {
                               <NodeOutputPreview
                                 key={`${outputNode.id}:${project.mode}`}
                                 kind={outputNode.data.kind}
+                                method={project.method}
                                 entries={outputEntries}
                                 running={
                                   running && job?.method === project.method
@@ -1734,6 +1739,7 @@ function Studio() {
                     void action(async () => {
                       rememberJob(await api<Job>(`/jobs/${id}`));
                       setResultImage('');
+                      setResultView('overlay');
                     })
                   }
                   options={[
@@ -1762,14 +1768,18 @@ function Studio() {
                     <h2>逐張結果（{results.length}）</h2>
                     <Choice
                       label="結果篩選"
-                      value={resultFilter}
+                      value={effectiveResultFilter}
                       onChange={setResultFilter}
                       options={[
                         { value: 'all', label: '全部結果' },
-                        { value: 'OK', label: '正常 OK' },
-                        { value: 'NG', label: '異常 NG' },
-                        { value: 'UNKNOWN', label: '無法判定' },
-                        { value: 'UNSCORED', label: '僅辨識' },
+                        ...(job.method === 'patchcore'
+                          ? [
+                              { value: 'OK', label: '正常 OK' },
+                              { value: 'NG', label: '異常 NG' },
+                              { value: 'UNKNOWN', label: '無法判定' },
+                              { value: 'UNSCORED', label: '僅辨識' },
+                            ]
+                          : []),
                         { value: 'error', label: '執行失敗' },
                       ]}
                     />
@@ -1782,11 +1792,17 @@ function Studio() {
                         onClick={() => setResultImage(r.image_id)}
                       >
                         <img
-                          src={`/api/projects/${project.id}/images/${r.image_id}/file`}
+                          src={
+                            job.method === 'detector' && r.overlay
+                              ? r.overlay
+                              : `/api/projects/${project.id}/images/${r.image_id}/file`
+                          }
                           alt={r.name}
                         />
-                        <span className={`verdict ${r.decision}`}>
-                          {decisionLabel(r.decision)}
+                        <span
+                          className={`verdict ${job.method === 'patchcore' ? r.decision : 'recognition'}`}
+                        >
+                          {resultLabel(job.method, r)}
                         </span>
                         <small>{r.name}</small>
                       </StudioButton>
@@ -1801,8 +1817,16 @@ function Studio() {
                           value={resultView}
                           onChange={setResultView}
                           options={[
-                            { value: 'overlay', label: '判定疊圖' },
-                            ...(result.heat
+                            {
+                              value: 'overlay',
+                              label:
+                                job.method === 'detector'
+                                  ? '偵測框'
+                                  : job.method === 'classifier'
+                                    ? '分類圖片'
+                                    : '判定疊圖',
+                            },
+                            ...(job.method === 'patchcore' && result.heat
                               ? [{ value: 'heat', label: '固定色階熱圖' }]
                               : []),
                             { value: 'crop', label: '檢查 ROI' },
@@ -1828,7 +1852,7 @@ function Studio() {
                               alt={`${result.name} ${resultView}`}
                             />
                             <figcaption>
-                              {decisionLabel(result.decision)} · {result.ms} ms
+                              {resultLabel(job.method, result)} · {result.ms} ms
                             </figcaption>
                           </figure>
                           <p>
@@ -1836,8 +1860,6 @@ function Studio() {
                             result.max_score !== undefined
                               ? `異常分數 ${(result.image_score ?? result.max_score)?.toFixed(4)} · `
                               : ''}
-                            {result.predicted_class &&
-                              `分類 ${result.predicted_class} · 信心 ${((result.confidence || 0) * 100).toFixed(1)}%`}
                             {result.detections &&
                               `物件 ${result.detections.length} 個`}
                           </p>

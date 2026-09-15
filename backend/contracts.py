@@ -75,7 +75,7 @@ class NodeData(BaseModel):
     iou: float = Field(default=.7, gt=0, le=1)
     flip_axis: Literal['horizontal', 'vertical', 'both'] = 'horizontal'
     rotation_angle: Literal[90, 180, 270] = 90
-    augment_probability: float = Field(default=1., ge=0, le=1)
+    augment_probability: float = Field(default=.15, ge=0, le=1)
     hsv_h: float = Field(default=.015, ge=0, le=1)
     hsv_s: float = Field(default=.4, ge=0, le=1)
     hsv_v: float = Field(default=.2, ge=0, le=1)

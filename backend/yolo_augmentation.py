@@ -7,7 +7,7 @@ YOLO_AUGMENTATION_KINDS = frozenset({'augment_mosaic', 'augment_mixup', 'augment
 
 def hsv_probability(operations):
     operation = next((op for op in operations if op.get('kind') == 'augment_hsv'), None)
-    value = operation.get('augment_probability', 1.) if operation else 0.
+    value = operation.get('augment_probability', .15) if operation else 0.
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1:
         raise ValueError('HSV 擴增套用比例必須介於 0% 到 100%')
     return value
@@ -53,7 +53,7 @@ def yolo_augmentation_options(method, operations, supported=None):
         if kind == 'augment_hsv':
             updates = {key: operation.get(key, default) for key, default in (('hsv_h', .015), ('hsv_s', .4), ('hsv_v', .2))}
         else:
-            updates = {kind.removeprefix('augment_'): operation.get('augment_probability', .5)}
+            updates = {kind.removeprefix('augment_'): operation.get('augment_probability', .15)}
         for key, value in updates.items():
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1:
                 raise ValueError(f'YOLO 擴增 {key} 必須介於 0 到 1')

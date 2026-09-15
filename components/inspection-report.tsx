@@ -47,9 +47,25 @@ export default function InspectionReport({
   if (!ready || !rules) return null;
   const current = evaluation?.id === job.id ? evaluation : null;
   const report = current?.report;
+  const classCounts = new Map<string, number>();
+  if (job.method === 'classifier') {
+    for (const result of report?.results || []) {
+      if (result.error || !result.predicted_class) continue;
+      classCounts.set(
+        result.predicted_class,
+        (classCounts.get(result.predicted_class) || 0) + 1,
+      );
+    }
+  }
   return (
     <section className="inspection-report" aria-label="獨立檢測評估">
-      <h3>固定版本的檢測統計</h3>
+      <h3>
+        {job.method === 'classifier'
+          ? '分類統計'
+          : job.method === 'detector'
+            ? '物件偵測統計'
+            : '固定版本的檢測統計'}
+      </h3>
       {current?.error ? (
         <p className="notice">
           目前無法重新評估：{current.error}。下方仍保留原工作結果。
@@ -59,27 +75,52 @@ export default function InspectionReport({
       ) : (
         <>
           <div className="dataset-counts">
-            <span>
-              <strong>
-                {
-                  report.results.filter((result) => result.decision === 'OK')
-                    .length
-                }
-              </strong>
-              判定 OK
-            </span>
-            <span>
-              <strong>
-                {
-                  report.results.filter((result) => result.decision === 'NG')
-                    .length
-                }
-              </strong>
-              判定 NG
-            </span>
-            <span>
-              <strong>{report.counts.unknown}</strong>無法判定
-            </span>
+            {job.method === 'classifier' ? (
+              [...classCounts].map(([name, count]) => (
+                <span key={name}>
+                  <strong>{count}</strong>
+                  {name}
+                </span>
+              ))
+            ) : job.method === 'detector' ? (
+              <span>
+                <strong>
+                  {report.results.reduce(
+                    (total, result) =>
+                      total +
+                      (result.error ? 0 : result.detections?.length || 0),
+                    0,
+                  )}
+                </strong>
+                偵測物件
+              </span>
+            ) : (
+              <>
+                <span>
+                  <strong>
+                    {
+                      report.results.filter(
+                        (result) => result.decision === 'OK',
+                      ).length
+                    }
+                  </strong>
+                  判定 OK
+                </span>
+                <span>
+                  <strong>
+                    {
+                      report.results.filter(
+                        (result) => result.decision === 'NG',
+                      ).length
+                    }
+                  </strong>
+                  判定 NG
+                </span>
+                <span>
+                  <strong>{report.counts.unknown}</strong>無法判定
+                </span>
+              </>
+            )}
             <span>
               <strong>
                 {report.results.filter((result) => result.error).length}

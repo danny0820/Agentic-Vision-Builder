@@ -9,6 +9,8 @@ import {
   type Ref,
 } from 'react';
 import { Play, Upload, Save, CheckCircle2 } from 'lucide-react';
+import { resultLabel } from '@/lib/result-presentation';
+import DetectionDatasetInput from '@/components/detection-dataset-input';
 import TrainingJsonInput from '@/components/training-json-input';
 import ClassificationDatasetInput, {
   type ClassificationDataset,
@@ -33,7 +35,6 @@ import {
 import {
   api,
   defaultTraining,
-  decisionLabel,
   type Project,
   type Job,
   type TrainingArtifact,
@@ -154,7 +155,7 @@ export default function TrainingPanel({ ref, ...props }: Props) {
           !(project.method === 'classifier' && config.dataset_id)
         ? project.method === 'classifier'
           ? '請先在訓練資料節點上傳分類資料夾，或選擇 JSON 資料集。'
-          : '請先在訓練資料節點選擇 JSON 資料集。'
+          : '請先在訓練資料節點上傳圖片與 label 標註資料夾。'
         : null;
   const [threshold, setThreshold] = useState(initialDefaults.threshold);
   const [pixelThreshold, setPixelThreshold] = useState(
@@ -274,11 +275,13 @@ export default function TrainingPanel({ ref, ...props }: Props) {
 
   function importJson(form: FormData) {
     return action(async () => {
-      setNotice('正在匯入 JSON 訓練資料集…');
+      setNotice('正在上傳訓練資料集…');
       const result = await api<{
         dataset_path: string;
         name: string;
         image_count: number;
+        train_count?: number;
+        validation_count?: number;
       }>(
         `/projects/${project.id}/training-datasets/${project.method}`,
         'POST',
@@ -289,7 +292,9 @@ export default function TrainingPanel({ ref, ...props }: Props) {
         dataset_path: result.dataset_path,
         dataset_id: '',
       });
-      setNotice(`已匯入 ${result.name}，共 ${result.image_count} 張圖片。`);
+      setNotice(
+        `已匯入 ${result.name}，共 ${result.image_count} 張圖片。${result.train_count !== undefined ? `訓練集 ${result.train_count} 張、驗證集 ${result.validation_count} 張。` : ''}`,
+      );
     });
   }
 
@@ -576,12 +581,21 @@ export default function TrainingPanel({ ref, ...props }: Props) {
       )}
       {showDataset && project.method !== 'classifier' && (
         <CollapsibleSection title="已標註訓練資料集">
-          <TrainingJsonInput
+          <DetectionDatasetInput
+            projectId={project.id}
             datasetPath={config.dataset_path}
             disabled={locked}
+            seed={config.seed}
             onImport={importJson}
           />
-          <small>每張圖片須有物件框標註；無物件圖片使用空框清單。</small>
+          <details>
+            <summary>其他格式：使用 JSON 資料集</summary>
+            <TrainingJsonInput
+              datasetPath={config.dataset_path}
+              disabled={locked}
+              onImport={importJson}
+            />
+          </details>
         </CollapsibleSection>
       )}
       {showTraining && (
@@ -929,8 +943,11 @@ export default function TrainingPanel({ ref, ...props }: Props) {
                   >
                     <span>{r.name}</span>
                     <span>
-                      {(r.image_score ?? r.max_score)?.toFixed(4)} ·{' '}
-                      {decisionLabel(r.decision)}
+                      {project.method === 'patchcore' &&
+                      (r.image_score ?? r.max_score) !== undefined
+                        ? `${(r.image_score ?? r.max_score)?.toFixed(4)} · `
+                        : ''}
+                      {resultLabel(project.method, r)}
                     </span>
                   </button>
                 ))}

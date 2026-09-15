@@ -2,6 +2,7 @@
 /* eslint-disable next/no-img-element -- Local calibration images retain their original URLs. */
 import { useEffect, useId, useState } from 'react';
 import { X, Maximize2, Minimize2 } from 'lucide-react';
+import { resultLabel } from '@/lib/result-presentation';
 import AnomalyScoreChart from '@/components/anomaly-score-chart';
 import './calibration-preview.css';
 import {
@@ -10,12 +11,7 @@ import {
   DialogTitle,
   DialogDescription,
 } from '@/components/ui/dialog';
-import {
-  decisionLabel,
-  type Asset,
-  type Method,
-  type Result,
-} from '@/lib/inspection';
+import { type Asset, type Method, type Result } from '@/lib/inspection';
 
 export type CalibrationImage = { image: Asset; result?: Result };
 
@@ -214,7 +210,7 @@ export default function CalibrationPreview(props: Props) {
         ? 'NG'
         : 'OK'
       : hasResult
-        ? decisionLabel(sample.decision)
+        ? resultLabel(method, sample)
         : '尚未校準';
   const content = (
     <section
@@ -253,7 +249,14 @@ export default function CalibrationPreview(props: Props) {
               [
                 ['original', '原圖'],
                 ['heat', '熱圖'],
-                ['overlay', method === 'classifier' ? '模型輸入' : '判定疊圖'],
+                [
+                  'overlay',
+                  method === 'classifier'
+                    ? '模型輸入'
+                    : method === 'detector'
+                      ? '偵測框'
+                      : '判定疊圖',
+                ],
               ] as const
             )
               .filter(([value]) => value !== 'heat' || method === 'patchcore')
@@ -314,10 +317,6 @@ export default function CalibrationPreview(props: Props) {
                   {sample.predicted_class
                     ? `分類 ${sample.predicted_class}`
                     : '尚無分類結果'}
-                  {sample.confidence !== undefined &&
-                  Number.isFinite(sample.confidence)
-                    ? ` · 信心 ${(sample.confidence * 100).toFixed(1)}%`
-                    : ''}
                 </p>
               ) : (
                 <>

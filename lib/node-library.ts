@@ -197,11 +197,8 @@ function defaultData(flow: Flow, kind: Kind): InspectNode['data'] {
         ? 640
         : 256);
   const data: InspectNode['data'] = { kind, label: labels[kind], size };
-  if (augmentationKinds.has(kind)) data.augment_probability = 1;
-  if (yoloAugmentationKinds.has(kind))
-    data.augment_probability = kind === 'augment_mosaic' ? 0.5 : 0.1;
+  if (augmentationKinds.has(kind)) data.augment_probability = 0.15;
   if (kind === 'augment_hsv') {
-    data.augment_probability = 1;
     data.hsv_h = 0.015;
     data.hsv_s = 0.4;
     data.hsv_v = 0.2;

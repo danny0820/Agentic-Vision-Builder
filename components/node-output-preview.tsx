@@ -1,10 +1,12 @@
 'use client';
 import { useState } from 'react';
+import { resultLabel } from '@/lib/result-presentation';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import {
   decisionLabel,
   labels,
   type Kind,
+  type Method,
   type NodeOutput,
 } from '@/lib/inspection';
 
@@ -13,12 +15,14 @@ type PreviewImage = Pick<NodeOutput, 'image_id' | 'url' | 'kind'> &
 
 export default function NodeOutputPreview({
   kind,
+  method,
   entries,
   running,
   onClose,
   initialImageId,
 }: {
   kind: Kind;
+  method: Method;
   entries: {
     output: PreviewImage;
     name: string;
@@ -56,7 +60,11 @@ export default function NodeOutputPreview({
       </div>
       <div className="node-output-frame">
         {entry ? (
-          <OutputImage key={entry.output.url} output={entry.output} />
+          <OutputImage
+            key={entry.output.url}
+            output={entry.output}
+            method={method}
+          />
         ) : (
           <output className="node-output-empty">
             {['input', 'train_input'].includes(kind)
@@ -85,10 +93,13 @@ export default function NodeOutputPreview({
           {typeof entry.output.payload.image_score === 'number' && (
             <span>整圖分數 {entry.output.payload.image_score.toFixed(4)}</span>
           )}
-          {typeof entry.output.payload.decision === 'string' && (
-            <span>{decisionLabel(entry.output.payload.decision)}</span>
-          )}
-          {entry.output.payload.decision === 'NG' &&
+          {entry.output.payload.decision ||
+          entry.output.payload.classes ||
+          entry.output.payload.detections ? (
+            <span>{resultLabel(method, entry.output.payload)}</span>
+          ) : null}
+          {method === 'patchcore' &&
+            entry.output.payload.decision === 'NG' &&
             Array.isArray(entry.output.payload.regions) &&
             entry.output.payload.regions.length === 0 && (
               <span>整圖 NG，目前顯示條件下無定位框</span>
@@ -122,15 +133,29 @@ export default function NodeOutputPreview({
   );
 }
 
-function OutputImage({ output }: { output: PreviewImage }) {
+function OutputImage({
+  output,
+  method,
+}: {
+  output: PreviewImage;
+  method: Method;
+}) {
   const [failed, setFailed] = useState(false);
   const decision = output.payload?.decision;
   const status =
-    output.kind === 'result' && decision === 'OK'
-      ? { label: decisionLabel(decision), tone: 'OK' }
-      : output.kind === 'result' && decision === 'NG'
-        ? { label: decisionLabel(decision), tone: 'NG' }
-        : null;
+    method === 'classifier' &&
+    ['result', 'classifier', 'classification_decision'].includes(output.kind)
+      ? {
+          label: resultLabel(method, output.payload || {}),
+          tone: 'recognition',
+        }
+      : method === 'patchcore' && output.kind === 'result' && decision === 'OK'
+        ? { label: decisionLabel(decision), tone: 'OK' }
+        : method === 'patchcore' &&
+            output.kind === 'result' &&
+            decision === 'NG'
+          ? { label: decisionLabel(decision), tone: 'NG' }
+          : null;
   return !output.url ? (
     <output className="node-output-empty">此節點輸出為資料，沒有圖片</output>
   ) : failed ? (

@@ -9,7 +9,7 @@ import numpy as np
 def sample_operations(operations, rng):
     selected = []
     for operation in operations:
-        probability = operation.get('augment_probability', 1.)
+        probability = operation.get('augment_probability', .15)
         if isinstance(probability, bool) or not isinstance(probability, (int, float)) or not math.isfinite(probability) or not 0 <= probability <= 1:
             raise ValueError('擴增套用比例必須介於 0% 到 100%')
         if probability == 1 or (probability > 0 and rng.random() < probability):
