@@ -134,20 +134,14 @@ def workspace_project(project,method,mode):
 
 def inference_recipe(project,method,config):
     processing = [n for n in validate_flow(project.workflow) if n.data.kind in IMAGE_PROCESSING_KINDS]
-    flow = template(method,any(n.data.kind=='align' for n in project.workflow.nodes),'inference')
+    flow = template(method,any(n.data.kind=='align' for n in project.workflow.nodes),'inference',
+                    crop=any(n.data.kind=='crop' for n in project.workflow.nodes))
     by_kind = {n.data.kind:n.data for n in project.workflow.nodes}
     inference_draft = project.workspaces.get(f'{method}:inference')
     draft_rules = {n.data.kind:n.data for n in inference_draft.workflow.nodes} if inference_draft else {}
     rule_fields = {'classification_decision': ('normal_classes', 'confidence'),
                    'detection_filter': ('class_names', 'confidence'),
                    'detection_decision': ('expected_count',)}
-    if 'crop' not in by_kind:
-        crop_node = next(n for n in flow.nodes if n.data.kind=='crop')
-        parent = next(e.source for e in flow.edges if e.target==crop_node.id)
-        child = next(e.target for e in flow.edges if e.source==crop_node.id)
-        flow.nodes = [n for n in flow.nodes if n.id!=crop_node.id]
-        flow.edges = [e for e in flow.edges if e.source!=crop_node.id and e.target!=crop_node.id]
-        flow.edges.append(Edge(id='no-crop',source=parent,target=child))
     for node in flow.nodes:
         if node.data.kind in by_kind:
             node.data = by_kind[node.data.kind].model_copy(deep=True)
@@ -261,10 +255,11 @@ def start_training(pid,body:TrainRequest):
         config['augmentations'] = [n.data.model_dump() for n in order if n.data.kind in AUGMENTATION_KINDS]
         config['model_path'] = str(Path(path).resolve())
         config['model_signature'] = sha(path)
+        if config['device']=='auto':
+            import torch
+            config['device'] = ('cuda' if torch.cuda.is_available() else
+                                'mps' if body.method == 'patchcore' and torch.backends.mps.is_available() else 'cpu')
         if body.method!='patchcore':
-            if config['device']=='auto':
-                import torch
-                config['device'] = '0' if torch.cuda.is_available() else 'cpu'
             if config['device'] not in ('cpu','cuda','cuda:0','0'):
                 raise ValueError('分類／偵測訓練目前支援 CPU 或 CUDA GPU 0')
         all_images = api.list_images(pid)
@@ -289,6 +284,9 @@ def start_training(pid,body:TrainRequest):
         for split in ('train','validation'):
             no_leakage([i for i in samples if i.get('split')==split], [i for i in samples if i.get('split')!=split])
         no_leakage(golden_sources,samples)
+        if config['device'] == 'cuda':
+            from .gpu_selection import select_idle_gpu
+            select_idle_gpu()  # Fail before queueing; recheck after data preparation.
         recipe = inference_recipe(project,body.method,config)
         project.training = TrainingConfig.model_validate(config)
         for node in project.workflow.nodes:
@@ -359,6 +357,11 @@ def execute_training(jid,samples):
                 yield src,prepared
         if job['method']=='patchcore':
             from .patchcore import fit
+            if job['config']['device'] == 'cuda':
+                from .gpu_selection import select_idle_gpu, local_cuda_device
+                job['gpu'] = select_idle_gpu()
+                job['config']['device'] = local_cuda_device(job['gpu'])
+                api.put_job(job)
             metadata = fit((image for _,(image,_) in prepared_images()),artifact_dir,job['config'],progress,cancelled)
         else:
             from .training_data import prepare_dataset
@@ -383,8 +386,14 @@ def execute_training(jid,samples):
                 cv2.imwrite(str(path),image)
                 dataset_samples.append({'image_path':str(path),'split':src['split'],'target':ann})
             dataset = prepare_dataset(job['method'],dataset_samples,directory/'dataset',job['config'])
+            from .gpu_selection import select_idle_gpu, worker_environment
+            if job['config']['device'] == 'cuda':
+                job['gpu'] = select_idle_gpu()
+                job['config']['device'] = '0'
+                api.put_job(job)
             output = directory/'worker'
             request = {'method':job['method'],'dataset':dataset,'config':job['config'],'output_dir':str(output),
+                       'gpu':job.get('gpu'),
                        'progress_path':str(directory/'progress.json'),'cancel_path':str(directory/'cancel'),
                        'parent_identity':capture_identity(os.getpid()),
                        'worker_identity_path':str(directory/'worker_identity.json')}
@@ -394,7 +403,7 @@ def execute_training(jid,samples):
                 try:
                     process = subprocess.Popen([sys.executable,'-m','backend.training_worker','--request',str(directory/'request.json')],
                                                cwd=Path(__file__).resolve().parents[1],stdout=log,stderr=subprocess.STDOUT,
-                                               creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),env={**os.environ,'PYTHONUTF8':'1','PYTHONIOENCODING':'utf-8'})
+                                               creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),env=worker_environment(job.get('gpu')))
                     job['worker_pid'] = process.pid
                     try:
                         job['worker_identity'] = capture_identity(process.pid)
@@ -433,6 +442,10 @@ def execute_training(jid,samples):
             metadata['checkpoint_sha256'] = sha(artifact_dir/'model.pt')
             metadata['checkpoint_path'] = str(artifact_dir/'model.pt')
             metadata['dataset'] = dataset
+            if job.get('gpu'):
+                from .gpu_selection import local_cuda_device
+                # cuda:0 is worker-local; calibration/inference run in the API.
+                job['config']['device'] = local_cuda_device(job['gpu'])
         with api.lock:
             if cancelled():
                 raise InterruptedError('已取消')

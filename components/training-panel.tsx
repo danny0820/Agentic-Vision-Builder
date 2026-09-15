@@ -17,6 +17,7 @@ import ClassificationDatasetInput, {
 } from '@/components/classification-dataset-input';
 import NodeOutputAnchor from '@/components/node-output-anchor';
 import CalibrationPreview from '@/components/calibration-preview';
+import ConfidenceControl from '@/components/confidence-control';
 import { Choice } from '@/components/inspection-controls';
 import StudioButton from '@/components/studio-button';
 import CollapsibleSection from '@/components/collapsible-section';
@@ -162,39 +163,22 @@ export default function TrainingPanel({ ref, ...props }: Props) {
     initialDefaults.pixel_threshold,
   );
   const [minArea, setMinArea] = useState(initialDefaults.min_area);
-  const [normalClasses, setNormalClasses] = useState(
-    initialDefaults.normal_classes.join(', '),
-  );
-  const [classNames, setClassNames] = useState(
-    initialDefaults.class_names.join(', '),
-  );
   const [confidence, setConfidence] = useState(initialDefaults.confidence);
-  const [expectedCount, setExpectedCount] = useState(
-    initialDefaults.expected_count,
-  );
-  const [decisionEnabled, setDecisionEnabled] = useState(
-    initialDefaults.decision_enabled,
-  );
   const [versionName, setVersionName] = useState('');
   const [report, setReport] = useState<Report | null>(
     persisted?.report || null,
   );
   const [selectedImage, setSelectedImage] = useState('');
   const locked = props.disabled || busy;
-  const list = (text: string) =>
-    text
-      .split(',')
-      .map((v) => v.trim())
-      .filter(Boolean);
   const rules = {
     threshold,
     pixel_threshold: pixelThreshold,
     min_area: minArea,
-    normal_classes: list(normalClasses),
+    normal_classes: initialDefaults.normal_classes,
     confidence,
-    class_names: list(classNames),
-    expected_count: expectedCount,
-    decision_enabled: decisionEnabled,
+    class_names: initialDefaults.class_names,
+    expected_count: initialDefaults.expected_count,
+    decision_enabled: initialDefaults.decision_enabled,
   };
   const rulesKey = JSON.stringify(rules);
   const loadedRuleSource = useRef({ artifactId: artifact?.id || '', rulesKey });
@@ -219,7 +203,7 @@ export default function TrainingPanel({ ref, ...props }: Props) {
     persisted?.job_id === calibrationJobId &&
     persisted.artifact_id === artifact?.id &&
     !!matchesPersistedRules;
-  const noQuality = project.method !== 'patchcore' && !decisionEnabled;
+  const noQuality = project.method !== 'patchcore';
   const canPublish =
     artifact?.status === 'ready' &&
     (calibrated || (noQuality && !artifact.imported));
@@ -340,9 +324,7 @@ export default function TrainingPanel({ ref, ...props }: Props) {
     }
     if (!canPublish) {
       reveal(calibrationSection.current);
-      throw Error(
-        '請先執行校準集，確認結果並按「保存校準與品質規則」，再保存檢測版本。',
-      );
+      throw Error('請先執行校準集，確認結果並保存設定，再保存檢測版本。');
     }
     if (!versionName.trim()) {
       setNotice('請輸入版本名稱，再按「保存檢測版本」。');
@@ -414,11 +396,7 @@ export default function TrainingPanel({ ref, ...props }: Props) {
     setThreshold(next.threshold);
     setPixelThreshold(next.pixel_threshold);
     setMinArea(next.min_area);
-    setNormalClasses(next.normal_classes.join(', '));
-    setClassNames(next.class_names.join(', '));
     setConfidence(next.confidence);
-    setExpectedCount(next.expected_count);
-    setDecisionEnabled(next.decision_enabled);
   }
   const restoreLoadedArtifact = useEffectEvent((value: string) =>
     restoreArtifact(value),
@@ -509,6 +487,8 @@ export default function TrainingPanel({ ref, ...props }: Props) {
               threshold={threshold}
               pixelThreshold={pixelThreshold}
               minArea={minArea}
+              confidence={confidence}
+              onConfidence={setConfidence}
               onThreshold={setThreshold}
               onPixelThreshold={setPixelThreshold}
               onMinArea={setMinArea}
@@ -640,7 +620,7 @@ export default function TrainingPanel({ ref, ...props }: Props) {
                     onChange={(v) => update('device', v)}
                     options={[
                       { value: 'cpu', label: 'CPU' },
-                      { value: 'cuda', label: 'CUDA GPU' },
+                      { value: 'cuda', label: 'GPU（自動選擇空閒卡）' },
                     ]}
                   />
                 </label>
@@ -779,7 +759,12 @@ export default function TrainingPanel({ ref, ...props }: Props) {
         </CollapsibleSection>
       )}
       {selectedKind === 'validation' && (
-        <CollapsibleSection ref={calibrationSection} title="品質規則與校準">
+        <CollapsibleSection
+          ref={calibrationSection}
+          title={
+            project.method === 'patchcore' ? '品質規則與校準' : '信心設定與預覽'
+          }
+        >
           <div className="toolbar">
             <StudioButton
               className="primary"
@@ -832,71 +817,15 @@ export default function TrainingPanel({ ref, ...props }: Props) {
           >
             {project.method === 'patchcore'
               ? '檢視圖片與調整門檻'
-              : '檢視校準圖片'}
+              : '檢視圖片與調整信心'}
           </StudioButton>
           {project.method !== 'patchcore' && (
             <>
-              <label className="operation-checkbox">
-                <input
-                  type="checkbox"
-                  checked={decisionEnabled}
-                  disabled={locked}
-                  onChange={(e) => setDecisionEnabled(e.target.checked)}
-                />
-                啟用 OK／NG 品質判定
-              </label>
-              <label>
-                最低信心
-                <input
-                  type="number"
-                  min="0"
-                  max="1"
-                  step="0.01"
-                  value={confidence}
-                  disabled={locked}
-                  onChange={(e) => setConfidence(Number(e.target.value))}
-                />
-              </label>
-              {project.method === 'classifier' ? (
-                <label>
-                  合格類別（逗號分隔）
-                  <input
-                    value={normalClasses}
-                    disabled={locked}
-                    onChange={(e) => setNormalClasses(e.target.value)}
-                  />
-                </label>
-              ) : (
-                <>
-                  <label>
-                    保留物件類別（留空保留全部）
-                    <input
-                      value={classNames}
-                      disabled={locked}
-                      onChange={(e) => setClassNames(e.target.value)}
-                    />
-                  </label>
-                  <label>
-                    預期物件數量
-                    <input
-                      type="number"
-                      min="-1"
-                      max="10000"
-                      value={expectedCount}
-                      disabled={locked}
-                      onChange={(e) => setExpectedCount(Number(e.target.value))}
-                    />
-                    <small>
-                      -1：出現任一保留物件即 NG；0 以上：總數相同才 OK。
-                    </small>
-                  </label>
-                </>
-              )}
-              {noQuality && (
-                <p className="notice">
-                  僅保存辨識版本，Inference 會顯示 UNSCORED，不進行品質判定。
-                </p>
-              )}
+              <ConfidenceControl
+                value={confidence}
+                disabled={locked}
+                onChange={setConfidence}
+              />
             </>
           )}
           <StudioButton
@@ -913,7 +842,9 @@ export default function TrainingPanel({ ref, ...props }: Props) {
                 已完成 {report.results.length} 張校準檢測。
                 {project.method === 'patchcore'
                   ? '請確認分數、熱圖及判定後保存規則。'
-                  : '請確認辨識結果與品質判定後保存規則。'}
+                  : noQuality
+                    ? '請調整信心、確認辨識結果後保存設定。'
+                    : '請確認辨識結果與品質判定後保存規則。'}
               </p>
               {project.method === 'patchcore' &&
                 scoreGroups.some((group) => group.count > 0) &&
@@ -970,12 +901,12 @@ export default function TrainingPanel({ ref, ...props }: Props) {
                   (j) => j.id === calibrationJobId,
                 );
                 if (savedJob) props.onJob(savedJob);
-                setNotice('校準與品質規則已保存，可建立檢測版本。');
+                setNotice('校準設定已保存，可建立檢測版本。');
               })
             }
           >
             <Save size={16} />
-            保存校準與品質規則
+            {noQuality ? '保存信心設定' : '保存校準與品質規則'}
           </StudioButton>
           {calibrated && (
             <p className="muted">

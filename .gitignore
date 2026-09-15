@@ -46,3 +46,17 @@ __pycache__/
 .pytest_cache/
 *.tsbuildinfo
 !.env.example
+
+# Private datasets, model weights and credentials
+/transistor/
+/datasets/
+/backups/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.sqlite
+*.sqlite3
+*.key
+*.p12
+*.pfx

@@ -25,10 +25,12 @@ def resolve_device(value):
     value = str(value)
     if value in ('cuda', '0'):
         value = 'cuda:0'
-    if value not in ('cpu', 'cuda:0'):
-        raise ValueError('分類訓練僅支援 CPU 或 CUDA GPU 0')
+    if value != 'cpu' and not (value.startswith('cuda:') and value[5:].isdigit()):
+        raise ValueError('分類模型僅支援 CPU 或單一 CUDA GPU')
     if value.startswith('cuda') and not torch.cuda.is_available():
         raise ValueError('已指定 CUDA，但目前無可用 CUDA 裝置；不會自動改用 CPU')
+    if value.startswith('cuda:') and int(value[5:]) >= torch.cuda.device_count():
+        raise ValueError('指定的 CUDA GPU 對目前程序不可見')
     return torch.device(value)
 
 

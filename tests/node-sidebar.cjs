@@ -98,6 +98,13 @@ for (const kind of [
 }
 
 const calibration = render('validation');
+for (const method of ['classifier', 'detector']) {
+  const simple = render('validation', { project: { ...project, method } });
+  assert.match(simple, /最低信心/);
+  assert.doesNotMatch(simple, /進階設定（選用）|啟用 OK／NG|保留物件類別/);
+  assert.doesNotMatch(simple, /合格類別（逗號分隔）|預期物件數量/);
+  assert.match(simple, /保存信心設定/);
+}
 const agentDetectorCalibration = render('validation', {
   project: {
     ...project,
@@ -115,11 +122,21 @@ const agentDetectorCalibration = render('validation', {
     },
   },
 });
-assert.match(
-  agentDetectorCalibration,
-  /保留物件類別[^<]*<input[^>]*value="screw"/,
-);
-assert.match(agentDetectorCalibration, /預期物件數量<input[^>]*value="4"/);
+assert.doesNotMatch(agentDetectorCalibration, /保留物件類別/);
+assert.doesNotMatch(agentDetectorCalibration, /預期物件數量/);
+const savedQuality = render('validation', {
+  project: {
+    ...project,
+    method: 'detector',
+    calibration: {
+      method: 'detector',
+      artifact_id: 'saved-model',
+      rules: { decision_enabled: true, expected_count: 4 },
+    },
+  },
+});
+assert.doesNotMatch(savedQuality, /預期物件數量|啟用 OK／NG/);
+assert.match(savedQuality, /保存信心設定/);
 assert.match(calibration, /校準圖片/);
 assert.doesNotMatch(calibration, /訓練結果|metadata-json/);
 assert.doesNotMatch(calibration, /training-artifact|選擇產物/);
@@ -267,6 +284,8 @@ const previewProps = {
   threshold: 8,
   pixelThreshold: 4,
   minArea: 3,
+  confidence: 0.25,
+  onConfidence: noop,
   onSelect: noop,
   onThreshold: noop,
   onPixelThreshold: noop,
@@ -318,9 +337,10 @@ const classifierPreview = renderPreview({
   ],
 });
 assert.match(classifierPreview, /分類 scratch/);
-assert.doesNotMatch(classifierPreview, /信心|93\.0%/);
+assert.match(classifierPreview, /93\.0%/);
+assert.match(classifierPreview, /aria-label="最低信心滑桿"/);
 assert.match(classifierPreview, /src="\/classifier-input.png"/);
-assert.doesNotMatch(classifierPreview, /熱圖|異常分數|門檻|分数分布/);
+assert.doesNotMatch(classifierPreview, /熱圖|異常分數|整圖異常門檻|分数分布/);
 
 const detectorResult = {
   image_id: 'a',
@@ -353,7 +373,7 @@ assert.match(detectorPreview, /viewBox="0 0 640 320"/);
 assert.match(detectorPreview, /<rect x="32" y="48" width="160" height="64"/);
 assert.doesNotMatch(
   detectorPreview,
-  /stale-detector-overlay|熱圖|異常分數|門檻/,
+  /stale-detector-overlay|熱圖|異常分數|異常門檻/,
 );
 const filteredDetector = renderDetector({
   ...detectorResult,
@@ -479,6 +499,10 @@ const classResult = {
   confidence: 0.973,
 };
 assert.equal(resultLabel('classifier', classResult), 'scratch');
+assert.equal(
+  resultLabel('classifier', { ...classResult, confidence_passed: false }),
+  '低於信心門檻',
+);
 assert.equal(
   resultLabel('classifier', {
     classes: [

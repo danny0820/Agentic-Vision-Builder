@@ -37,6 +37,39 @@ const template = chain([
   ['validate', 'validation'],
   ['publish', 'publish'],
 ]);
+for (const model of ['train_classifier', 'train_detector']) {
+  const noCrop = chain([
+    ['source', 'train_input'],
+    ['pre', 'preprocess'],
+    ['model', model],
+    ['validate', 'validation'],
+    ['publish', 'publish'],
+  ]);
+  const oldRecipe = chain([
+    ['input', 'input'],
+    ['source', 'crop'],
+    ['adjust', 'image_adjust'],
+    ['pre', 'preprocess'],
+    ['model', model === 'train_classifier' ? 'classifier' : 'detector'],
+  ]);
+  const restored = restoreTrainingProcessing(noCrop, oldRecipe);
+  assert.deepEqual(
+    order(restored).map((node) => node.data.kind),
+    [
+      'train_input',
+      'crop',
+      'image_adjust',
+      'preprocess',
+      model,
+      'validation',
+      'publish',
+    ],
+  );
+  assert.equal(
+    new Set(restored.nodes.map((node) => node.id)).size,
+    restored.nodes.length,
+  );
+}
 template.edges[2] = {
   ...template.edges[2],
   targetHandle: 'image',
@@ -176,6 +209,7 @@ assert.deepEqual(
   [
     'train_input',
     'align',
+    'crop',
     'image_adjust',
     'denoise',
     'image_adjust',

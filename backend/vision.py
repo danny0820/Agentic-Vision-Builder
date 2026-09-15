@@ -135,6 +135,7 @@ def apply_quality(value, node):
             raise ValueError('合格類別名稱與模型類別不符，請先查看分類輸出')
         top = max(value['classes'], key=lambda c:c['confidence'])
         result = {**value, 'predicted_class':top['name'], 'confidence':top['confidence'],
+                  'confidence_passed':top['confidence'] >= node.data.confidence,
                   'decision':'UNKNOWN' if top['confidence'] < node.data.confidence else ('OK' if top['name'] in node.data.normal_classes else 'NG')}
     if not node.data.decision_enabled:
         result.update(decision='UNSCORED', note='僅辨識，未啟用品質判定')

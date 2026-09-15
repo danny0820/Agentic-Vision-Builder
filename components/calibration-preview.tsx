@@ -4,6 +4,7 @@ import { useEffect, useId, useState } from 'react';
 import { X, Maximize2, Minimize2 } from 'lucide-react';
 import { resultLabel } from '@/lib/result-presentation';
 import AnomalyScoreChart from '@/components/anomaly-score-chart';
+import ConfidenceControl from '@/components/confidence-control';
 import './calibration-preview.css';
 import {
   Dialog,
@@ -147,6 +148,8 @@ type Props = {
   threshold: number;
   pixelThreshold: number;
   minArea: number;
+  confidence: number;
+  onConfidence: (value: number) => void;
   onThreshold: (value: number) => void;
   onPixelThreshold: (value: number) => void;
   onMinArea: (value: number) => void;
@@ -202,7 +205,8 @@ export default function CalibrationPreview(props: Props) {
         ? overlay
         : entry?.image.url;
   const imageScore = sample?.image_score ?? sample?.max_score;
-  const title = method === 'patchcore' ? '校準圖片與門檻' : '校準圖片與判定';
+  const title =
+    method === 'patchcore' ? '校準圖片與門檻' : '信心門檻與辨識預覽';
   const decision = sample?.error
     ? '錯誤'
     : method === 'patchcore' && hasResult && imageScore !== undefined
@@ -237,9 +241,7 @@ export default function CalibrationPreview(props: Props) {
           </button>
         </div>
       </div>
-      <div
-        className={`calibration-review-grid ${method === 'patchcore' ? 'has-thresholds' : ''}`}
-      >
+      <div className="calibration-review-grid has-thresholds">
         <div className="calibration-visual">
           <div
             className="calibration-view-options"
@@ -314,9 +316,13 @@ export default function CalibrationPreview(props: Props) {
             <div className="calibration-recognition" aria-label="校準辨識結果">
               {method === 'classifier' ? (
                 <p>
-                  {sample.predicted_class
-                    ? `分類 ${sample.predicted_class}`
-                    : '尚無分類結果'}
+                  {sample.confidence_passed === false
+                    ? '低於信心門檻'
+                    : sample.predicted_class
+                      ? `分類 ${sample.predicted_class}`
+                      : '尚無分類結果'}
+                  {sample.confidence !== undefined &&
+                    ` · ${(sample.confidence * 100).toFixed(1)}%`}
                 </p>
               ) : (
                 <>
@@ -352,6 +358,20 @@ export default function CalibrationPreview(props: Props) {
             ))}
           </div>
         </div>
+        {method !== 'patchcore' && (
+          <div className="calibration-controls">
+            <ConfidenceControl
+              value={props.confidence}
+              disabled={props.disabled || !ready}
+              onChange={props.onConfidence}
+            />
+            <p className="muted calibration-hint">
+              {ready
+                ? '調整信心門檻即可更新辨識結果，完成後請保存設定。'
+                : '執行校準集後即可調整信心門檻並查看結果。'}
+            </p>
+          </div>
+        )}
         {method === 'patchcore' && (
           <div className="calibration-controls">
             <AnomalyScoreChart

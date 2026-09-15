@@ -6,7 +6,7 @@
 	}
 }
 
-https://140.113.164.135 {
+{$INSPECTFLOW_PUBLIC_URL} {
 	tls {
 		issuer acme {
 			dir https://acme-v02.api.letsencrypt.org/directory
@@ -14,5 +14,13 @@ https://140.113.164.135 {
 		}
 	}
 	encode zstd gzip
-	reverse_proxy 127.0.0.1:5173
+	# Stream uploads directly to FastAPI; Vinext rewrites time out after 30s.
+	handle /api/* {
+		reverse_proxy 127.0.0.1:8000 {
+			header_up Host {upstream_hostport}
+		}
+	}
+	handle {
+		reverse_proxy 127.0.0.1:5173
+	}
 }

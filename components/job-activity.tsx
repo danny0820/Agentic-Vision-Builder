@@ -48,6 +48,11 @@ export default function JobActivity({ job }: { job: Job }) {
         value={progress ?? 0}
         aria-label={job.kind === 'training' ? '目前訓練階段進度' : '檢測進度'}
       />
+      {job.gpu && (
+        <p className="text-xs text-muted-foreground">
+          訓練 GPU {job.gpu.index} · {job.gpu.name}
+        </p>
+      )}
     </div>
   );
 }

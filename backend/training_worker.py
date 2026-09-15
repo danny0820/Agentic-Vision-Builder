@@ -109,6 +109,9 @@ def run_training(request):
     try:
         check_cancel()
         method, config, dataset = validate_request(request)
+        if request.get('gpu'):
+            from .gpu_selection import ensure_gpu_idle
+            ensure_gpu_idle(request['gpu']['uuid'])
         epochs = config.get('epochs', 50)
         progress('loading_model')
         if method == 'classifier':

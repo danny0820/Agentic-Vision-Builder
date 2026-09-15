@@ -11,7 +11,7 @@ from backend.training_data import prepare_dataset
 
 
 def augmented_flow(method, mode='train', before='train_classifier'):
-    flow = template(method, False, mode)
+    flow = template(method, False, mode, crop=True) if before == 'crop' else template(method, False, mode)
     target = next(n for n in flow.nodes if n.data.kind == before)
     edge = next(e for e in flow.edges if e.target == target.id)
     aug = Node(id='augment', data=NodeData(kind='augment_flip'))

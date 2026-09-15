@@ -69,7 +69,7 @@ def test_processing_parameters_reject_unsafe_or_ambiguous_values(kind, field, va
     ('classifier', False), ('classification_decision', False), ('result', False),
 ])
 def test_processing_cannot_precede_geometry_or_follow_model_preprocessing(target_kind, alignment):
-    flow = template('classifier', alignment)
+    flow = template('classifier', alignment, crop=target_kind == 'crop')
     if target_kind == 'input':
         processor = Node(id='first', data=NodeData(kind='grayscale'))
         flow.nodes.append(processor)
@@ -112,7 +112,7 @@ def test_real_processing_outputs_and_training_previews_match_inference(data):
         lab[:, :, 0] = cv2.createCLAHE(clipLimit=3, tileGridSize=(4, 4)).apply(lab[:, :, 0])
         expected = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
     project = Project(method='classifier', mode='train',
-                      workflow=insert_before(template('classifier', mode='train'), 'preprocess', [data]),
+                      workflow=insert_before(template('classifier', mode='train', crop=True), 'preprocess', [data]),
                       roi=Rect(x=.25, y=.25, w=.5, h=.5))
     previews = {}
     prepared, offset = prepare_image(project, image, on_node=lambda node, preview, trace:
@@ -162,7 +162,7 @@ def test_frozen_inference_recipe_preserves_repeated_processing_and_invalidates_o
 
 
 def test_freezing_recipe_avoids_generated_node_and_edge_id_collisions():
-    flow = insert_before(template('classifier', mode='train'), 'preprocess', [
+    flow = insert_before(template('classifier', mode='train', crop=True), 'preprocess', [
         {'kind': 'image_adjust', 'brightness': 20}, {'kind': 'grayscale'},
     ])
     replacements = {'n3': 'train-model', 'processing-0': 'n3'}

@@ -135,6 +135,7 @@ export type Result = {
   image_score?: number;
   predicted_class?: string;
   confidence?: number;
+  confidence_passed?: boolean;
   classes?: { name: string; confidence: number }[];
   detections?: {
     name: string;
@@ -164,6 +165,7 @@ export type Result = {
   }[];
 };
 export type Job = {
+  gpu?: { index: number; uuid: string; name: string };
   calibration?: Project['calibration'];
   current_node_id?: string | null;
   current_node_kind?: Kind | null;
@@ -363,13 +365,25 @@ export async function api<T>(
     options.body = body instanceof FormData ? body : JSON.stringify(body);
   const res = await fetch('/api' + path, options);
   if (!res.ok) {
-    const data = (await res
-      .json()
-      .catch(() => ({ detail: '服務暫時無法連線' }))) as { detail?: unknown };
-    throw new Error(
-      typeof data.detail === 'string'
+    const fallback =
+      res.status === 504
+        ? '請求逾時，資料上傳或處理未能及時完成，請稍後重試。'
+        : res.status === 413
+          ? '上傳資料過大，請減少檔案數量或大小後重試。'
+          : res.status === 502 || res.status === 503
+            ? '服務暫時無法連線，請稍後重試。'
+            : `請求失敗（HTTP ${res.status}），請稍後重試。`;
+    const data: unknown = await res.json().catch(() => null);
+    const detail =
+      data && typeof data === 'object' && 'detail' in data
         ? data.detail
-        : JSON.stringify(data.detail),
+        : undefined;
+    throw new Error(
+      typeof detail === 'string'
+        ? detail || fallback
+        : detail == null
+          ? fallback
+          : JSON.stringify(detail),
     );
   }
   return res.json();

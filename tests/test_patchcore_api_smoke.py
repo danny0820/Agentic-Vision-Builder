@@ -27,7 +27,7 @@ def test_real_patchcore_train_calibrate_publish_inference(workspace, monkeypatch
     monkeypatch.setattr(api, 'put_job', track_progress)
     trained = wait_job(client, client.post(f'/api/projects/{pid}/train', json={
         'method': 'patchcore', 'config': {'model_path': str(weights), 'size': 64,
-                                        'coreset_ratio': .25, 'device': 'cpu'},
+                                        'coreset_ratio': .25, 'device': os.getenv('INSPECTFLOW_SMOKE_DEVICE', 'cpu')},
     }), timeout=120)
     assert trained['status'] == 'completed', trained
     build_id = next(n['id'] for n in trained['snapshot']['workflow']['nodes']

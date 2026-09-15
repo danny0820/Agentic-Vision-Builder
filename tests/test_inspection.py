@@ -204,13 +204,13 @@ def test_missing_version_rejected_after_valid_upstream_preview(monkeypatch):
     monkeypatch.delenv('CLASSIFIER_MODEL_PATH',raising=False)
     p=new_demo();pid=p['id'];p['golden_id']=None;p.update(method='classifier',mode='inference');p['workflow']=template('classifier').model_dump()
     client.put('/api/projects/'+pid,json=p)
-    r=client.post(f'/api/projects/{pid}/run',json={'target_id':'n2','image_id':p['images'][1]['id']})
+    r=client.post(f'/api/projects/{pid}/run',json={'target_id':'n1','image_id':p['images'][1]['id']})
     assert r.status_code==200,r.text
     job=wait_job(r.json()['id'])
     assert job['status']=='completed'
-    assert [o['kind'] for o in job['node_outputs']]==['input','crop','preprocess']
+    assert [o['kind'] for o in job['node_outputs']]==['input','preprocess']
     jobs_before=client.get(f'/api/projects/{pid}').json()['jobs']
-    denied=client.post(f'/api/projects/{pid}/run',json={'target_id':'n3','image_id':p['images'][1]['id']})
+    denied=client.post(f'/api/projects/{pid}/run',json={'target_id':'n2','image_id':p['images'][1]['id']})
     assert denied.status_code==422 and '版本' in denied.text
     assert client.get(f'/api/projects/{pid}').json()['jobs']==jobs_before
     assert client.get(job['node_outputs'][-1]['url']).status_code==200
@@ -219,7 +219,7 @@ def test_missing_version_rejected_after_valid_upstream_preview(monkeypatch):
 @pytest.mark.parametrize('target,kinds', [('n1',['input','crop']), ('n2',['input','crop','preprocess'])])
 def test_dataset_node_run_replays_connected_ancestors_with_shared_roi(target,kinds):
     p=new_demo();pid=p['id']
-    p.update(method='classifier',mode='inference');p['workflow']=template('classifier').model_dump()
+    p.update(method='classifier',mode='inference');p['workflow']=template('classifier',crop=True).model_dump()
     # Execution follows edges, not array order or downstream model readiness.
     p['workflow']['nodes'].reverse()
     p['workflow']['edges'].reverse()
@@ -266,7 +266,7 @@ def test_supervised_decisions_and_original_coordinates(monkeypatch):
     monkeypatch.setattr(supervised,'predict',lambda *args, **kwargs:{'detections':[
         {'bbox':[0.,0.,128.,128.],'name':'scratch','confidence':.9},
         {'bbox':[1.,1.,10.,10.],'name':'dust','confidence':.1}]})
-    p=Project(workflow=template('detector'),roi=Rect(x=.25,y=.2,w=.5,h=.6))
+    p=Project(workflow=template('detector',crop=True),roi=Rect(x=.25,y=.2,w=.5,h=.6))
     next(n for n in p.workflow.nodes if n.data.kind=='preprocess').data.size=256
     resource={'model_path':'test-only.pt','config':{}}
     _,_,meta=run_image(p,None,image,model_resource=resource)

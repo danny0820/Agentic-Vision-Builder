@@ -148,7 +148,7 @@ def numerical_patchcore(workspace, tmp_path, monkeypatch):
     def make():
         pid = good(client.post('/api/projects', json={'name': '生命週期測試'}))['id']
         ids = add_samples(pid)
-        switch(client, pid, 'patchcore', 'train', training={'model_path': str(weights), 'size': 64},
+        switch(client, pid, 'patchcore', 'train', training={'model_path': str(weights), 'size': 64, 'device': 'cpu'},
                roi={'x': .125, 'y': .125, 'w': .75, 'h': .75})
         training = wait_job(client, client.post(f'/api/projects/{pid}/train', json={'method': 'patchcore'}))
         assert training['status'] == 'completed', training

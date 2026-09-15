@@ -66,7 +66,7 @@ def _classification(rows):
     abstained = 0
     for row in labeled:
         predicted = row.get('predicted_class')
-        if _failed(row) or not isinstance(predicted, str) or not predicted.strip():
+        if _failed(row) or row.get('confidence_passed') is False or not isinstance(predicted, str) or not predicted.strip():
             abstained += 1
             continue
         confusion[row['actual_class']][predicted] += 1

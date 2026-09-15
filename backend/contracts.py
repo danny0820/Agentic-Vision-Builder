@@ -202,12 +202,14 @@ LABELS = {
 }
 
 
-def template(method='patchcore', align=False, mode='inference'):
+def template(method='patchcore', align=False, mode='inference', crop=None):
     if method not in ('patchcore', 'classifier', 'detector', 'pixel_compare'):
         raise ValueError('不支援此方法；舊 DINOv3 流程需轉換為 PatchCore')
     if mode == 'train' and method == 'pixel_compare':
         raise ValueError('像素差異只供非 AI 影像練習')
-    prefix = ['train_input' if mode == 'train' else 'input'] + (['align'] if align else []) + ['crop']
+    if crop is None:
+        crop = method not in ('classifier', 'detector')
+    prefix = ['train_input' if mode == 'train' else 'input'] + (['align'] if align else []) + (['crop'] if crop else [])
     if method != 'pixel_compare':
         prefix += ['preprocess']
     if mode == 'train':
@@ -329,7 +331,7 @@ def validate_flow(flow: Workflow, executable=False, target_id=None, _bank_connec
     for method in ('patchcore', 'classifier', 'detector', 'pixel_compare'):
         if mode == 'train' and method == 'pixel_compare':
             continue
-        sample = template(method, 'align' in kinds, mode)
+        sample = template(method, 'align' in kinds, mode, crop='crop' in kinds)
         chain = [n.data.kind for n in sample.nodes if not (mode == 'inference' and n.data.kind == 'memory_bank')]
         if 'crop' not in kinds:
             chain = [k for k in chain if k != 'crop']

@@ -7,6 +7,29 @@ from backend.contracts import Edge, Project, Rect, Workflow, fingerprint, templa
 from backend.vision import NotReady, prepare_image, run_image
 
 
+@pytest.mark.parametrize('method', ['classifier', 'detector'])
+@pytest.mark.parametrize('mode', ['train', 'inference'])
+def test_supervised_defaults_use_full_image(method, mode):
+    flow = template(method, mode=mode)
+    assert 'crop' not in [node.data.kind for node in validate_flow(flow)]
+    project = Project(method=method, mode=mode, workflow=flow,
+                      roi=Rect(x=.25, y=.25, w=.5, h=.5))
+    image = np.zeros((30, 50, 3), np.uint8)
+    prepared, offset = prepare_image(project, image, None)
+    assert prepared.shape == image.shape
+    assert offset == (0, 0)
+
+
+@pytest.mark.parametrize('method', ['classifier', 'detector'])
+@pytest.mark.parametrize('crop_enabled', [False, True])
+def test_supervised_inference_recipe_preserves_optional_crop(method, crop_enabled):
+    from backend.lifecycle import inference_recipe
+    training = template(method, mode='train', crop=crop_enabled)
+    project = Project(method=method, mode='train', workflow=training)
+    recipe = inference_recipe(project, method, project.training.model_dump())
+    assert ('crop' in [node.data.kind for node in validate_flow(recipe.workflow)]) is crop_enabled
+
+
 def legacy_patchcore_flow():
     kinds = ['train_input', 'crop', 'preprocess', 'feature_extract', 'coreset',
              'memory_bank', 'validation', 'publish']

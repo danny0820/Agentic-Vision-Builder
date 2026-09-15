@@ -20,12 +20,12 @@ const project = {
   },
 };
 const initial = calibrationRuleDefaults(project);
-assert.equal(initial.expected_count, 4);
-assert.deepEqual(initial.class_names, ['screw']);
+assert.equal(initial.expected_count, -1);
+assert.deepEqual(initial.class_names, []);
 assert.equal(initial.confidence, 0.6);
 assert.equal(initial.threshold, 0.5);
 assert.equal(initial.pixel_threshold, 0.4);
-assert.equal(initial.decision_enabled, true);
+assert.equal(initial.decision_enabled, false);
 
 const artifact = {
   method: 'detector',
@@ -36,13 +36,23 @@ const artifact = {
     ]),
   },
 };
-assert.equal(calibrationRuleDefaults(project, artifact).expected_count, 6);
-assert.deepEqual(calibrationRuleDefaults(project, artifact).class_names, [
-  'bolt',
-]);
-assert.equal(calibrationRuleDefaults(project, artifact).decision_enabled, true);
+assert.equal(calibrationRuleDefaults(project, artifact).expected_count, -1);
+assert.deepEqual(calibrationRuleDefaults(project, artifact).class_names, []);
+assert.equal(
+  calibrationRuleDefaults(project, artifact).decision_enabled,
+  false,
+);
+assert.equal(
+  calibrationRuleDefaults(project, artifact, { decision_enabled: true })
+    .decision_enabled,
+  false,
+);
+assert.equal(
+  calibrationRuleDefaults({ ...project, method: 'patchcore' }).decision_enabled,
+  true,
+);
 const saved = {
-  expected_count: 0,
+  expected_count: -1,
   class_names: [],
   confidence: 0,
   decision_enabled: false,
@@ -53,7 +63,7 @@ for (const [key, value] of Object.entries(saved))
 assert.equal(
   calibrationRuleDefaults(project, { ...artifact, method: 'classifier' })
     .expected_count,
-  4,
+  -1,
 );
 assert.equal(
   calibrationRuleDefaults({ ...project, workspaces: {} }).expected_count,
@@ -74,7 +84,23 @@ const classifier = {
     },
   },
 };
-assert.deepEqual(calibrationRuleDefaults(classifier).normal_classes, ['good']);
+assert.deepEqual(calibrationRuleDefaults(classifier).normal_classes, []);
 assert.equal(calibrationRuleDefaults(classifier).confidence, 0.85);
 assert.equal(calibrationRuleDefaults(classifier).expected_count, -1);
+assert.equal(calibrationRuleDefaults(classifier).decision_enabled, false);
 console.log('Calibration rule inheritance checks passed');
+
+for (const method of ['classifier', 'detector']) {
+  const legacy = calibrationRuleDefaults({ ...project, method }, undefined, {
+    confidence: 0.73,
+    decision_enabled: true,
+    normal_classes: ['good'],
+    class_names: ['screw'],
+    expected_count: 4,
+  });
+  assert.equal(legacy.confidence, 0.73);
+  assert.equal(legacy.decision_enabled, false);
+  assert.deepEqual(legacy.normal_classes, []);
+  assert.deepEqual(legacy.class_names, []);
+  assert.equal(legacy.expected_count, -1);
+}

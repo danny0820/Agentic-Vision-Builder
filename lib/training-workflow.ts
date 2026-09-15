@@ -59,6 +59,9 @@ export function restoreTrainingProcessing(template: Flow, recipe: Flow): Flow {
   const removeCrop =
     !recipe.nodes.some((node) => node.data.kind === 'crop') &&
     template.nodes.some((node) => node.data.kind === 'crop');
+  const savedCrop = recipe.nodes.find((node) => node.data.kind === 'crop');
+  const addCrop =
+    savedCrop && !template.nodes.some((node) => node.data.kind === 'crop');
   const processors = recipe.nodes.some((node) =>
     processingKinds.has(node.data.kind),
   )
@@ -66,7 +69,8 @@ export function restoreTrainingProcessing(template: Flow, recipe: Flow): Flow {
         processingKinds.has(node.data.kind),
       )
     : [];
-  if (!processors.length && !settingsChanged && !removeCrop) return template;
+  if (!processors.length && !settingsChanged && !removeCrop && !addCrop)
+    return template;
 
   const restored = structuredClone(template);
   for (const { data } of restored.nodes) {
@@ -91,6 +95,35 @@ export function restoreTrainingProcessing(template: Flow, recipe: Flow): Flow {
       restored.edges = restored.edges.filter((edge) => edge !== incoming[0]);
       restored.nodes = restored.nodes.filter((node) => node.id !== crop.id);
     }
+  }
+  if (addCrop) {
+    const stages = connectedImageChain(restored);
+    const previous = stages.findLast((node) =>
+      ['train_input', 'align'].includes(node.data.kind),
+    );
+    const bridge = restored.edges.find((edge) => edge.source === previous?.id);
+    if (!previous || !bridge)
+      throw new Error('訓練流程缺少影像入口，無法還原 ROI 裁切。');
+    const crop = structuredClone(savedCrop);
+    crop.id = uniqueId(crop.id, new Set(restored.nodes.map((node) => node.id)));
+    restored.nodes.push(crop);
+    restored.edges.push({
+      id: uniqueId(
+        `${crop.id}-training-edge`,
+        new Set(restored.edges.map((edge) => edge.id)),
+      ),
+      source: previous.id,
+      target: crop.id,
+      sourceHandle: bridge.sourceHandle,
+    });
+    bridge.source = crop.id;
+    bridge.sourceHandle = undefined;
+    connectedImageChain(restored).forEach((node, index) => {
+      node.position = {
+        x: stages[0].position.x + index * 270,
+        y: stages[0].position.y,
+      };
+    });
   }
   if (!processors.length) return restored;
 

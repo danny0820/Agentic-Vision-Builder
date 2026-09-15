@@ -3,6 +3,7 @@ import { decisionLabel } from './inspection';
 type Recognition = {
   predicted_class?: unknown;
   confidence?: unknown;
+  confidence_passed?: unknown;
   classes?: unknown;
   detections?: unknown;
   decision?: unknown;
@@ -12,6 +13,7 @@ type Recognition = {
 export function resultLabel(method: string, result: Recognition): string {
   if (result.error) return '執行失敗';
   if (method === 'classifier') {
+    if (result.confidence_passed === false) return '低於信心門檻';
     let name = result.predicted_class;
     if (typeof name !== 'string' && Array.isArray(result.classes)) {
       const classes = result.classes.filter(

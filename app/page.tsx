@@ -1634,19 +1634,6 @@ function Studio() {
                               {shown === node.id ? '收合輸出' : '顯示輸出'}
                             </StudioButton>
                           )}
-                          {isTrain && (
-                            <StudioButton
-                              className="danger-quiet"
-                              disabled={!editable}
-                              aria-label="移除此節點"
-                              onClick={() => {
-                                changeFlow(removeWorkflowNode(flow, node.id));
-                                setSelected(null);
-                              }}
-                            >
-                              <Trash2 size={15} />
-                            </StudioButton>
-                          )}
                         </div>
                         {!isTrain && node.data.kind !== 'input' && (
                           <p className="muted">設定由檢測版本鎖定。</p>
