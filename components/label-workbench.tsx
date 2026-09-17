@@ -38,16 +38,34 @@ import {
 import LabelBoxEditor from '@/components/label-box-editor';
 import './label-workbench.css';
 
-type Annotation = Pick<LabelImage, 'boxes' | 'label' | 'reviewed'>;
-const emptyAnnotation: Annotation = { boxes: [], label: null, reviewed: false };
-const modeNames = { detection: '物件偵測', binary: '正常／異常' };
+type Annotation = Pick<LabelImage, 'boxes' | 'label' | 'class_id' | 'reviewed'>;
+const emptyAnnotation: Annotation = {
+  boxes: [],
+  label: null,
+  class_id: null,
+  reviewed: false,
+};
+const modeNames = {
+  detection: '物件偵測',
+  classification: '影像分類',
+  binary: '正常／異常',
+};
 
 function annotation(image: LabelImage): Annotation {
-  return { boxes: image.boxes, label: image.label, reviewed: image.reviewed };
+  return {
+    boxes: image.boxes,
+    label: image.label,
+    class_id: image.class_id ?? null,
+    reviewed: image.reviewed,
+  };
 }
 
-function imageStatus(image: Pick<LabelImage, 'reviewed' | 'label' | 'boxes'>) {
+function imageStatus(
+  image: Pick<LabelImage, 'reviewed' | 'label' | 'class_id' | 'boxes'>,
+  classes: string[] = [],
+) {
   if (!image.reviewed) return '未標註';
+  if (image.class_id != null) return classes[image.class_id] ?? '類別未設定';
   if (image.label) return image.label === 'normal' ? '正常' : '異常';
   return image.boxes.length ? `${image.boxes.length} 個物件` : '無物件';
 }
@@ -74,6 +92,7 @@ export default function LabelWorkbench({
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newMode, setNewMode] = useState<LabelMode>('detection');
+  const [newClasses, setNewClasses] = useState(['類別 1', '類別 2']);
   const [remove, setRemove] = useState<'dataset' | 'image' | null>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
@@ -233,7 +252,10 @@ export default function LabelWorkbench({
       const next = await api<LabelDataset>('/labels/datasets', 'POST', {
         name: newName.trim(),
         mode: newMode,
-        classes: [],
+        classes:
+          newMode === 'classification'
+            ? newClasses.map((name) => name.trim())
+            : [],
       });
       applyDataset(next);
       setCreateOpen(false);
@@ -352,10 +374,10 @@ export default function LabelWorkbench({
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement('a');
       link.href = url;
-      link.download = `${dataset.name.replace(/[<>:"/\\|?*]/g, '_')}-${dataset.mode === 'detection' ? 'yolo' : 'normal-anomaly'}.zip`;
+      link.download = `${dataset.name.replace(/[<>:"/\\|?*]/g, '_')}-${dataset.mode === 'detection' ? 'yolo' : dataset.mode === 'classification' ? 'classes' : 'normal-anomaly'}.zip`;
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 30000);
-      setNotice('已下載完成標註的圖片與標註資料');
+      setNotice('已下載標註檔案（不含圖片）');
     } catch (reason) {
       failed(reason);
     } finally {
@@ -566,7 +588,7 @@ export default function LabelWorkbench({
                     <small>
                       {image.id === imageId && dirty
                         ? '尚未保存'
-                        : imageStatus(image)}
+                        : imageStatus(image, dataset.classes)}
                     </small>
                   </span>
                   <span className="label-image-number">{i + 1}</span>
@@ -587,12 +609,14 @@ export default function LabelWorkbench({
                 onClick={() => void download()}
               >
                 <Download />
-                下載已標註資料
+                下載標註檔案
               </Button>
               <small>
                 {dataset.mode === 'detection'
-                  ? 'YOLO 圖片、標註與類別'
-                  : 'normal／anomaly 分類資料夾'}
+                  ? 'YOLO TXT 與類別資訊，不含圖片'
+                  : dataset.mode === 'classification'
+                    ? 'CSV：原圖片路徑與分類類別，不含圖片'
+                    : 'CSV：原圖片路徑與正常／異常標籤'}
               </small>
               <Button
                 variant="ghost"
@@ -617,7 +641,7 @@ export default function LabelWorkbench({
                       ? '處理中…'
                       : dirty
                         ? '尚未保存'
-                        : imageStatus(current)}
+                        : imageStatus(current, dataset.classes)}
                   </output>
                 </div>
                 <LabelBoxEditor
@@ -851,6 +875,65 @@ export default function LabelWorkbench({
                   </Button>
                 </div>
               </>
+            ) : dataset.mode === 'classification' ? (
+              <div className="label-control-section label-classification-controls">
+                <h2>
+                  圖片類別 <span>{dataset.classes.length} 類</span>
+                </h2>
+                <p className="label-muted">點選類別即保存，並切換下一張。</p>
+                <fieldset className="label-class-buttons" aria-label="快速分類">
+                  {dataset.classes.map((name, classId) => (
+                    <Button
+                      key={classId}
+                      variant="outline"
+                      aria-pressed={draft.class_id === classId}
+                      disabled={busy || !current}
+                      onClick={() =>
+                        void save(
+                          {
+                            boxes: [],
+                            label: null,
+                            class_id: classId,
+                            reviewed: true,
+                          },
+                          true,
+                        )
+                      }
+                    >
+                      <Tag />
+                      <span>{name}</span>
+                    </Button>
+                  ))}
+                </fieldset>
+                <form
+                  className="label-add-class"
+                  onSubmit={(event) => void addClass(event)}
+                >
+                  <input
+                    aria-label="新增影像分類類別名稱"
+                    placeholder="新增類別名稱"
+                    value={className}
+                    maxLength={100}
+                    disabled={busy || dataset.classes.length >= 256}
+                    onChange={(event) => setClassName(event.target.value)}
+                  />
+                  <Button
+                    variant="outline"
+                    type="submit"
+                    aria-label="新增影像分類類別"
+                    disabled={
+                      busy || !className.trim() || dataset.classes.length >= 256
+                    }
+                  >
+                    <Plus />
+                  </Button>
+                </form>
+                {current?.reviewed && (
+                  <p className="label-current-status">
+                    目前類別：{imageStatus(current, dataset.classes)}
+                  </p>
+                )}
+              </div>
             ) : (
               <div className="label-control-section label-binary-controls">
                 <h2>這張圖片是？</h2>
@@ -884,7 +967,7 @@ export default function LabelWorkbench({
                 </Button>
                 {current?.label && (
                   <p className="label-current-status">
-                    目前標註：{imageStatus(current)}
+                    目前標註：{imageStatus(current, dataset.classes)}
                   </p>
                 )}
               </div>
@@ -952,12 +1035,68 @@ export default function LabelWorkbench({
                 onChange={(value) => setNewMode(value as LabelMode)}
                 options={[
                   { value: 'detection', label: '物件偵測 · 框選物件 / YOLO' },
-                  { value: 'binary', label: '正常／異常 · 分類圖片' },
+                  { value: 'classification', label: '影像分類 · 自訂多個類別' },
+                  { value: 'binary', label: '正常／異常 · 品質標註' },
                 ]}
                 label="標註方式"
                 disabled={busy}
               />
             </label>
+            {newMode === 'classification' && (
+              <fieldset className="label-class-setup">
+                <legend>分類類別</legend>
+                <label>
+                  類別數量
+                  <input
+                    type="number"
+                    min={1}
+                    max={256}
+                    step={1}
+                    value={newClasses.length}
+                    disabled={busy}
+                    onChange={(event) => {
+                      const count = Number(event.target.value);
+                      if (
+                        Number.isInteger(count) &&
+                        count >= 1 &&
+                        count <= 256
+                      ) {
+                        setNewClasses((names) =>
+                          Array.from(
+                            { length: count },
+                            (_, index) => names[index] ?? `類別 ${index + 1}`,
+                          ),
+                        );
+                      }
+                    }}
+                  />
+                </label>
+                <div className="label-class-name-fields">
+                  {newClasses.map((name, index) => (
+                    <label key={index}>
+                      類別 {index + 1} 名稱
+                      <input
+                        required
+                        maxLength={100}
+                        value={name}
+                        disabled={busy}
+                        onChange={(event) =>
+                          setNewClasses((names) =>
+                            names.map((value, i) =>
+                              i === index ? event.target.value : value,
+                            ),
+                          )
+                        }
+                      />
+                    </label>
+                  ))}
+                </div>
+                <p className="label-muted">
+                  每個類別會成為一個快速分類按鈕，下載時匯出圖片與類別的 CSV
+                  對照表。
+                </p>
+              </fieldset>
+            )}
             <DialogFooter>
               <Button
                 type="button"
@@ -967,7 +1106,18 @@ export default function LabelWorkbench({
               >
                 取消
               </Button>
-              <Button type="submit" disabled={busy || !newName.trim()}>
+              <Button
+                type="submit"
+                disabled={
+                  busy ||
+                  !newName.trim() ||
+                  (newMode === 'classification' &&
+                    (newClasses.some((name) => !name.trim()) ||
+                      new Set(
+                        newClasses.map((name) => name.trim().toLowerCase()),
+                      ).size !== newClasses.length))
+                }
+              >
                 建立資料集
               </Button>
             </DialogFooter>

@@ -32,6 +32,7 @@ export type AgentPlan = {
     train: AgentStepExplanation[];
     inference: AgentStepExplanation[];
   };
+  questions?: { id: string; question: string; options: string[] }[];
   observations: string[];
   warnings: string[];
   todos: string[];

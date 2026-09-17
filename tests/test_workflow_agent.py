@@ -491,3 +491,83 @@ def test_agent_rejects_duplicate_augmentation():
     with pytest.raises(ValidationError):
         workflow_agent.Recipe.model_validate(recipe('classifier', augmentation_assessment=suitable(),
             augmentations=[{'kind': 'augment_flip', 'reason': '方向不影響類別'}] * 2))
+
+
+def test_direct_address_and_uncertain_augmentation_questions(agent):
+    client, _, _, _, responses = agent
+    responses.append(recipe('classifier', summary='建議使用者先建立基準。',
+                            flow_explanation='請用戶確認類別。',
+                            observations=['使用者提供了圖片。']))
+    plan = good(generate(client, method='classifier'))
+    assert plan['summary'] == '建議你先建立基準。'
+    assert plan['flow_explanation'] == '請你確認類別。'
+    assert 1 <= len(plan['questions']) <= 3
+    assert all(q['options'] and q['question'] for q in plan['questions'])
+    assert not any(n['data']['kind'].startswith('augment_') for n in plan['train_workflow']['nodes'])
+
+
+def test_answers_preserve_initial_need_and_previous_answers(agent):
+    client, _, _, calls, responses = agent
+    responses.append(recipe('classifier'))
+    first = good(generate(client, prompt='區分左右零件', method='classifier'))
+    answer = {'question_id': first['questions'][0]['id'], 'answer': '左右翻轉會改變類別'}
+    responses.append(recipe('classifier'))
+    second = good(generate(client, prompt='', method='classifier', previous_plan_id=first['id'],
+                           answers=json.dumps([answer])))
+    context = json.loads(calls[-1]['prompt'])
+    assert context['conversation'][0]['description'] == '區分左右零件'
+    assert context['answers'][0]['answer'] == answer['answer']
+    assert context['answers'][0]['question'] == first['questions'][0]['question']
+    responses.append(recipe('classifier'))
+    good(generate(client, prompt='顏色也不能改變', method='classifier', previous_plan_id=second['id']))
+    context = json.loads(calls[-1]['prompt'])
+    assert context['conversation'][1]['answers'][0]['answer'] == answer['answer']
+
+
+def test_unknown_or_malformed_answers_do_not_call_provider(agent):
+    client, _, _, calls, _ = agent
+    first = good(generate(client))
+    count = len(calls)
+    for answers in ['broken', '[{"question_id":"missing","answer":"yes"}]',
+                    '[{"question_id":"orientation","answer":" "}]']:
+        result = generate(client, previous_plan_id=first['id'], answers=answers)
+        assert result.status_code == 422
+    assert len(calls) == count
+
+
+def test_uncertain_answer_keeps_baseline_and_does_not_repeat_fallback(agent):
+    client, _, _, _, responses = agent
+    responses.append(recipe('classifier'))
+    first = good(generate(client))
+    answers = [{'question_id': q['id'], 'answer': '還不確定'} for q in first['questions']]
+    responses.append(recipe('classifier'))
+    second = good(generate(client, previous_plan_id=first['id'], answers=json.dumps(answers)))
+    assert second['augmentation_assessment']['status'] == 'uncertain'
+    assert second['questions'] == []
+    assert not any(n['data']['kind'].startswith('augment_') for n in second['train_workflow']['nodes'])
+
+
+def test_custom_question_answer_can_update_suitable_flow(agent):
+    client, _, _, calls, responses = agent
+    question = {'id': 'camera_angle', 'question': '你的零件在實際拍攝時會左右翻轉嗎？',
+                'options': ['會，而且不影響類別', '不會', '還不確定']}
+    responses.append(recipe('classifier', questions=[question]))
+    first = good(generate(client))
+    assert first['questions'] == [question]
+    responses.append(recipe('classifier', augmentation_assessment=suitable(),
+        augmentations=[{'kind': 'augment_flip', 'reason': '符合你已確認的拍攝方向變化。'}]))
+    second = good(generate(client, previous_plan_id=first['id'], answers=json.dumps([
+        {'question_id': 'camera_angle', 'answer': '會，而且不影響類別'}])))
+    assert json.loads(calls[-1]['prompt'])['answers'][0]['question'] == question['question']
+    assert second['questions'] == []
+    flip = next(n['data'] for n in second['train_workflow']['nodes'] if n['data']['kind'] == 'augment_flip')
+    assert flip['augment_probability'] == .15
+    assert not any(n['data']['kind'].startswith('augment_') for n in second['inference_workflow']['nodes'])
+
+
+def test_questions_cannot_be_combined_with_augmentation():
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        workflow_agent.Recipe.model_validate(recipe('classifier', augmentation_assessment=suitable(),
+            questions=[{'id': 'unknown', 'question': '方向重要嗎？', 'options': ['是', '否']}],
+            augmentations=[{'kind': 'augment_flip', 'reason': '更多方向'}]))

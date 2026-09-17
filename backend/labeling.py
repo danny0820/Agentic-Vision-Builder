@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import io
+import csv
 import json
 import lzma
 from pathlib import PurePosixPath
@@ -82,14 +83,34 @@ def clean_classes(values):
     return values
 
 
+def classification_classes(values):
+    values = clean_classes(values)
+    if not values:
+        raise ValueError('影像分類至少需要一個類別')
+    reserved = {'CON', 'PRN', 'AUX', 'NUL', *(f'COM{i}' for i in range(1, 10)), *(f'LPT{i}' for i in range(1, 10))}
+    if any(value in ('.', '..') or value.casefold() == 'manifest.json' or value.endswith('.')
+           or any(char in value for char in '/\\:<>"|?*')
+           or value.split('.')[0].upper() in reserved for value in values):
+        raise ValueError('類別名稱將用於匯出資料夾，不能包含路徑符號、保留名稱或結尾句點')
+    if len({value.casefold() for value in values}) != len(values):
+        raise ValueError('類別名稱不能僅有大小寫差異')
+    return values
+
+
 class CreateDataset(BaseModel):
     model_config = ConfigDict(extra='forbid')
     name: str = Field(min_length=1, max_length=100)
-    mode: Literal['detection', 'binary']
+    mode: Literal['detection', 'classification', 'binary']
     classes: list[str] = Field(default_factory=list, max_length=256)
 
     _name = field_validator('name')(clean_name)
     _classes = field_validator('classes')(clean_classes)
+
+    @model_validator(mode='after')
+    def classification_names(self):
+        if self.mode == 'classification':
+            self.classes = classification_classes(self.classes)
+        return self
 
 
 class UpdateDataset(BaseModel):
@@ -112,6 +133,7 @@ class Annotation(BaseModel):
     model_config = ConfigDict(extra='forbid')
     boxes: list[Box] = Field(default_factory=list, max_length=2000)
     label: Literal['normal', 'anomaly'] | None = None
+    class_id: int | None = Field(default=None, ge=0, strict=True)
     reviewed: bool
 
 
@@ -157,10 +179,15 @@ def register(app, api):
                     id TEXT PRIMARY KEY, dataset_id TEXT NOT NULL,
                     name TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
                     boxes TEXT NOT NULL, label TEXT, reviewed INTEGER NOT NULL DEFAULT 0,
-                    removed INTEGER NOT NULL DEFAULT 0);
+                    removed INTEGER NOT NULL DEFAULT 0, class_id INTEGER);
                 CREATE INDEX IF NOT EXISTS idx_label_images_dataset
                     ON label_images(dataset_id, removed);
             ''')
+            if 'class_id' not in {row['name'] for row in connection.execute('PRAGMA table_info(label_images)')}:
+                # Serialize migration across concurrent requests, then recheck.
+                connection.execute('BEGIN IMMEDIATE')
+                if 'class_id' not in {row['name'] for row in connection.execute('PRAGMA table_info(label_images)')}:
+                    connection.execute('ALTER TABLE label_images ADD COLUMN class_id INTEGER')
             yield connection
 
     def dataset_row(connection, did):
@@ -184,7 +211,7 @@ def register(app, api):
     def serialize_image(row):
         return {'id': row['id'], 'name': row['name'], 'width': row['width'],
                 'height': row['height'], 'boxes': json.loads(row['boxes']),
-                'label': row['label'], 'reviewed': bool(row['reviewed']),
+                'label': row['label'], 'class_id': row['class_id'], 'reviewed': bool(row['reviewed']),
                 'url': f'/api/labels/datasets/{row["dataset_id"]}/images/{row["id"]}/file'}
 
     def dataset_detail(connection, did, include_images=True):
@@ -209,7 +236,7 @@ def register(app, api):
     @router.post('')
     def create_dataset(body: CreateDataset):
         dataset = {'id': uuid.uuid4().hex, 'name': body.name, 'mode': body.mode,
-                   'classes': body.classes if body.mode == 'detection' else [], 'created': time.time()}
+                   'classes': body.classes if body.mode != 'binary' else [], 'created': time.time()}
         with db() as connection:
             connection.execute('INSERT INTO label_datasets VALUES(?,?)',
                                (dataset['id'], json.dumps(dataset, ensure_ascii=False)))
@@ -227,8 +254,17 @@ def register(app, api):
             if body.name is not None:
                 dataset['name'] = body.name
             if body.classes is not None:
-                if dataset['mode'] != 'detection' and body.classes:
+                if dataset['mode'] == 'binary' and body.classes:
                     raise HTTPException(422, '正常／異常資料集不使用物件類別')
+                if dataset['mode'] == 'classification':
+                    try:
+                        body.classes = classification_classes(body.classes)
+                    except ValueError as exc:
+                        raise HTTPException(422, str(exc)) from exc
+                    used = connection.execute(
+                        'SELECT class_id FROM label_images WHERE dataset_id=? AND removed=0 AND class_id IS NOT NULL', (did,))
+                    if any(row['class_id'] >= len(body.classes) for row in used):
+                        raise HTTPException(422, '無法刪除已有圖片使用的類別；請保留類別編號或先重新標註')
                 rows = connection.execute(
                     'SELECT boxes FROM label_images WHERE dataset_id=? AND removed=0', (did,))
                 if any(box['class_id'] >= len(body.classes) for row in rows for box in json.loads(row['boxes'])):
@@ -267,7 +303,7 @@ def register(app, api):
                 target = directory / f'{iid}.png'
                 target.write_bytes(image)
                 try:
-                    connection.execute('INSERT INTO label_images VALUES(?,?,?,?,?,?,?,?,?)',
+                    connection.execute('INSERT INTO label_images(id,dataset_id,name,width,height,boxes,label,reviewed,removed) VALUES(?,?,?,?,?,?,?,?,?)',
                                        (iid, did, name, width, height, '[]', None, 0, 0))
                 except Exception:
                     target.unlink(missing_ok=True)
@@ -356,20 +392,29 @@ def register(app, api):
         with db() as connection:
             dataset = dataset_row(connection, did)
             image_row(connection, did, iid)
-            if dataset['mode'] == 'detection':
+            if dataset['mode'] != 'classification' and body.class_id is not None:
+                raise HTTPException(422, '此標註模式不使用影像分類類別')
+            if dataset['mode'] == 'classification':
+                if body.boxes or body.label is not None:
+                    raise HTTPException(422, '影像分類請使用自訂類別，不使用物件框或正常／異常標籤')
+                if body.class_id is not None and body.class_id >= len(dataset['classes']):
+                    raise HTTPException(422, '圖片使用了不存在的分類類別')
+                if body.reviewed and body.class_id is None:
+                    raise HTTPException(422, '請先選擇圖片類別')
+            elif dataset['mode'] == 'detection':
                 if body.label is not None:
                     raise HTTPException(422, '物件偵測標註請使用物件框')
                 if any(box.class_id >= len(dataset['classes']) for box in body.boxes):
                     raise HTTPException(422, '標註框使用了不存在的類別')
             else:
                 if body.boxes:
-                    raise HTTPException(422, '正常／異常分類不能包含物件框')
+                    raise HTTPException(422, '正常／異常品質標註不能包含物件框')
                 if body.reviewed and body.label is None:
                     raise HTTPException(422, '請先選擇正常或異常')
             connection.execute(
-                'UPDATE label_images SET boxes=?,label=?,reviewed=? WHERE dataset_id=? AND id=?',
+                'UPDATE label_images SET boxes=?,label=?,reviewed=?,class_id=? WHERE dataset_id=? AND id=?',
                 (json.dumps([box.model_dump() for box in body.boxes], allow_nan=False),
-                 body.label, int(body.reviewed), did, iid))
+                 body.label, int(body.reviewed), body.class_id, did, iid))
             return serialize_image(image_row(connection, did, iid))
 
     @router.get('/{did}/images/{iid}/file')
@@ -399,34 +444,69 @@ def register(app, api):
         output = tempfile.SpooledTemporaryFile(max_size=32 * 1024 * 1024)
         try:
             with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+                entries = []
+                used_paths = set()
+                csv_output = io.StringIO(newline='')
+                writer = csv.writer(csv_output)
+                writer.writerow(['image_path', 'class_id', 'class_name'] if dataset['mode'] == 'classification'
+                                else ['image_path', 'label'])
                 for image in images:
-                    stem = re.sub(r'[^\w.-]+', '_', PurePosixPath(image['name']).stem).strip('.')[:100] or 'image'
-                    stem = f'{stem}_{image["id"]}'
-                    path = api.ROOT / 'labeling' / did / f'{image["id"]}.png'
-                    if not path.is_file():
-                        raise HTTPException(409, f'圖片檔案遺失，請重新上傳：{image["name"]}')
+                    # Preserve relative paths so downloaded labels match users' original images.
+                    original = safe_upload_name(image['name'])
+                    entry = {'id': image['id'], 'original_name': original,
+                             'width': image['width'], 'height': image['height']}
                     if dataset['mode'] == 'detection':
-                        archive.write(path, f'images/{stem}.png')
+                        label_path = f'labels/{PurePosixPath(original).with_suffix(".txt")}'
+                        if label_path.casefold() in used_paths:
+                            raise HTTPException(409, f'標註檔名重複：{original}；請將同名圖片放入不同資料夾或更名後重新匯入')
+                        used_paths.add(label_path.casefold())
                         lines = []
                         for box in json.loads(image['boxes']):
                             lines.append(f'{box["class_id"]} {box["x"] + box["w"] / 2:.10f} '
                                          f'{box["y"] + box["h"] / 2:.10f} {box["w"]:.10f} {box["h"]:.10f}')
-                        archive.writestr(f'labels/{stem}.txt', '\n'.join(lines) + ('\n' if lines else ''))
+                        archive.writestr(label_path, '\n'.join(lines) + ('\n' if lines else ''))
+                        entry['label_file'] = label_path
                     else:
-                        archive.write(path, f'{image["label"]}/{stem}.png')
+                        if original.casefold() in used_paths:
+                            raise HTTPException(409, f'圖片路徑重複：{original}；請更名或放入不同資料夾後重新匯入')
+                        used_paths.add(original.casefold())
+                        if dataset['mode'] == 'classification':
+                            class_id = image['class_id']
+                            if class_id is None or not 0 <= class_id < len(dataset['classes']):
+                                raise HTTPException(409, '分類標註與類別清單不一致，請重新標註')
+                            name = dataset['classes'][class_id]
+                            writer.writerow([original, class_id, name])
+                            entry.update(class_id=class_id, class_name=name)
+                        else:
+                            writer.writerow([original, image['label']])
+                            entry['label'] = image['label']
+                    entries.append(entry)
+                if dataset['mode'] != 'binary':
+                    archive.writestr('classes.txt', '\n'.join(dataset['classes']) + '\n')
                 if dataset['mode'] == 'detection':
-                    archive.writestr('classes.txt', '\n'.join(dataset['classes']) + ('\n' if dataset['classes'] else ''))
                     archive.writestr('data.yaml', json.dumps({
                         'nc': len(dataset['classes']),
                         'names': {index: name for index, name in enumerate(dataset['classes'])},
                     }, ensure_ascii=False, indent=2))
-                    archive.writestr('README.txt', 'YOLO labels: class_id center_x center_y width height (normalized 0..1).\n'
-                                     'Only reviewed images are included. Empty labels mean reviewed images without objects.\n'
-                                     'Choose independent train/validation splits and add their paths to data.yaml before training.\n')
+                    instructions = ('labels/ 中的 TXT 對應原圖片的相對路徑與同名檔案，未加上圖片 ID。\n'
+                                    '格式：class_id center_x center_y width height（0–1 正規化座標）。\n'
+                                    '空白 TXT 表示已確認沒有物件。請搭配原始圖片，保留相對目錄結構。\n'
+                                    '座標以標註介面顯示的 EXIF 方向校正後圖片為準。\n'
+                                    'workflow 可上傳原圖片與 YOLO 標註資料夾，並設定訓練／驗證比例。\n'
+                                    '選擇圖片與標註資料夾時，兩者內部的相對路徑須一致；必要時選擇 labels/ 下對應的子資料夾。\n'
+                                    '類別名稱依 classes.txt 的順序設定。\n')
+                else:
+                    archive.writestr('labels.csv', csv_output.getvalue().encode('utf-8-sig'))
+                    instructions = ('labels.csv 以 image_path 對應原始圖片相對路徑。\n'
+                                    + ('class_id 與 class_name 是自訂分類類別，並非正常／異常。\n'
+                                       'workflow 分類訓練資料中選擇「使用 Label 標註 CSV＋原圖片」，上傳此 CSV 與原圖片資料夾。\n'
+                                       '保留原圖片相對路徑，不必依類別整理資料夾；至少 2 類、每類 2 張不同圖片。\n'
+                                       '訓練／驗證比例在 workflow 側邊欄設定。\n'
+                                       if dataset['mode'] == 'classification' else 'label 為 normal 或 anomaly 品質標籤，不能作為分類 CSV 匯入。\n'))
+                archive.writestr('README.txt', '此壓縮檔僅含已完成的標註，不包含圖片；未標註圖片不匯出。\n' + instructions)
                 archive.writestr('manifest.json', json.dumps({
                     'name': dataset['name'], 'mode': dataset['mode'], 'classes': dataset['classes'],
-                    'image_count': len(images), 'images': [
-                        {'id': image['id'], 'original_name': image['name']} for image in images],
+                    'image_count': len(images), 'includes_images': False, 'images': entries,
                 }, ensure_ascii=False, indent=2))
             output.seek(0)
         except Exception:
@@ -440,9 +520,9 @@ def register(app, api):
             finally:
                 output.close()
 
-        filename = quote(f'{dataset["name"]}-labelled.zip', safe='')
+        filename = quote(f'{dataset["name"]}-labels.zip', safe='')
         return StreamingResponse(chunks(), media_type='application/zip', headers={
-            'Content-Disposition': f"attachment; filename=labelled-dataset.zip; filename*=UTF-8''{filename}",
+            'Content-Disposition': f"attachment; filename=labels.zip; filename*=UTF-8''{filename}",
             'Cache-Control': 'no-store',
         })
 

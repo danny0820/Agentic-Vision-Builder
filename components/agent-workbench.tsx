@@ -238,6 +238,7 @@ export default function AgentWorkbench({
   const attachmentsRef = useRef<Attachment[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
   const [plan, setPlan] = useState<AgentPlan | null>(null);
+  const [answers, setAnswers] = useState<Record<string, string>>({});
   const [planInput, setPlanInput] = useState<string | null>(null);
   const [target, setTarget] = useState<Target>('new');
   const [name, setName] = useState('');
@@ -254,7 +255,8 @@ export default function AgentWorkbench({
     method,
     attachments.map((item) => item.id),
   ]);
-  const planStale = !!plan && planInput !== inputSignature;
+  const hasAnswers = Object.values(answers).some((answer) => answer.trim());
+  const planStale = !!plan && (planInput !== inputSignature || hasAnswers);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -334,7 +336,7 @@ export default function AgentWorkbench({
   async function generate(event: React.SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
     if (
-      (!prompt.trim() && !attachments.length) ||
+      (!prompt.trim() && !attachments.length && !hasAnswers) ||
       !configured ||
       !lock('generate')
     )
@@ -349,10 +351,22 @@ export default function AgentWorkbench({
       body.append('expected_provider', 'gemini');
       if (config) body.append('expected_model', config.model);
       if (plan) body.append('previous_plan_id', plan.id);
+      body.append(
+        'answers',
+        JSON.stringify(
+          Object.entries(answers)
+            .filter(([, answer]) => answer.trim())
+            .map(([question_id, answer]) => ({
+              question_id,
+              answer: answer.trim(),
+            })),
+        ),
+      );
       for (const item of attachments)
         body.append('files', item.file, item.file.name);
       const next = await api<AgentPlan>('/agent/plans', 'POST', body);
       setPlan(next);
+      setAnswers({});
       setPlanInput(inputSignature);
       setName(next.project_name);
     } catch (reason) {
@@ -364,6 +378,7 @@ export default function AgentWorkbench({
   function reset() {
     if (busy) return;
     setPlan(null);
+    setAnswers({});
     setPlanInput(null);
     setPrompt('');
     setMethod('auto');
@@ -437,7 +452,7 @@ export default function AgentWorkbench({
                     : '例如：我只有正常圖片，想檢查金屬表面的刮傷與污漬…'
                 }
                 rows={6}
-                maxLength={12000}
+                maxLength={4000}
                 disabled={busy}
               />
             </label>
@@ -533,7 +548,9 @@ export default function AgentWorkbench({
               className="primary agent-generate"
               type="submit"
               disabled={
-                busy || !configured || (!prompt.trim() && !attachments.length)
+                busy ||
+                !configured ||
+                (!prompt.trim() && !attachments.length && !hasAnswers)
               }
               busy={pending === 'generate'}
             >
@@ -610,7 +627,7 @@ export default function AgentWorkbench({
                       {
                         suitable: '可評估採用',
                         unsuitable: '不建議使用',
-                        uncertain: '資訊不足，先不使用',
+                        uncertain: '還需確認，先不使用',
                       }[plan.augmentation_assessment.status]
                     }
                   </h3>
@@ -619,6 +636,66 @@ export default function AgentWorkbench({
                     先建立不擴增的基準，再逐項比較漏檢、誤檢及各類別表現；驗證、校準與檢測圖片不擴增。
                   </p>
                 </section>
+              )}
+              {!!plan.questions?.length && (
+                <form
+                  className="agent-plan-details agent-questions"
+                  onSubmit={(event) => void generate(event)}
+                >
+                  <h3>先確認幾個檢測條件</h3>
+                  <p>
+                    請選擇符合實際情況的答案，或補充說明。回答後，我會重新評估流程與資料擴增；你也可以先套用目前不含擴增的流程。
+                  </p>
+                  {plan.questions.map((question) => (
+                    <fieldset key={`${plan.id}-${question.id}`} disabled={busy}>
+                      <legend>{question.question}</legend>
+                      {question.options.map((option, index) => (
+                        <label className="agent-question-option" key={index}>
+                          <input
+                            type="radio"
+                            name={`question-${question.id}`}
+                            checked={answers[question.id] === option}
+                            onChange={() =>
+                              setAnswers((current) => ({
+                                ...current,
+                                [question.id]: option,
+                              }))
+                            }
+                          />
+                          <span>{option}</span>
+                        </label>
+                      ))}
+                      <label className="agent-question-custom">
+                        你的回答或補充
+                        <textarea
+                          value={answers[question.id] ?? ''}
+                          maxLength={600}
+                          rows={2}
+                          placeholder="也可以直接描述你的檢測情境"
+                          onChange={(event) =>
+                            setAnswers((current) => ({
+                              ...current,
+                              [question.id]: event.target.value,
+                            }))
+                          }
+                        />
+                      </label>
+                    </fieldset>
+                  ))}
+                  {error && (
+                    <p className="agent-error" role="alert">
+                      {error}
+                    </p>
+                  )}
+                  <StudioButton
+                    type="submit"
+                    className="primary"
+                    disabled={busy || !configured || !hasAnswers}
+                    busy={pending === 'generate'}
+                  >
+                    <Send size={15} /> 送出回答並更新流程
+                  </StudioButton>
+                </form>
               )}
               <div className="agent-flow-pair">
                 <FlowPreview
@@ -664,7 +741,7 @@ export default function AgentWorkbench({
                 <h3>套用流程</h3>
                 {planStale && (
                   <output className="agent-replace-note">
-                    需求或參考圖片已變更，請更新建議流程後再套用。
+                    需求、參考圖片或回答已變更，請更新建議流程後再套用。
                   </output>
                 )}
                 <label htmlFor="agent-apply-target">

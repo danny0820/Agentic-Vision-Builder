@@ -1,4 +1,5 @@
 import io
+import csv
 import json
 import sqlite3
 import zipfile
@@ -78,7 +79,8 @@ def test_detection_roundtrip_and_yolo_export(labels):
     with zipfile.ZipFile(io.BytesIO(client.get(f'/api/labels/datasets/{did}/export').content)) as archive:
         images = [name for name in archive.namelist() if name.startswith('images/')]
         annotations = [name for name in archive.namelist() if name.startswith('labels/')]
-        assert len(images) == len(annotations) == len(set(images)) == 2
+        assert images == []
+        assert set(annotations) == {'labels/folder/a.txt', 'labels/other/a.txt'}
         values = [archive.read(name).decode() for name in annotations]
         assert '' in values
         fields = next(value for value in values if value).split()
@@ -104,8 +106,9 @@ def test_binary_roundtrip_export_and_isolation(labels):
     assert save_label(client, second['id'], images[0]['id'], boxes=[], label='normal', reviewed=True).status_code == 404
     assert client.get(f'/api/labels/datasets/{second["id"]}/images/{images[0]["id"]}/file').status_code == 404
     with zipfile.ZipFile(io.BytesIO(client.get(f'/api/labels/datasets/{first["id"]}/export').content)) as archive:
-        assert len([name for name in archive.namelist() if name.startswith('normal/')]) == 1
-        assert len([name for name in archive.namelist() if name.startswith('anomaly/')]) == 1
+        assert not any(name.endswith('.png') for name in archive.namelist())
+        rows = list(csv.DictReader(io.StringIO(archive.read('labels.csv').decode('utf-8-sig'))))
+        assert rows == [{'image_path': 'a.png', 'label': 'normal'}, {'image_path': 'b.png', 'label': 'anomaly'}]
     assert good(client.get(f'/api/labels/datasets/{second["id"]}'))['image_count'] == 0
 
 
@@ -248,3 +251,127 @@ def test_deletion_and_persistence(labels):
         assert good(reopened.get('/api/labels/datasets')) == []
         assert reopened.get(f'/api/labels/datasets/{did}').status_code == 404
         assert reopened.get(images[1]['url']).status_code == 404
+
+
+def test_multiclass_classification_roundtrip_and_labels_export(labels):
+    client, _ = labels
+    classes = ['螺絲', '螺帽', '墊片']
+    dataset = make_dataset(client, 'classification', classes)
+    did = dataset['id']
+    images = upload(client, did, [(f'{i}.png', png()) for i in range(4)])['images']
+    for index, image in enumerate(images[:3]):
+        saved = good(save_label(client, did, image['id'], boxes=[], label=None, class_id=index, reviewed=True))
+        assert saved['class_id'] == index and saved['label'] is None
+    detail = good(client.get(f'/api/labels/datasets/{did}'))
+    assert detail['classes'] == classes and detail['labeled_count'] == 3
+    assert [i['class_id'] for i in detail['images']] == [0, 1, 2, None]
+    with zipfile.ZipFile(io.BytesIO(client.get(f'/api/labels/datasets/{did}/export').content)) as archive:
+        paths = [p for p in archive.namelist() if p.endswith('.png')]
+        assert paths == []
+        rows = list(csv.DictReader(io.StringIO(archive.read('labels.csv').decode('utf-8-sig'))))
+        assert [r['class_name'] for r in rows] == classes
+        assert [r['image_path'] for r in rows] == ['0.png', '1.png', '2.png']
+        manifest = json.loads(archive.read('manifest.json'))
+        assert [item['class_name'] for item in manifest['images']] == classes
+    # Relabel and clear without creating a normal/anomaly assignment.
+    saved = good(save_label(client, did, images[0]['id'], boxes=[], class_id=2, reviewed=True))
+    assert saved['class_id'] == 2 and saved['label'] is None
+    good(save_label(client, did, images[0]['id'], boxes=[], class_id=None, reviewed=False))
+    assert good(client.get(f'/api/labels/datasets/{did}'))['labeled_count'] == 2
+
+
+@pytest.mark.parametrize('annotation', [
+    {'class_id': 3, 'reviewed': True}, {'class_id': -1, 'reviewed': True},
+    {'class_id': True, 'reviewed': True}, {'class_id': '1', 'reviewed': True},
+    {'class_id': None, 'reviewed': True}, {'class_id': 0, 'label': 'normal', 'reviewed': True},
+    {'class_id': 0, 'boxes': [{'class_id': 0, 'x': 0, 'y': 0, 'w': 1, 'h': 1}], 'reviewed': True},
+])
+def test_classification_rejects_invalid_and_binary_annotations(labels, annotation):
+    client, _ = labels
+    dataset = make_dataset(client, 'classification', ['A', 'B', 'C'])
+    image = upload(client, dataset['id'], [('image.png', png())])['images'][0]
+    assert save_label(client, dataset['id'], image['id'], **annotation).status_code == 422
+
+
+@pytest.mark.parametrize('classes', [[], ['A', 'A'], ['A', 'a'], ['../escape'], ['a/b'], ['a\\b'], ['.'], ['..'], ['CON'], ['name.'], ['manifest.json']])
+def test_classification_classes_are_safe_export_folders(labels, classes):
+    client, _ = labels
+    response = client.post('/api/labels/datasets', json={'name': '分類', 'mode': 'classification', 'classes': classes})
+    assert response.status_code == 422
+
+
+def test_classification_class_updates_keep_stable_ids(labels):
+    client, _ = labels
+    dataset = make_dataset(client, 'classification', ['A', 'B', 'C'])
+    did = dataset['id']
+    image = upload(client, did, [('image.png', png())])['images'][0]
+    good(save_label(client, did, image['id'], class_id=2, reviewed=True))
+    assert client.put(f'/api/labels/datasets/{did}', json={'classes': ['A', 'B']}).status_code == 422
+    assert client.put(f'/api/labels/datasets/{did}', json={'classes': ['A', 'B', '../C']}).status_code == 422
+    updated = good(client.put(f'/api/labels/datasets/{did}', json={'classes': ['A', 'B', '圓形', 'D']}))
+    assert updated['images'][0]['class_id'] == 2
+    with zipfile.ZipFile(io.BytesIO(client.get(f'/api/labels/datasets/{did}/export').content)) as archive:
+        rows = list(csv.DictReader(io.StringIO(archive.read('labels.csv').decode('utf-8-sig'))))
+        assert rows[0]['class_name'] == '圓形' and rows[0]['class_id'] == '2'
+
+
+@pytest.mark.parametrize('mode', ['binary', 'detection'])
+def test_existing_annotation_modes_reject_classification_ids(labels, mode):
+    client, _ = labels
+    dataset = make_dataset(client, mode)
+    image = upload(client, dataset['id'], [('image.png', png())])['images'][0]
+    assert save_label(client, dataset['id'], image['id'], class_id=0, reviewed=True).status_code == 422
+
+
+def test_existing_label_database_migrates_without_losing_binary_labels(labels):
+    client, api = labels
+    with api.db() as connection:
+        connection.executescript('''CREATE TABLE label_images(
+            id TEXT PRIMARY KEY, dataset_id TEXT NOT NULL, name TEXT NOT NULL,
+            width INTEGER NOT NULL, height INTEGER NOT NULL, boxes TEXT NOT NULL,
+            label TEXT, reviewed INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0);
+            INSERT INTO label_images VALUES('legacy','old','old.png',80,40,'[]','normal',1,0);''')
+    good(client.get('/api/labels/datasets'))
+    good(client.get('/api/labels/datasets'))
+    with api.db() as connection:
+        row = connection.execute("SELECT * FROM label_images WHERE id='legacy'").fetchone()
+        assert row['label'] == 'normal' and row['class_id'] is None and row['reviewed'] == 1
+
+
+@pytest.mark.parametrize('mode', ['detection', 'classification', 'binary'])
+def test_annotation_export_does_not_require_or_include_image_files(labels, mode):
+    client, api = labels
+    dataset = make_dataset(client, mode, ['A', 'B'])
+    did = dataset['id']
+    image = upload(client, did, [('nested/original name.jpg', png())])['images'][0]
+    annotation = {'reviewed': True}
+    if mode == 'classification':
+        annotation['class_id'] = 1
+    if mode == 'binary':
+        annotation['label'] = 'anomaly'
+    good(save_label(client, did, image['id'], **annotation))
+    (api.ROOT / 'labeling' / did / f'{image["id"]}.png').unlink()
+    response = client.get(f'/api/labels/datasets/{did}/export')
+    assert response.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert not any(name.lower().endswith(('.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tiff')) for name in archive.namelist())
+        manifest = json.loads(archive.read('manifest.json'))
+        assert manifest['includes_images'] is False
+        assert manifest['images'][0]['original_name'] == 'nested/original name.jpg'
+        if mode == 'detection':
+            assert archive.read('labels/nested/original name.txt') == b''
+
+
+@pytest.mark.parametrize('mode', ['detection', 'classification', 'binary'])
+def test_ambiguous_original_image_names_are_not_silently_overwritten(labels, mode):
+    client, _ = labels
+    dataset = make_dataset(client, mode, ['A'])
+    did = dataset['id']
+    names = ['same.jpg', 'same.png'] if mode == 'detection' else ['same.png', 'same.png']
+    images = upload(client, did, [(name, png()) for name in names])['images']
+    for image in images:
+        annotation = {'reviewed': True}
+        if mode == 'classification': annotation['class_id'] = 0
+        if mode == 'binary': annotation['label'] = 'normal'
+        good(save_label(client, did, image['id'], **annotation))
+    assert client.get(f'/api/labels/datasets/{did}/export').status_code == 409

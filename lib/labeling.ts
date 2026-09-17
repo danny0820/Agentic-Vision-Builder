@@ -1,4 +1,4 @@
-export type LabelMode = 'detection' | 'binary';
+export type LabelMode = 'detection' | 'classification' | 'binary';
 
 export type LabelBox = {
   class_id: number;
@@ -16,6 +16,7 @@ export type LabelImage = {
   url: string;
   boxes: LabelBox[];
   label: 'normal' | 'anomaly' | null;
+  class_id?: number | null;
   reviewed: boolean;
 };
 

@@ -155,7 +155,7 @@ export default function TrainingPanel({ ref, ...props }: Props) {
       : !config.dataset_path.trim() &&
           !(project.method === 'classifier' && config.dataset_id)
         ? project.method === 'classifier'
-          ? '請先在訓練資料節點上傳分類資料夾，或選擇 JSON 資料集。'
+          ? '請先在訓練資料節點上傳分類資料夾、Label CSV＋原圖片，或 JSON 資料集。'
           : '請先在訓練資料節點上傳圖片與 label 標註資料夾。'
         : null;
   const [threshold, setThreshold] = useState(initialDefaults.threshold);
@@ -518,7 +518,7 @@ export default function TrainingPanel({ ref, ...props }: Props) {
           disabled={locked}
           onConfig={props.onConfig}
           onJsonImport={importJson}
-          onImport={(files) =>
+          onImport={(files, labels) =>
             action(async () => {
               const images = files.filter(
                 (file) =>
@@ -535,6 +535,12 @@ export default function TrainingPanel({ ref, ...props }: Props) {
               )
                 throw Error('單次最多上傳 10000 張圖片、256 MB。');
               const form = new FormData();
+              if (labels) {
+                if (labels.size > 2 * 1024 * 1024)
+                  throw Error('分類 CSV 上限 2 MB。');
+                form.append('format', 'classification_csv');
+                form.append('labels', labels);
+              }
               for (const file of images)
                 form.append(
                   'files',
@@ -568,14 +574,13 @@ export default function TrainingPanel({ ref, ...props }: Props) {
             seed={config.seed}
             onImport={importJson}
           />
-          <details>
-            <summary>其他格式：使用 JSON 資料集</summary>
+          <CollapsibleSection title="使用 JSON 資料集">
             <TrainingJsonInput
               datasetPath={config.dataset_path}
               disabled={locked}
               onImport={importJson}
             />
-          </details>
+          </CollapsibleSection>
         </CollapsibleSection>
       )}
       {showTraining && (

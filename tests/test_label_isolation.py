@@ -1,4 +1,5 @@
 import io
+import csv
 import zipfile
 
 from PIL import Image
@@ -35,4 +36,6 @@ def test_label_workspace_is_independent_of_projects_and_jobs(workspace):
     response = client.get(f'/api/labels/datasets/{dataset["id"]}/export')
     assert response.status_code == 200
     with zipfile.ZipFile(io.BytesIO(response.content)) as exported:
-        assert len([name for name in exported.namelist() if name.startswith('normal/')]) == 1
+        assert not any(name.endswith('.png') for name in exported.namelist())
+        rows = list(csv.DictReader(io.StringIO(exported.read('labels.csv').decode('utf-8-sig'))))
+        assert rows == [{'image_path': 'part.png', 'label': 'normal'}]

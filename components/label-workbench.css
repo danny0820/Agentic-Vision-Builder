@@ -680,3 +680,45 @@
     gap: 2px;
   }
 }
+
+.label-class-setup {
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+.label-class-setup legend {
+  padding-inline: 6px;
+  color: var(--foreground);
+}
+.label-class-name-fields {
+  display: grid;
+  gap: 12px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 8px 2px;
+}
+.label-class-buttons {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 8px;
+  margin-block: 12px 20px;
+}
+.label-class-buttons > button {
+  justify-content: flex-start;
+  min-height: 44px;
+  white-space: normal;
+  text-align: left;
+}
+.label-class-buttons > button span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.label-class-buttons > button[aria-pressed='true'] {
+  border-color: var(--primary);
+  color: var(--accent-foreground);
+  background: var(--accent);
+}

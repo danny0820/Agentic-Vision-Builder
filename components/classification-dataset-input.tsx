@@ -19,7 +19,7 @@ type Props = {
   config: TrainingConfig;
   disabled: boolean;
   onConfig: (config: TrainingConfig) => void;
-  onImport: (files: File[]) => Promise<void>;
+  onImport: (files: File[], labels?: File) => Promise<void>;
   onJsonImport: (form: FormData) => Promise<void>;
 };
 
@@ -32,6 +32,10 @@ export default function ClassificationDatasetInput({
   onJsonImport,
 }: Props) {
   const folderRef = useRef<HTMLInputElement>(null);
+  const csvRef = useRef<HTMLInputElement>(null);
+  const csvFolderRef = useRef<HTMLInputElement>(null);
+  const [csvFile, setCsvFile] = useState<File | null>(null);
+  const [csvImages, setCsvImages] = useState<File[]>([]);
   const [ratioDraft, setRatioDraft] = useState<string | null>(null);
   const [loaded, setLoaded] = useState<{
     id: string;
@@ -111,6 +115,69 @@ export default function ClassificationDatasetInput({
         至少 2 類，每類至少 2 張不同圖片。空資料夾與非圖片檔不計入； 單張上限 12
         MB，單次最多 10000 張、256 MB。
       </small>
+      <CollapsibleSection title="使用 Label 標註 CSV＋原圖片">
+        <p className="muted">
+          解壓縮 Label「影像分類」下載檔，選擇 labels.csv 與原圖片資料夾。類別以
+          CSV 為準，不依資料夾名稱；只匯入 CSV 已標註的圖片。
+        </p>
+        <input
+          ref={csvRef}
+          type="file"
+          accept=".csv,text/csv"
+          hidden
+          disabled={disabled}
+          aria-label="分類標註 CSV"
+          onChange={(event) => {
+            setCsvFile(event.target.files?.[0] ?? null);
+            event.target.value = '';
+          }}
+        />
+        <input
+          ref={csvFolderRef}
+          type="file"
+          hidden
+          multiple
+          disabled={disabled}
+          aria-label="CSV 原圖片資料夾"
+          {...({ webkitdirectory: '', directory: '' } as Record<
+            string,
+            string
+          >)}
+          onChange={(event) => {
+            setCsvImages(Array.from(event.target.files ?? []));
+            event.target.value = '';
+          }}
+        />
+        <StudioButton
+          className="secondary full"
+          disabled={disabled}
+          onClick={() => csvRef.current?.click()}
+        >
+          選擇 labels.csv
+        </StudioButton>
+        {csvFile && <p>{csvFile.name}</p>}
+        <StudioButton
+          className="secondary full"
+          disabled={disabled}
+          onClick={() => csvFolderRef.current?.click()}
+        >
+          選擇原圖片資料夾
+        </StudioButton>
+        {csvImages.length > 0 && <p>已選擇 {csvImages.length} 個檔案</p>}
+        <StudioButton
+          className="primary full"
+          disabled={disabled || !csvFile || !csvImages.length}
+          onClick={() => {
+            if (csvFile) void onImport(csvImages, csvFile);
+          }}
+        >
+          匯入 CSV 分類資料
+        </StudioButton>
+        <small>
+          保留原圖片相對路徑；至少 2 類、每類至少 2
+          張不同圖片。匯入後可在下方調整訓練／驗證比例。CSV 上限 2 MB。
+        </small>
+      </CollapsibleSection>
       {id && !dataset && loaded?.id !== id && <output>正在讀取資料集…</output>}
       {loaded?.id === id && loaded.error && (
         <p role="alert" className="notice error">
@@ -185,8 +252,7 @@ export default function ClassificationDatasetInput({
           )}
         </>
       )}
-      <details>
-        <summary>進階：使用既有 JSON 資料集</summary>
+      <CollapsibleSection title="使用既有 JSON 資料集">
         <TrainingJsonInput
           datasetPath={config.dataset_path}
           disabled={disabled}
@@ -195,7 +261,7 @@ export default function ClassificationDatasetInput({
         <small>
           JSON 使用檔案中指定的 train／validation，不套用資料夾切分比例。
         </small>
-      </details>
+      </CollapsibleSection>
     </CollapsibleSection>
   );
 }

@@ -55,7 +55,8 @@
   gap: 7px;
   font-size: 12px;
 }
-.agent-workbench input:not([type='checkbox']):not([type='file']),
+.agent-workbench
+  input:not([type='checkbox']):not([type='file']):not([type='radio']),
 .agent-workbench textarea,
 .agent-workbench .choice {
   width: 100%;
@@ -561,4 +562,50 @@
   margin: 0 0 8px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.agent-questions {
+  padding: 16px;
+}
+.agent-questions h3 {
+  margin: 0 0 8px;
+}
+.agent-questions fieldset {
+  min-width: 0;
+  margin: 16px 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.agent-questions legend {
+  padding: 0 4px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.agent-workbench .agent-question-option {
+  flex-direction: row;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 0;
+  cursor: pointer;
+}
+.agent-question-option input[type='radio'] {
+  min-height: 16px;
+  padding: 0;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin-top: 3px;
+  accent-color: var(--primary);
+}
+.agent-workbench .agent-question-custom {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+.agent-question-custom textarea {
+  min-height: 76px;
+  width: 100%;
+  resize: vertical;
 }
