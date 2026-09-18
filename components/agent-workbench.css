@@ -1,4 +1,12 @@
 .agent-workbench {
+  --agent-accent: var(--primary);
+  --agent-highlight: color-mix(in srgb, var(--primary) 65%, var(--foreground));
+  --agent-line: color-mix(in srgb, var(--agent-accent) 28%, var(--border));
+  --agent-tint: color-mix(
+    in srgb,
+    var(--agent-accent) 8%,
+    var(--surface-panel)
+  );
   min-width: 0;
   padding: 20px 24px 28px;
   color: var(--foreground);
@@ -22,7 +30,7 @@
   font-size: 21px;
 }
 .agent-heading h1 svg {
-  color: var(--champagne);
+  color: var(--agent-accent);
 }
 .agent-heading p {
   margin: 4px 0 0;
@@ -225,7 +233,7 @@
 .agent-generating {
   position: relative;
   padding: 10px 0 0;
-  color: var(--champagne);
+  color: var(--agent-accent);
   font-size: 13px;
 }
 .agent-loading-bar {
@@ -233,7 +241,7 @@
   width: 100%;
   overflow: hidden;
   border-radius: 3px;
-  background: color-mix(in srgb, var(--champagne) 16%, transparent);
+  background: color-mix(in srgb, var(--agent-accent) 16%, transparent);
   margin-bottom: 12px;
 }
 .agent-loading-bar::after {
@@ -242,7 +250,7 @@
   width: 35%;
   height: 100%;
   border-radius: 3px;
-  background: var(--champagne);
+  background: var(--agent-accent);
   animation: agent-progress 1.4s ease-in-out infinite;
 }
 @keyframes agent-progress {
@@ -265,7 +273,7 @@
   color: var(--muted-foreground);
 }
 .agent-empty > svg {
-  color: var(--champagne);
+  color: var(--agent-accent);
 }
 .agent-empty h2 {
   margin: 0;
@@ -360,7 +368,7 @@
   min-width: 0;
   max-width: 100%;
   padding: 8px 10px;
-  border: 1px solid var(--gold-line);
+  border: 1px solid var(--agent-line);
   border-radius: 5px;
   background: var(--surface-panel);
   color: var(--foreground);
@@ -368,7 +376,7 @@
   overflow-wrap: anywhere;
 }
 .agent-flow-node svg {
-  color: var(--champagne);
+  color: var(--agent-accent);
   flex-shrink: 0;
 }
 .agent-model-resource {
@@ -448,7 +456,7 @@
 .agent-plan-details .agent-warnings {
   list-style: none;
   padding-left: 14px;
-  color: var(--champagne);
+  color: var(--warning, var(--champagne));
 }
 .agent-warnings li {
   display: flex;
@@ -474,7 +482,7 @@
   min-width: 170px;
 }
 .agent-replace-note {
-  color: var(--champagne);
+  color: var(--warning, var(--champagne));
   margin: 0;
   font-size: 12px;
   line-height: 1.65;
@@ -597,7 +605,7 @@
   width: 16px;
   height: 16px;
   margin-top: 3px;
-  accent-color: var(--primary);
+  accent-color: var(--agent-accent);
 }
 .agent-workbench .agent-question-custom {
   display: grid;
@@ -608,4 +616,695 @@
   min-height: 76px;
   width: 100%;
   resize: vertical;
+}
+
+/* Single conversation surface; detailed workflow settings open on demand. */
+.agent-workbench.agent-chat-shell {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 220px);
+  min-height: 580px;
+  max-height: 1100px;
+  margin: 16px 24px 24px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 20px;
+  background: var(--surface-panel);
+  box-shadow: 4px 5px 0 color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+.agent-chat-shell .agent-heading {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 20px 26px;
+  border-bottom: 1px solid var(--border);
+}
+.agent-identity,
+.agent-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.agent-avatar {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border: 1px solid color-mix(in srgb, var(--agent-accent) 45%, var(--border));
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--agent-accent) 18%, var(--surface-panel));
+  color: var(--agent-accent);
+}
+.agent-chat-shell .agent-heading h1 {
+  font-size: 20px;
+}
+.agent-chat-shell .agent-presence {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.agent-presence > span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted-foreground);
+}
+.agent-presence > span[data-ready='true'] {
+  background: var(--sage);
+}
+.agent-chat-window {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.agent-chat-log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 32px max(28px, calc((100% - 1080px) / 2));
+  background-color: var(--surface-inset);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--foreground) 10%, transparent) 0.7px,
+    transparent 0.7px
+  );
+  background-size: 22px 22px;
+}
+.agent-chat-message {
+  position: relative;
+  width: fit-content;
+  max-width: calc(100% - 56px);
+  padding: 15px 20px;
+  margin: 0 0 22px 52px;
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  background: var(--surface-panel);
+  box-shadow: 2px 3px 0 color-mix(in srgb, var(--foreground) 6%, transparent);
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.8;
+}
+.agent-chat-message.assistant::before {
+  content: 'AI';
+  position: absolute;
+  left: -52px;
+  top: 0;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid color-mix(in srgb, var(--agent-accent) 45%, var(--border));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--agent-accent) 18%, var(--surface-panel));
+  color: var(--agent-accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+.agent-chat-message.user {
+  margin-left: auto;
+  max-width: 78%;
+  background: color-mix(in srgb, var(--agent-accent) 10%, var(--surface-panel));
+}
+.agent-chat-speaker {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.agent-chat-message p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.agent-chat-message p + p {
+  margin-top: 6px;
+}
+.agent-chat-message small {
+  display: block;
+  margin-top: 8px;
+  color: var(--muted-foreground);
+}
+.agent-message-plan {
+  margin-top: 12px;
+}
+.agent-suggestions {
+  margin: 32px 0 24px 52px;
+}
+.agent-suggestions-heading,
+.agent-suggestions-heading h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.agent-suggestions-heading {
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.agent-suggestions-heading h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.agent-suggestions-heading svg {
+  color: var(--agent-accent);
+}
+.agent-suggestions-heading > span {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.agent-suggestion-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.agent-suggestion {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 18px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--surface-panel);
+  color: var(--foreground);
+  box-shadow: 2px 3px 0 color-mix(in srgb, var(--foreground) 6%, transparent);
+  text-align: left;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+.agent-suggestion:hover:not(:disabled) {
+  border-color: var(--agent-accent);
+  background: color-mix(in srgb, var(--agent-accent) 6%, var(--surface-panel));
+}
+.agent-suggestion > svg {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.agent-suggestion-badge {
+  display: grid;
+  place-items: center;
+  flex: 0 0 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--agent-accent) 18%, var(--surface-panel));
+  color: var(--agent-accent);
+}
+.agent-suggestion:nth-child(even) .agent-suggestion-badge {
+  background: color-mix(
+    in srgb,
+    var(--agent-highlight) 18%,
+    var(--surface-panel)
+  );
+  color: var(--agent-highlight);
+}
+.agent-chat-typing {
+  display: block;
+  margin-left: 52px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.agent-chat-shell .agent-request {
+  flex-shrink: 0;
+  display: grid;
+  gap: 10px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  padding: 16px 26px 12px;
+  max-height: 48%;
+  overflow-y: auto;
+}
+.agent-composer-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.agent-composer-tools {
+  display: flex;
+  gap: 2px;
+}
+.agent-composer-tools button {
+  width: 34px;
+  padding: 6px;
+  color: var(--muted-foreground);
+}
+.agent-chat-shell .agent-request textarea {
+  flex: 1;
+  min-height: 54px;
+  max-height: 140px;
+  height: 58px;
+  border-radius: 12px;
+  resize: vertical;
+  padding: 12px 14px;
+}
+.agent-chat-shell .agent-generate {
+  flex: 0 0 54px;
+  width: 54px;
+  min-height: 54px;
+  margin: 0;
+  padding: 12px;
+  border-radius: 14px;
+}
+.agent-composer-hint {
+  text-align: center;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.agent-composer-options {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-bottom: 4px;
+}
+.agent-composer-options label {
+  width: min(260px, 100%);
+}
+.agent-composer-options small {
+  color: var(--muted-foreground);
+}
+.agent-attachment-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.agent-attachment-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  padding: 3px 6px 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 12px;
+}
+.agent-attachment-chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-attachment-chip button {
+  min-height: 30px;
+  padding: 4px;
+}
+.agent-chat-shell .agent-questions {
+  margin: 0 0 24px 52px;
+  max-width: 680px;
+  background: var(--surface-panel);
+}
+.agent-answer-extra summary {
+  cursor: pointer;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  margin-top: 8px;
+}
+.agent-workbench.agent-plan-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(1000px, calc(100vw - 32px));
+  max-width: min(1000px, calc(100vw - 32px));
+  max-height: 90dvh;
+  padding: 22px;
+  overflow: hidden;
+}
+.agent-preview-header {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: row;
+  align-items: start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.agent-preview-header [data-slot='dialog-description'] {
+  margin: 8px 0 0;
+}
+.agent-plan-dialog .agent-result-column {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 6px 0 0;
+  border: 0;
+  background: transparent;
+}
+@media (max-width: 640px) {
+  .agent-workbench.agent-chat-shell {
+    height: calc(100dvh - 210px);
+    min-height: 520px;
+    margin: 12px;
+    border-radius: 16px;
+  }
+  .agent-chat-shell .agent-heading {
+    padding: 14px;
+    flex-wrap: nowrap;
+  }
+  .agent-chat-shell .agent-heading h1 {
+    font-size: 16px;
+  }
+  .agent-avatar {
+    width: 36px;
+    height: 36px;
+    border-radius: 12px;
+  }
+  .agent-identity {
+    gap: 8px;
+  }
+  .agent-header-actions {
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .agent-header-actions button {
+    padding: 7px;
+    font-size: 11px;
+  }
+  .agent-chat-log {
+    padding: 20px 14px;
+  }
+  .agent-chat-message {
+    margin-left: 36px;
+    max-width: calc(100% - 36px);
+    padding: 12px;
+    font-size: 13px;
+  }
+  .agent-chat-message.assistant::before {
+    left: -37px;
+    width: 28px;
+    height: 28px;
+    font-size: 10px;
+    border-radius: 9px;
+  }
+  .agent-suggestions {
+    margin: 24px 0;
+  }
+  .agent-suggestion-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .agent-suggestion {
+    padding: 12px;
+    font-size: 13px;
+  }
+  .agent-chat-shell .agent-request {
+    padding: 12px 10px 10px;
+  }
+  .agent-composer-row {
+    gap: 6px;
+  }
+  .agent-composer-tools {
+    flex-direction: column;
+  }
+  .agent-composer-tools button {
+    min-height: 26px;
+    height: 26px;
+    width: 28px;
+    padding: 3px;
+  }
+  .agent-chat-shell .agent-generate {
+    flex-basis: 44px;
+    width: 44px;
+    min-height: 48px;
+    padding: 10px;
+  }
+  .agent-chat-shell .agent-questions {
+    margin-left: 0;
+  }
+  .agent-workbench.agent-plan-dialog {
+    padding: 16px;
+  }
+}
+
+@property --agent-thinking-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+.agent-composer-field {
+  position: relative;
+  isolation: isolate;
+  flex: 1;
+  min-width: 0;
+  border-radius: 12px;
+}
+.agent-chat-shell .agent-composer-field textarea {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 100%;
+}
+.agent-composer-field[data-thinking='true']::before,
+.agent-composer-field[data-thinking='true']::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 14px;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--agent-thinking-angle),
+    transparent 0deg,
+    var(--agent-accent) 55deg,
+    var(--agent-highlight) 85deg,
+    transparent 125deg,
+    transparent 180deg,
+    var(--agent-accent) 235deg,
+    var(--agent-highlight) 265deg,
+    transparent 305deg
+  );
+  animation: agent-thinking-orbit 3s linear infinite;
+}
+.agent-composer-field[data-thinking='true']::before {
+  z-index: 2;
+  padding: 2px;
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}
+.agent-composer-field[data-thinking='true']::after {
+  z-index: 0;
+  filter: blur(8px);
+  opacity: 0.55;
+}
+@keyframes agent-thinking-orbit {
+  to {
+    --agent-thinking-angle: 360deg;
+  }
+}
+.agent-message-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+}
+.agent-message-images figure {
+  margin: 0;
+  max-width: 140px;
+}
+.agent-message-images img {
+  display: block;
+  width: 140px;
+  max-width: 100%;
+  height: 96px;
+  object-fit: contain;
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.agent-message-images figcaption {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-composer-field[data-thinking='true']::before,
+  .agent-composer-field[data-thinking='true']::after {
+    animation: none;
+  }
+}
+
+/* Match the send control to the composer's theme-colored thinking glow. */
+.agent-chat-shell .agent-generate {
+  position: relative;
+  isolation: isolate;
+  color: var(--primary-foreground);
+  background: linear-gradient(
+    135deg,
+    var(--agent-accent),
+    var(--agent-highlight)
+  );
+  border: 1px solid var(--agent-highlight);
+  box-shadow: 0 3px 12px
+    color-mix(in srgb, var(--agent-accent) 15%, transparent);
+}
+.agent-chat-shell .agent-generate:not(:disabled):hover {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--agent-accent) 90%, var(--foreground)),
+    var(--agent-highlight)
+  );
+  border-color: var(--agent-highlight);
+  box-shadow:
+    0 4px 18px color-mix(in srgb, var(--agent-accent) 25%, transparent),
+    0 0 10px color-mix(in srgb, var(--agent-highlight) 15%, transparent);
+  transform: translateY(-1px);
+}
+.agent-chat-shell .agent-generate:not(:disabled):active {
+  transform: translateY(0);
+}
+.agent-chat-shell .agent-generate:focus-visible {
+  outline: 2px solid var(--agent-accent);
+  outline-offset: 4px;
+}
+.agent-chat-shell .agent-generate:disabled:not(.is-loading) {
+  opacity: 1;
+  color: color-mix(in srgb, var(--agent-accent) 55%, var(--muted-foreground));
+  background: color-mix(in srgb, var(--agent-accent) 10%, var(--surface-panel));
+  border-color: color-mix(in srgb, var(--agent-accent) 28%, var(--border));
+  box-shadow: none;
+}
+.agent-chat-shell .agent-generate.is-loading {
+  opacity: 1;
+  box-shadow:
+    0 0 16px color-mix(in srgb, var(--agent-accent) 19%, transparent),
+    0 0 8px color-mix(in srgb, var(--agent-highlight) 17%, transparent);
+}
+.agent-chat-shell .agent-generate.is-loading::before {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  padding: 2px;
+  border-radius: 17px;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--agent-thinking-angle),
+    transparent,
+    var(--agent-highlight) 80deg,
+    transparent 130deg,
+    var(--agent-highlight) 260deg,
+    transparent 310deg
+  );
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  animation: agent-thinking-orbit 3s linear infinite;
+}
+.agent-chat-shell .agent-generate .button-spinner {
+  width: 21px;
+  height: 21px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-chat-shell .agent-generate,
+  .agent-chat-shell .agent-generate:not(:disabled):hover {
+    transition: none;
+    transform: none;
+  }
+  .agent-chat-shell .agent-generate.is-loading::before,
+  .agent-chat-shell .agent-generate .button-spinner {
+    animation: none;
+  }
+}
+
+/* Shared Agent palette also applies to the portalled workflow preview. */
+.agent-workbench.agent-chat-shell,
+.agent-workbench.agent-plan-dialog {
+  border-color: var(--agent-line);
+  box-shadow: 0 12px 36px
+    color-mix(in srgb, var(--agent-accent) 5%, transparent);
+}
+.agent-workbench .secondary,
+.agent-workbench .text-button,
+.agent-workbench .choice {
+  border: 1px solid var(--agent-line);
+  border-radius: 12px;
+  background: var(--agent-tint);
+  color: var(--agent-accent);
+  box-shadow: none;
+}
+.agent-workbench :is(.secondary, .text-button, .choice):hover:not(:disabled) {
+  border-color: var(--agent-accent);
+  background: color-mix(in srgb, var(--agent-accent) 14%, var(--surface-panel));
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--agent-accent) 9%, transparent);
+}
+.agent-workbench .primary:not(.agent-generate) {
+  border: 1px solid var(--agent-highlight);
+  border-radius: 12px;
+  background: linear-gradient(
+    135deg,
+    var(--agent-accent),
+    var(--agent-highlight)
+  );
+  color: var(--primary-foreground);
+  box-shadow: 0 3px 12px
+    color-mix(in srgb, var(--agent-accent) 15%, transparent);
+}
+.agent-workbench .primary:not(.agent-generate):hover:not(:disabled) {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--agent-accent) 90%, var(--foreground)),
+    var(--agent-highlight)
+  );
+  box-shadow: 0 4px 18px
+    color-mix(in srgb, var(--agent-accent) 25%, transparent);
+}
+.agent-workbench :is(button, summary, input, textarea):focus-visible {
+  outline: 2px solid var(--agent-accent);
+  outline-offset: 3px;
+}
+.agent-workbench :is(input:not([type='radio']), textarea) {
+  border-color: var(--agent-line);
+  border-radius: 12px;
+}
+.agent-workbench .agent-avatar,
+.agent-workbench .agent-chat-message.assistant::before {
+  background: linear-gradient(
+    135deg,
+    var(--agent-accent),
+    var(--agent-highlight)
+  );
+  border-color: var(--agent-highlight);
+  color: var(--primary-foreground);
+  box-shadow: 0 3px 12px
+    color-mix(in srgb, var(--agent-accent) 15%, transparent);
+}
+.agent-workbench :is(.agent-chat-message, .agent-suggestion) {
+  border-color: var(--agent-line);
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--agent-accent) 3%, transparent);
+}
+.agent-workbench .agent-chat-message.user {
+  background: linear-gradient(
+    135deg,
+    var(--agent-tint),
+    color-mix(in srgb, var(--agent-highlight) 8%, var(--surface-panel))
+  );
+}
+.agent-workbench
+  :is(
+    .agent-flow-node,
+    .agent-plan-details,
+    .agent-questions,
+    .agent-questions fieldset,
+    .agent-attachment-chip
+  ) {
+  border: 1px solid var(--agent-line);
+  border-radius: 12px;
+}
+.agent-workbench .agent-flow-node,
+.agent-workbench .agent-attachment-chip {
+  background: var(--agent-tint);
+}
+.agent-workbench .agent-question-option {
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+}
+.agent-workbench .agent-question-option:has(input:checked) {
+  border-color: var(--agent-line);
+  background: var(--agent-tint);
+}
+.agent-workbench .agent-composer-tools {
+  gap: 6px;
 }

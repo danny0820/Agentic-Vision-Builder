@@ -241,6 +241,28 @@ class Recipe(StrictRecipe):
         return self
 
 
+class ChatReply(StrictRecipe):
+    message: str = Field(min_length=1, max_length=4000)
+    recipe: Recipe | None = None
+    questions: list[ClarifyingQuestion] = Field(default_factory=list, max_length=3)
+
+    @field_validator('message')
+    @classmethod
+    def readable(cls, value):
+        value = direct_address(value)
+        if not value:
+            raise ValueError('reply must not be blank')
+        return value
+
+    @model_validator(mode='after')
+    def coherent(self):
+        if len({q.id for q in self.questions}) != len(self.questions):
+            raise ValueError('question ids must be unique')
+        if self.recipe is not None and self.questions:
+            raise ValueError('put workflow questions in recipe.questions only')
+        return self
+
+
 class ApplyPlan(StrictRecipe):
     project_id: str | None = Field(default=None, min_length=1, max_length=80)
     expected_revision: int | None = Field(default=None, ge=0)
@@ -404,6 +426,46 @@ Schema:
 ''' + json.dumps(Recipe.model_json_schema(), ensure_ascii=False)
 
 
+def chat_system_prompt():
+    rules = system_prompt().split('Schema:\n')[0]
+    return rules + '''
+你現在是可以問答、追問及建立流程的聊天助手。以下聊天規則優先於上述流程輸出規則。
+只輸出符合 ChatReply schema 的 JSON。message 是直接顯示的自然語言回答，使用簡潔段落，必要時用簡單條列，不輸出 HTML 或 Markdown 表格。
+對概念、操作、標註、訓練、檢測、資料擴增等問題，直接回答；不要為了回答問題而建立或重建流程，recipe 留 null。
+只有對方明確請你建立、調整流程，或正在回答流程確認問題且足以更新建議時，才填入 recipe。
+不清楚意圖時先在 message 說明，並用 questions 提出具體問題；不要假裝已完成操作。
+一般問答可用 questions 追問。若回覆包含 recipe，問題只放 recipe.questions；兩處不可同時設定。
+不要只回覆「請選擇方法」；能回答的部分先回答。不知道的狀態直接說無法確認，請對方提供資訊。
+你能看到本段對話文字、先前驗證過的建議，以及當次參考圖片；不能讀取伺服器檔案、目前專案實際執行狀態或先前圖片原檔。
+conversation 的 assistant 是你先前的回答；description 和 answers 是對方的訊息。沿用已確認的條件，修正對方指出的錯誤。
+流程建議只能預覽，必須按「套用」才改變專案；不會自動訓練、檢測或刪除資料，不要聲稱已執行。
+系統操作：Label 影像分類可自訂多類別，下載 ZIP 僅含 labels.csv、類別資料等標註，不含圖片。
+分類訓練資料可選分類子資料夾，或解壓縮後使用 labels.csv＋原圖片；CSV 欄位為 image_path,class_id,class_name。
+分類 CSV/資料夾至少 2 類，每類至少 2 張不同圖片，可設定訓練／驗證比例。分類不是正常／異常二分法。
+JSON 資料集使用 samples、image_path、target 與 train/validation 分組；不要把 CSV、YOLO TXT 或標註 ZIP 說成可直接當 JSON 上傳。
+物件偵測訓練可先選圖片資料夾、再選對應 YOLO labels 資料夾，檢查缺標註與格式問題。
+標註用於訓練，檢測時選已訓練模型；分類結果顯示類別，偵測結果顯示框。參考附件不等於已匯入訓練資料。
+Schema:
+''' + json.dumps(ChatReply.model_json_schema(), ensure_ascii=False)
+
+
+def decode_chat(text, requested_method):
+    if not isinstance(text, str) or len(text) > 40000:
+        raise ValueError('reply must contain bounded JSON')
+    text = text.strip()
+    if text.startswith('```') and text.endswith('```'):
+        lines = text.splitlines()
+        if lines[0] not in ('```json', '```'):
+            raise ValueError('reply must be JSON')
+        text = '\n'.join(lines[1:-1])
+    reply = ChatReply.model_validate_json(text)
+    if reply.recipe is not None:
+        if requested_method != 'auto' and reply.recipe.method != requested_method:
+            raise ValueError('method does not match the requested method')
+        flows_for(reply.recipe)
+    return reply
+
+
 def decode_recipe(text, requested_method):
     if not isinstance(text, str) or len(text) > 32000:
         raise ValueError('reply must contain bounded JSON')
@@ -458,12 +520,13 @@ def normalized_image(data):
 
 
 def register(app, api):
-    router = APIRouter(prefix='/api/agent/plans', route_class=AgentPlanRoute)
+    router = APIRouter(prefix='/api/agent', route_class=AgentPlanRoute)
 
     @contextmanager
     def plan_db():
         with api.db() as connection:
             connection.execute('CREATE TABLE IF NOT EXISTS agent_plans(id TEXT PRIMARY KEY, body TEXT NOT NULL)')
+            connection.execute('CREATE TABLE IF NOT EXISTS agent_turns(id TEXT PRIMARY KEY, body TEXT NOT NULL)')
             yield connection
 
     def saved_plan(plan_id):
@@ -473,7 +536,7 @@ def register(app, api):
             raise HTTPException(404, '找不到 Agent 流程建議，請重新生成')
         return json.loads(row['body'])
 
-    @router.post('')
+    @router.post('/plans')
     async def generate_plan(
         prompt: str = Form(default='', max_length=4000),
         method: Literal['auto', 'patchcore', 'classifier', 'detector'] = Form(default='auto'),
@@ -483,16 +546,38 @@ def register(app, api):
         expected_model: str | None = Form(default=None, max_length=150),
         files: list[UploadFile] = File(default=[]),
     ):
+        return await generate(prompt, method, previous_plan_id, answers, expected_provider, expected_model, files, False)
+
+    @router.post('/chat')
+    async def chat(
+        prompt: str = Form(default='', max_length=4000),
+        method: Literal['auto', 'patchcore', 'classifier', 'detector'] = Form(default='auto'),
+        previous_turn_id: str | None = Form(default=None, max_length=80),
+        answers: str = Form(default='[]', max_length=8000),
+        expected_provider: Literal['openai', 'gemini'] | None = Form(default=None),
+        expected_model: str | None = Form(default=None, max_length=150),
+        files: list[UploadFile] = File(default=[]),
+    ):
+        return await generate(prompt, method, previous_turn_id, answers, expected_provider, expected_model, files, True)
+
+    def saved_turn(turn_id):
+        with plan_db() as connection:
+            row = connection.execute('SELECT body FROM agent_turns WHERE id=?', (turn_id,)).fetchone()
+        if row is None:
+            raise HTTPException(404, '找不到這段對話，請開始新的對話')
+        return json.loads(row['body'])
+
+    async def generate(prompt, method, previous_id, answers, expected_provider, expected_model, files, chatting):
         from . import agent_provider
 
         prompt = prompt.strip()
 
         if len(files) > 4:
             raise HTTPException(422, '最多可上傳 4 張參考圖片')
-        previous = saved_plan(previous_plan_id) if previous_plan_id else None
+        previous = (saved_turn(previous_id) if chatting else saved_plan(previous_id)) if previous_id else None
         try:
             parsed_answers = TypeAdapter(list[ClarifyingAnswer]).validate_json(answers)
-            questions = {q['id']: q for q in previous['plan'].get('questions', [])} if previous else {}
+            questions = {q['id']: q for q in previous['turn' if chatting else 'plan'].get('questions', [])} if previous else {}
             if len(parsed_answers) > 3 or len({a.question_id for a in parsed_answers}) != len(parsed_answers):
                 raise ValueError('duplicate or excessive answers')
             if any(a.question_id not in questions for a in parsed_answers):
@@ -504,8 +589,8 @@ def register(app, api):
         answer_context = [{**a.model_dump(), 'question': questions[a.question_id]['question']}
                           for a in parsed_answers]
         conversation = previous.get('conversation', []) if previous else []
-        if len(conversation) >= 12:
-            raise HTTPException(422, '這段討論已達 12 次更新，請整理已確認條件後開始新的需求')
+        if len(conversation) >= (24 if chatting else 12):
+            raise HTTPException(422, '這段對話已達長度上限，請整理已確認條件後開始新的對話')
         session = await run_in_threadpool(agent_provider.prepare_session, api.ROOT)
         if ((expected_provider is not None and expected_provider != session.provider)
                 or (expected_model is not None and expected_model != session.model)):
@@ -528,16 +613,17 @@ def register(app, api):
                                   'conversation': conversation, 'answers': answer_context,
                                   'previous_validated_recipe': previous['recipe'] if previous else None},
                                  ensure_ascii=False)
-        system = system_prompt()
+        system = chat_system_prompt() if chatting else system_prompt()
         reply = await run_in_threadpool(agent_provider.complete, api.ROOT, system, user_prompt,
                                        images, session=session)
         for attempt in range(2):
             try:
-                recipe = decode_recipe(reply.get('text'), method)
+                chat_reply = decode_chat(reply.get('text'), method) if chatting else None
+                recipe = chat_reply.recipe if chatting else decode_recipe(reply.get('text'), method)
                 break
             except (ValidationError, ValueError, TypeError) as exc:
                 if attempt:
-                    raise HTTPException(502, 'Agent 回覆未符合現有節點規則，請調整需求後重試') from exc
+                    raise HTTPException(502, 'Agent 回覆格式不正確，請重新送出訊息') from exc
                 # Only the validation message is needed; never interpret or execute the failed output.
                 reason = 'Invalid JSON schema or unsupported setting.'
                 if isinstance(exc, ValidationError):
@@ -546,26 +632,40 @@ def register(app, api):
                 repair_prompt = user_prompt + '\n請重新生成符合 schema 的 JSON。前次驗證失敗：' + reason
                 reply = await run_in_threadpool(agent_provider.complete, api.ROOT, system,
                                                repair_prompt, images, session=session)
-        flows = flows_for(recipe)
-        plan = {'id': api.uid(), 'method': recipe.method, 'project_name': recipe.project_name,
-                'summary': recipe.summary, 'observations': recipe.observations,
-                'questions': plan_questions(recipe, {a['question_id'] for turn in conversation
-                    for a in turn.get('answers', [])} | {a.question_id for a in parsed_answers}),
-                'flow_explanation': recipe.flow_explanation.strip() or recipe.summary,
-                'augmentation_assessment': recipe.augmentation_assessment.model_dump(),
-                'explanations': explain_flows(recipe, flows),
-                'warnings': recipe.warnings, 'todos': plan_todos(recipe),
-                'train_workflow': flows['train'].model_dump(),
-                'inference_workflow': flows['inference'].model_dump(),
-                'provider': reply['provider'], 'model': reply['model'], 'image_count': len(images)}
+        plan = None
+        if recipe is not None:
+            flows = flows_for(recipe)
+            plan = {'id': api.uid(), 'method': recipe.method, 'project_name': recipe.project_name,
+                    'summary': recipe.summary, 'observations': recipe.observations,
+                    'questions': plan_questions(recipe, {a['question_id'] for turn in conversation
+                        for a in turn.get('answers', [])} | {a.question_id for a in parsed_answers}),
+                    'flow_explanation': recipe.flow_explanation.strip() or recipe.summary,
+                    'augmentation_assessment': recipe.augmentation_assessment.model_dump(),
+                    'explanations': explain_flows(recipe, flows),
+                    'warnings': recipe.warnings, 'todos': plan_todos(recipe),
+                    'train_workflow': flows['train'].model_dump(),
+                    'inference_workflow': flows['inference'].model_dump(),
+                    'provider': reply['provider'], 'model': reply['model'], 'image_count': len(images)}
+        history = [*conversation, {'description': prompt, 'answers': answer_context}]
+        if chatting:
+            history[-1]['assistant'] = chat_reply.message
+            turn = {'id': api.uid(), 'message': chat_reply.message, 'plan': plan,
+                    'questions': plan['questions'] if plan else [q.model_dump() for q in chat_reply.questions],
+                    'provider': reply['provider'], 'model': reply['model']}
+            history[-1]['questions'] = turn['questions']
         with plan_db() as connection:
-            connection.execute('INSERT INTO agent_plans VALUES(?,?)',
-                               (plan['id'], json.dumps({'plan': plan, 'recipe': recipe.model_dump(),
-                                   'conversation': [*conversation, {'description': prompt, 'answers': answer_context}]},
-                                  ensure_ascii=False)))
-        return plan
+            if plan is not None:
+                connection.execute('INSERT INTO agent_plans VALUES(?,?)',
+                    (plan['id'], json.dumps({'plan': plan, 'recipe': recipe.model_dump(),
+                                           'conversation': history}, ensure_ascii=False)))
+            if chatting:
+                connection.execute('INSERT INTO agent_turns VALUES(?,?)',
+                    (turn['id'], json.dumps({'turn': turn, 'conversation': history,
+                        'recipe': recipe.model_dump() if recipe else previous['recipe'] if previous else None},
+                        ensure_ascii=False)))
+        return turn if chatting else plan
 
-    @router.post('/{plan_id}/apply')
+    @router.post('/plans/{plan_id}/apply')
     def apply_plan(plan_id: str, body: ApplyPlan):
         saved = saved_plan(plan_id)
         recipe = Recipe.model_validate(saved['recipe'])

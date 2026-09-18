@@ -42,3 +42,12 @@ export type AgentPlan = {
   model: string;
   image_count: number;
 };
+
+export type AgentChatReply = {
+  id: string;
+  message: string;
+  questions: NonNullable<AgentPlan['questions']>;
+  plan: AgentPlan | null;
+  provider: AgentProvider;
+  model: string;
+};

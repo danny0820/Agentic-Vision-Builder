@@ -9,7 +9,8 @@ import {
   Check,
   ChevronDown,
   ImagePlus,
-  RefreshCw,
+  Plus,
+  SlidersHorizontal,
   Send,
   Sparkles,
   X,
@@ -23,6 +24,7 @@ import {
   type Project,
 } from '@/lib/inspection';
 import type {
+  AgentChatReply,
   AgentConfig,
   AgentPlan,
   AgentProvider,
@@ -31,34 +33,57 @@ import type {
 import { Choice } from '@/components/inspection-controls';
 import NodeIcon from '@/components/node-icon';
 import StudioButton from '@/components/studio-button';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from '@/components/ui/dialog';
 import './agent-workbench.css';
 
 type Attachment = { id: string; file: File; url: string };
 type Pending = 'load' | 'generate' | 'apply' | null;
 type Target = 'new' | 'current';
+type ChatMessage = {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  attachments?: { name: string; url: string }[];
+  hasPlan?: boolean;
+  planId?: string;
+  questions?: AgentChatReply['questions'];
+};
 
 const providerNames: Record<AgentProvider, string> = {
   openai: 'OpenAI',
   gemini: 'Google Gemini',
 };
-const examples: { method: Method; label: string; prompt: string }[] = [
+const examples: {
+  label: string;
+  title: string;
+  prompt: string;
+}[] = [
   {
-    method: 'patchcore',
-    label: '表面異常',
-    prompt:
-      '我只有正常工件圖片，想檢查表面的刮傷與污漬。請建立正常樣本訓練、驗證校準與異常檢測流程。',
+    label: '辨',
+    title: '分類與物件偵測有什麼不同？',
+    prompt: '分類跟物件偵測有什麼不同？我的情況該怎麼選？',
   },
   {
-    method: 'classifier',
-    label: '影像分類',
-    prompt:
-      '我有正常、刮傷、污漬三種類別的標註圖片，想判斷每張圖片屬於哪一類。刮傷可能很細微，請先以不擴增資料的流程建立基準並說明原因。',
+    label: '標',
+    title: '標註完成後，怎麼匯入訓練？',
+    prompt: 'Label 標註完成後，下載的檔案要怎麼匯入分類或物件偵測的訓練流程？',
   },
   {
-    method: 'detector',
-    label: '物件偵測',
+    label: '增',
+    title: '我的圖片適合做資料擴增嗎？',
     prompt:
-      '我要框出圖片中的螺絲，檢查每張圖片是否剛好有四顆，並直接顯示檢測框。請評估擴增是否會改變數量或位置關係，不適合就不要加入。',
+      '我的圖片適合做資料擴增嗎？請先問我需要確認的檢測條件，再一起判斷。',
+  },
+  {
+    label: '建',
+    title: '協助我建立一個檢測流程',
+    prompt: '請協助我建立一個檢測流程，先問我需要提供哪些需求與資料。',
   },
 ];
 
@@ -235,11 +260,15 @@ export default function AgentWorkbench({
   const [prompt, setPrompt] = useState('');
   const [method, setMethod] = useState<Method | 'auto'>('auto');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const attachmentsRef = useRef<Attachment[]>([]);
+  const attachmentUrls = useRef(new Set<string>());
   const fileInput = useRef<HTMLInputElement>(null);
   const [plan, setPlan] = useState<AgentPlan | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [planInput, setPlanInput] = useState<string | null>(null);
+  const [turn, setTurn] = useState<AgentChatReply | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const chatLog = useRef<HTMLDivElement>(null);
   const [target, setTarget] = useState<Target>('new');
   const [name, setName] = useState('');
   const [error, setError] = useState('');
@@ -250,13 +279,28 @@ export default function AgentWorkbench({
   const busy = pending !== null;
   const actualTarget = target === 'current' && project ? 'current' : 'new';
   const configured = !!config?.configured;
-  const inputSignature = JSON.stringify([
-    prompt.trim(),
-    method,
-    attachments.map((item) => item.id),
-  ]);
   const hasAnswers = Object.values(answers).some((answer) => answer.trim());
-  const planStale = !!plan && (planInput !== inputSignature || hasAnswers);
+  const planStale = !!plan && hasAnswers;
+
+  useEffect(() => {
+    const log = chatLog.current;
+    if (!log) return;
+    if (!messages.length && pending !== 'generate') {
+      log.scrollTop = 0;
+      return;
+    }
+    const latestReply = log.querySelector(
+      '.agent-chat-message.assistant:last-of-type',
+    );
+    if (log.querySelector('.agent-questions') && latestReply) {
+      log.scrollTop +=
+        latestReply.getBoundingClientRect().top -
+        log.getBoundingClientRect().top -
+        16;
+    } else {
+      log.scrollTop = log.scrollHeight;
+    }
+  }, [messages.length, pending]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -281,14 +325,12 @@ export default function AgentWorkbench({
   }, []);
 
   useEffect(() => {
-    attachmentsRef.current = attachments;
-  }, [attachments]);
-  useEffect(
-    () => () => {
-      for (const item of attachmentsRef.current) URL.revokeObjectURL(item.url);
-    },
-    [],
-  );
+    const urls = attachmentUrls.current;
+    return () => {
+      for (const url of urls) URL.revokeObjectURL(url);
+      urls.clear();
+    };
+  }, []);
 
   function lock(next: Exclude<Pending, null>) {
     if (pendingRef.current) return false;
@@ -319,24 +361,28 @@ export default function AgentWorkbench({
         problems.push('最多可加入 4 張參考圖片');
         break;
       }
-      next.push({
-        id: crypto.randomUUID(),
-        file,
-        url: URL.createObjectURL(file),
-      });
+      const url = URL.createObjectURL(file);
+      attachmentUrls.current.add(url);
+      next.push({ id: crypto.randomUUID(), file, url });
     }
     setAttachments(next);
     setError(problems.join('；'));
   }
   function removeReference(id: string) {
     const image = attachments.find((item) => item.id === id);
-    if (image) URL.revokeObjectURL(image.url);
+    if (image) {
+      URL.revokeObjectURL(image.url);
+      attachmentUrls.current.delete(image.url);
+    }
     setAttachments(attachments.filter((item) => item.id !== id));
   }
-  async function generate(event: React.SyntheticEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function generate(
+    event?: React.SyntheticEvent<HTMLFormElement>,
+    message = prompt,
+  ) {
+    event?.preventDefault();
     if (
-      (!prompt.trim() && !attachments.length && !hasAnswers) ||
+      (!message.trim() && !attachments.length && !hasAnswers) ||
       !configured ||
       !lock('generate')
     )
@@ -344,13 +390,38 @@ export default function AgentWorkbench({
     setError('');
     setApplyError('');
     setApplied('');
+    const answerText = (turn?.questions ?? [])
+      .filter((question) => answers[question.id]?.trim())
+      .map((question) => `${question.question}\n${answers[question.id].trim()}`)
+      .join('\n\n');
+    const sentText =
+      [message.trim(), answerText].filter(Boolean).join('\n\n') ||
+      '請參考這些圖片。';
+    const sentId = crypto.randomUUID();
+    // Move the submitted snapshot into the conversation before awaiting the API.
+    // Keep its files and answers available until the request succeeds or fails.
+    setMessages((current) => [
+      ...current,
+      {
+        id: sentId,
+        role: 'user',
+        text: sentText,
+        attachments: attachments.map((item) => ({
+          name: item.file.name,
+          url: item.url,
+        })),
+      },
+    ]);
+    setPrompt('');
+    setAttachments([]);
+    setAnswers({});
     try {
       const body = new FormData();
-      body.append('prompt', prompt.trim());
+      body.append('prompt', message.trim());
       body.append('method', method);
       body.append('expected_provider', 'gemini');
       if (config) body.append('expected_model', config.model);
-      if (plan) body.append('previous_plan_id', plan.id);
+      if (turn) body.append('previous_turn_id', turn.id);
       body.append(
         'answers',
         JSON.stringify(
@@ -364,12 +435,28 @@ export default function AgentWorkbench({
       );
       for (const item of attachments)
         body.append('files', item.file, item.file.name);
-      const next = await api<AgentPlan>('/agent/plans', 'POST', body);
-      setPlan(next);
-      setAnswers({});
-      setPlanInput(inputSignature);
-      setName(next.project_name);
+      const next = await api<AgentChatReply>('/agent/chat', 'POST', body);
+      setTurn(next);
+      setMessages((current) => [
+        ...current,
+        {
+          id: next.id,
+          role: 'assistant',
+          text: next.message,
+          hasPlan: !!next.plan,
+          planId: next.plan?.id,
+          questions: next.questions,
+        },
+      ]);
+      if (next.plan) {
+        setPlan(next.plan);
+        setName(next.plan.project_name);
+      }
     } catch (reason) {
+      setMessages((current) => current.filter((item) => item.id !== sentId));
+      setPrompt(message);
+      setAttachments(attachments);
+      setAnswers(answers);
       setError(errorMessage(reason));
     } finally {
       unlock();
@@ -378,8 +465,11 @@ export default function AgentWorkbench({
   function reset() {
     if (busy) return;
     setPlan(null);
+    setPreviewOpen(false);
+    setOptionsOpen(false);
     setAnswers({});
-    setPlanInput(null);
+    setTurn(null);
+    setMessages([]);
     setPrompt('');
     setMethod('auto');
     setName('');
@@ -387,7 +477,8 @@ export default function AgentWorkbench({
     setError('');
     setApplyError('');
     setApplied('');
-    for (const item of attachments) URL.revokeObjectURL(item.url);
+    for (const url of attachmentUrls.current) URL.revokeObjectURL(url);
+    attachmentUrls.current.clear();
     setAttachments([]);
   }
   async function apply() {
@@ -404,6 +495,7 @@ export default function AgentWorkbench({
     try {
       await onApply(plan, actualTarget, name.trim());
       setApplied('流程已套用');
+      setPreviewOpen(false);
     } catch (reason) {
       setApplyError(errorMessage(reason));
     } finally {
@@ -412,242 +504,145 @@ export default function AgentWorkbench({
   }
 
   return (
-    <section className="agent-workbench" aria-label="Agent 流程助理">
+    <section
+      className="agent-workbench agent-chat-shell"
+      aria-label="Agent 聊天助理"
+    >
       <header className="agent-heading">
-        <div>
-          <h1>
-            <Bot size={23} />
-            Agent
-          </h1>
+        <div className="agent-identity">
+          <span className="agent-avatar">
+            <Bot size={25} aria-hidden />
+          </span>
+          <div>
+            <h1>AI 檢測助理</h1>
+            <p className="agent-presence">
+              <span data-ready={configured} />
+              {pending === 'load'
+                ? '正在連線'
+                : configured
+                  ? '隨時為你解答'
+                  : '服務尚未就緒'}
+            </p>
+          </div>
         </div>
-        <StudioButton
-          className="secondary"
-          type="button"
-          disabled={busy}
-          onClick={reset}
-        >
-          <RefreshCw size={15} />
-          新的需求
-        </StudioButton>
-      </header>
-      <div className="agent-layout">
-        <div className="agent-input-column">
-          <form
-            className="agent-request"
-            onSubmit={(event) => void generate(event)}
-          >
-            <div className="agent-section-heading">
-              <h2>{plan ? '調整需求' : '你想檢查什麼？'}</h2>
-              {plan && <span>延續目前建議</span>}
-            </div>
-            <label className="agent-prompt-label" htmlFor="agent-prompt">
-              <span className="sr-only">檢測需求</span>
-              <textarea
-                id="agent-prompt"
-                value={prompt}
-                onChange={(event) => setPrompt(event.target.value)}
-                placeholder={
-                  plan
-                    ? '描述想調整的節點、前處理或判定方式…'
-                    : '例如：我只有正常圖片，想檢查金屬表面的刮傷與污漬…'
-                }
-                rows={6}
-                maxLength={4000}
-                disabled={busy}
-              />
-            </label>
-            {!plan && (
-              <div className="agent-examples" aria-label="需求範例">
-                {examples.map((example) => (
-                  <StudioButton
-                    key={example.method}
-                    className="secondary"
-                    type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      setPrompt(example.prompt);
-                      setMethod(example.method);
-                    }}
-                  >
-                    <Sparkles size={13} />
-                    {example.label}
-                  </StudioButton>
-                ))}
-              </div>
-            )}
-            <label htmlFor="agent-method">
-              檢測方式
-              <Choice
-                id="agent-method"
-                label="Agent 檢測方式"
-                value={method}
-                onChange={(value) => setMethod(value as Method | 'auto')}
-                options={[
-                  { value: 'auto', label: '由 Agent 建議' },
-                  ...methods,
-                ]}
-                disabled={busy}
-              />
-            </label>
-            <div className="agent-reference-heading">
-              <span>
-                參考圖片 <small>{attachments.length} / 4</small>
-              </span>
-              <StudioButton
-                className="text-button"
-                type="button"
-                disabled={busy || attachments.length >= 4}
-                title="PNG、JPEG、WebP，每張最多 8 MB"
-                onClick={() => fileInput.current?.click()}
-              >
-                <ImagePlus size={16} />
-                加入圖片
-              </StudioButton>
-            </div>
-            <input
-              ref={fileInput}
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              multiple
-              hidden
-              aria-label="上傳 Agent 參考圖片"
-              onChange={(event) => uploadReferences(event.target.files)}
-            />
-            {attachments.length > 0 && (
-              <div className="agent-references">
-                {attachments.map((item) => (
-                  <figure key={item.id}>
-                    {/* eslint-disable-next-line next/no-img-element -- Local reference object URLs do not use an image optimizer. */}
-                    <img src={item.url} alt={`參考圖片：${item.file.name}`} />
-                    <figcaption title={item.file.name}>
-                      {item.file.name}
-                    </figcaption>
-                    <StudioButton
-                      className="secondary"
-                      type="button"
-                      aria-label={`移除參考圖片 ${item.file.name}`}
-                      disabled={busy}
-                      onClick={() => removeReference(item.id)}
-                    >
-                      <X size={14} />
-                    </StudioButton>
-                  </figure>
-                ))}
-              </div>
-            )}
-            {error && (
-              <div className="agent-error" role="alert">
-                <AlertCircle size={16} />
-                <span>{error}</span>
-              </div>
-            )}
-            {!configured && !busy && (
-              <p className="agent-muted">服務尚未就緒，請聯絡系統管理員。</p>
-            )}
+        <div className="agent-header-actions">
+          {plan && (
             <StudioButton
-              className="primary agent-generate"
-              type="submit"
-              disabled={
-                busy ||
-                !configured ||
-                (!prompt.trim() && !attachments.length && !hasAnswers)
-              }
-              busy={pending === 'generate'}
+              type="button"
+              className="secondary agent-preview-toggle"
+              onClick={() => setPreviewOpen(true)}
             >
-              <Send size={16} />
-              {plan ? '更新建議流程' : '產生流程建議'}
+              流程建議
             </StudioButton>
-          </form>
-        </div>
-        <div className="agent-result-column" aria-busy={pending === 'generate'}>
-          {pending === 'generate' && (
-            <output className="agent-generating">
-              <div className="agent-loading-bar" />
-              <span>正在分析需求並建立流程…</span>
-            </output>
           )}
-          {!plan ? (
-            <div className="agent-empty">
-              <Bot size={38} />
-              <h2>從需求到流程</h2>
-              <p>加入描述或參考圖片，預覽訓練與檢測所需的節點。</p>
-              <div>
-                <span>分析需求</span>
-                <ArrowRight size={15} />
-                <span>預覽流程</span>
-                <ArrowRight size={15} />
-                <span>套用專案</span>
+          <StudioButton
+            className="secondary"
+            type="button"
+            disabled={busy}
+            onClick={reset}
+          >
+            <Plus size={18} />
+            新的對話
+          </StudioButton>
+        </div>
+      </header>
+      <div className="agent-chat-window">
+        <div
+          className="agent-chat-log"
+          role="log"
+          aria-label="對話紀錄"
+          aria-live="polite"
+          ref={chatLog}
+        >
+          <article className="agent-chat-message assistant agent-welcome">
+            <span className="agent-chat-speaker">AI 檢測助理</span>
+            <p>嗨！我是你的 AI 檢測助理。</p>
+            <p>
+              從準備圖片、標註到訓練與檢測，都可以在這裡問我。我也能陪你一步步建立合適的流程。
+            </p>
+          </article>
+          {!messages.length && (
+            <section className="agent-suggestions" aria-label="常見問題">
+              <div className="agent-suggestions-heading">
+                <h2>
+                  <Sparkles size={18} />
+                  常見問題
+                </h2>
+                <span>點選問題，開始對話</span>
               </div>
-            </div>
+              <div className="agent-suggestion-grid">
+                {examples.map((example) => (
+                  <button
+                    key={example.label}
+                    className="agent-suggestion"
+                    type="button"
+                    disabled={busy || !configured}
+                    onClick={() => void generate(undefined, example.prompt)}
+                  >
+                    <span className="agent-suggestion-badge">
+                      {example.label}
+                    </span>
+                    <span>{example.title}</span>
+                    <ArrowRight size={19} aria-hidden />
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+          {messages.map((message) => (
+            <article
+              key={message.id}
+              className={`agent-chat-message ${message.role}`}
+            >
+              <span className="agent-chat-speaker">
+                {message.role === 'user' ? '你' : 'AI 檢測助理'}
+              </span>
+              <p>{message.text}</p>
+              {message.id !== turn?.id && !!message.questions?.length && (
+                <ul>
+                  {message.questions.map((question) => (
+                    <li key={question.id}>{question.question}</li>
+                  ))}
+                </ul>
+              )}
+              {!!message.attachments?.length && (
+                <div className="agent-message-images">
+                  {message.attachments.map((image) => (
+                    <figure key={image.url}>
+                      {/* eslint-disable-next-line next/no-img-element -- Local attachment previews use object URLs. */}
+                      <img src={image.url} alt={`參考圖片：${image.name}`} />
+                      <figcaption>{image.name}</figcaption>
+                    </figure>
+                  ))}
+                </div>
+              )}
+              {message.hasPlan &&
+                (message.planId === plan?.id ? (
+                  <StudioButton
+                    className="secondary agent-message-plan"
+                    type="button"
+                    onClick={() => setPreviewOpen(true)}
+                  >
+                    查看流程建議 <ArrowRight size={15} />
+                  </StudioButton>
+                ) : (
+                  <small>這份流程建議已更新。</small>
+                ))}
+            </article>
+          ))}
+          {pending === 'generate' ? (
+            <output className="agent-chat-typing">AI 正在思考，請稍候…</output>
           ) : (
             <>
-              <div className="agent-plan-summary">
-                <div className="agent-section-heading">
-                  <h2>{plan.project_name}</h2>
-                  <span>
-                    {methods.find((item) => item.value === plan.method)?.label}
-                  </span>
-                </div>
-                <p>{plan.summary}</p>
-                <small>
-                  {providerNames[plan.provider]}
-                  {plan.image_count ? ` · ${plan.image_count} 張參考圖片` : ''}
-                </small>
-              </div>
-              {plan.observations.length > 0 && (
-                <details className="agent-plan-details">
-                  <summary>
-                    需求與圖片觀察 <span>{plan.observations.length}</span>
-                    <ChevronDown size={15} />
-                  </summary>
-                  <ul>
-                    {plan.observations.map((item, index) => (
-                      <li key={index}>{item}</li>
-                    ))}
-                  </ul>
-                </details>
-              )}
-              {plan.flow_explanation && (
-                <section
-                  className="agent-plan-details agent-reasoning"
-                  aria-label="流程設計說明"
-                >
-                  <h3>流程設計說明</h3>
-                  <p>{plan.flow_explanation}</p>
-                </section>
-              )}
-              {plan.augmentation_assessment && (
-                <section
-                  className="agent-plan-details agent-reasoning"
-                  aria-label="資料擴增評估"
-                >
-                  <h3>
-                    資料擴增評估 ·{' '}
-                    {
-                      {
-                        suitable: '可評估採用',
-                        unsuitable: '不建議使用',
-                        uncertain: '還需確認，先不使用',
-                      }[plan.augmentation_assessment.status]
-                    }
-                  </h3>
-                  <p>{plan.augmentation_assessment.reason}</p>
-                  <p className="muted">
-                    先建立不擴增的基準，再逐項比較漏檢、誤檢及各類別表現；驗證、校準與檢測圖片不擴增。
-                  </p>
-                </section>
-              )}
-              {!!plan.questions?.length && (
+              {!!turn?.questions.length && (
                 <form
                   className="agent-plan-details agent-questions"
                   onSubmit={(event) => void generate(event)}
                 >
-                  <h3>先確認幾個檢測條件</h3>
-                  <p>
-                    請選擇符合實際情況的答案，或補充說明。回答後，我會重新評估流程與資料擴增；你也可以先套用目前不含擴增的流程。
-                  </p>
-                  {plan.questions.map((question) => (
-                    <fieldset key={`${plan.id}-${question.id}`} disabled={busy}>
+                  <h3>請你補充確認</h3>
+                  <p>你可以點選答案、補充文字，或直接在下方回覆。</p>
+                  {turn.questions.map((question) => (
+                    <fieldset key={`${turn.id}-${question.id}`} disabled={busy}>
                       <legend>{question.question}</legend>
                       {question.options.map((option, index) => (
                         <label className="agent-question-option" key={index}>
@@ -665,21 +660,24 @@ export default function AgentWorkbench({
                           <span>{option}</span>
                         </label>
                       ))}
-                      <label className="agent-question-custom">
-                        你的回答或補充
-                        <textarea
-                          value={answers[question.id] ?? ''}
-                          maxLength={600}
-                          rows={2}
-                          placeholder="也可以直接描述你的檢測情境"
-                          onChange={(event) =>
-                            setAnswers((current) => ({
-                              ...current,
-                              [question.id]: event.target.value,
-                            }))
-                          }
-                        />
-                      </label>
+                      <details className="agent-answer-extra">
+                        <summary>補充說明</summary>
+                        <label className="agent-question-custom">
+                          你的回答或補充
+                          <textarea
+                            value={answers[question.id] ?? ''}
+                            maxLength={600}
+                            rows={2}
+                            placeholder="也可以直接描述你的檢測情境"
+                            onChange={(event) =>
+                              setAnswers((current) => ({
+                                ...current,
+                                [question.id]: event.target.value,
+                              }))
+                            }
+                          />
+                        </label>
+                      </details>
                     </fieldset>
                   ))}
                   {error && (
@@ -691,134 +689,362 @@ export default function AgentWorkbench({
                     type="submit"
                     className="primary"
                     disabled={busy || !configured || !hasAnswers}
-                    busy={pending === 'generate'}
                   >
-                    <Send size={15} /> 送出回答並更新流程
+                    <Send size={15} /> 送出回答
                   </StudioButton>
                 </form>
               )}
-              <div className="agent-flow-pair">
-                <FlowPreview
-                  title="Train · 訓練"
-                  flow={plan.train_workflow}
-                  explanations={plan.explanations?.train}
-                  preserveSettings={actualTarget === 'current'}
-                />
-                <FlowPreview
-                  title="Inference · 檢測"
-                  flow={plan.inference_workflow}
-                  explanations={plan.explanations?.inference}
-                  preserveSettings={actualTarget === 'current'}
-                />
-              </div>
-              {(plan.warnings.length > 0 || plan.todos.length > 0) && (
-                <details className="agent-plan-details agent-followups" open>
-                  <summary>
-                    需確認與準備{' '}
-                    <span>{plan.warnings.length + plan.todos.length}</span>
-                    <ChevronDown size={15} />
-                  </summary>
-                  {plan.warnings.length > 0 && (
-                    <ul className="agent-warnings">
-                      {plan.warnings.map((item, index) => (
-                        <li key={index}>
-                          <AlertCircle size={14} />
-                          <span>{item}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {plan.todos.length > 0 && (
-                    <ul>
-                      {plan.todos.map((item, index) => (
-                        <li key={index}>{item}</li>
-                      ))}
-                    </ul>
-                  )}
-                </details>
-              )}
-              <div className="agent-apply">
-                <h3>套用流程</h3>
-                {planStale && (
-                  <output className="agent-replace-note">
-                    需求、參考圖片或回答已變更，請更新建議流程後再套用。
-                  </output>
-                )}
-                <label htmlFor="agent-apply-target">
-                  套用至
-                  <Choice
-                    id="agent-apply-target"
-                    label="套用流程至"
-                    value={actualTarget}
-                    onChange={(value) => setTarget(value as Target)}
-                    options={[
-                      { value: 'new', label: '建立新專案' },
-                      ...(project
-                        ? [
-                            {
-                              value: 'current',
-                              label: `目前專案：${project.name}`,
-                            },
-                          ]
-                        : []),
-                    ]}
-                    disabled={busy}
-                  />
-                </label>
-                {actualTarget === 'new' ? (
-                  <label htmlFor="agent-project-name">
-                    專案名稱
-                    <input
-                      id="agent-project-name"
-                      value={name}
-                      onChange={(event) => setName(event.target.value)}
-                      maxLength={100}
-                      placeholder="輸入專案名稱"
-                      disabled={busy}
-                    />
-                  </label>
-                ) : (
-                  <p className="agent-replace-note">
-                    沿用此專案的圖片、ROI
-                    與訓練設定；替換此方法的兩套流程並清除原校準與啟用版本。
-                  </p>
-                )}
-                {actualTarget === 'current' && disabled && (
-                  <p className="agent-muted">
-                    目前專案處理中，完成後即可套用。
-                  </p>
-                )}
-                {applyError && (
-                  <p className="agent-error" role="alert">
-                    {applyError}
-                  </p>
-                )}
-                {applied && (
-                  <output className="agent-apply-notice">
-                    <Check size={14} />
-                    {applied}
-                  </output>
-                )}
-                <StudioButton
-                  className="primary"
-                  type="button"
-                  disabled={
-                    busy ||
-                    planStale ||
-                    (actualTarget === 'current' && disabled) ||
-                    (actualTarget === 'new' && !name.trim())
-                  }
-                  busy={pending === 'apply'}
-                  onClick={() => void apply()}
-                >
-                  <Check size={16} />
-                  {actualTarget === 'new' ? '建立專案並套用' : '替換並套用流程'}
-                </StudioButton>
-              </div>
             </>
           )}
         </div>
+
+        <form
+          className="agent-request"
+          onSubmit={(event) => void generate(event)}
+        >
+          <input
+            ref={fileInput}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            multiple
+            hidden
+            aria-label="上傳 Agent 參考圖片"
+            onChange={(event) => uploadReferences(event.target.files)}
+          />
+          {optionsOpen && (
+            <div className="agent-composer-options" id="agent-composer-options">
+              <label htmlFor="agent-method">
+                檢測方式
+                <Choice
+                  id="agent-method"
+                  label="Agent 檢測方式"
+                  value={method}
+                  onChange={(value) => setMethod(value as Method | 'auto')}
+                  options={[
+                    { value: 'auto', label: '由 Agent 建議' },
+                    ...methods,
+                  ]}
+                  disabled={busy}
+                />
+              </label>
+              <small>只有建立流程時才使用此設定。</small>
+            </div>
+          )}
+          {!!attachments.length && (
+            <div className="agent-attachment-chips">
+              {attachments.map((item) => (
+                <span key={item.id} className="agent-attachment-chip">
+                  <ImagePlus size={14} />
+                  <span title={item.file.name}>{item.file.name}</span>
+                  <button
+                    type="button"
+                    aria-label={`移除參考圖片 ${item.file.name}`}
+                    disabled={busy}
+                    onClick={() => removeReference(item.id)}
+                  >
+                    <X size={14} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          {error && (
+            <p className="agent-error" role="alert">
+              <AlertCircle size={16} />
+              {error}
+            </p>
+          )}
+          {!configured && !busy && (
+            <p className="agent-muted">服務尚未就緒，請聯絡系統管理員。</p>
+          )}
+          <div className="agent-composer-row">
+            <div className="agent-composer-tools">
+              <StudioButton
+                type="button"
+                className="text-button"
+                aria-label="加入參考圖片"
+                title="加入圖片（最多 4 張，每張 8 MB）"
+                disabled={busy || attachments.length >= 4}
+                onClick={() => fileInput.current?.click()}
+              >
+                <ImagePlus size={19} />
+              </StudioButton>
+              <StudioButton
+                type="button"
+                className="text-button"
+                aria-label="流程偏好設定"
+                title="流程偏好設定"
+                aria-expanded={optionsOpen}
+                aria-controls="agent-composer-options"
+                disabled={busy}
+                onClick={() => setOptionsOpen((open) => !open)}
+              >
+                <SlidersHorizontal size={18} />
+              </StudioButton>
+            </div>
+            <div
+              className="agent-composer-field"
+              data-thinking={pending === 'generate'}
+              aria-busy={pending === 'generate'}
+            >
+              <textarea
+                id="agent-prompt"
+                aria-label="聊天訊息"
+                value={prompt}
+                onChange={(event) => setPrompt(event.target.value)}
+                placeholder={
+                  pending === 'generate'
+                    ? 'AI 正在思考，請稍候…'
+                    : '輸入你的問題…'
+                }
+                rows={2}
+                maxLength={4000}
+                disabled={busy}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === 'Enter' &&
+                    !event.shiftKey &&
+                    !event.nativeEvent.isComposing
+                  ) {
+                    event.preventDefault();
+                    event.currentTarget.form?.requestSubmit();
+                  }
+                }}
+              />
+            </div>
+            <StudioButton
+              type="submit"
+              className="primary agent-generate"
+              aria-label="送出訊息"
+              title="送出訊息"
+              disabled={
+                busy ||
+                !configured ||
+                (!prompt.trim() && !attachments.length && !hasAnswers)
+              }
+              busy={pending === 'generate'}
+            >
+              {pending !== 'generate' && <Send size={22} />}
+            </StudioButton>
+          </div>
+          <small className="agent-composer-hint">
+            Enter 送出 · Shift + Enter 換行
+          </small>
+        </form>
       </div>
+      <Dialog open={previewOpen && !!plan} onOpenChange={setPreviewOpen}>
+        <DialogContent
+          className="agent-workbench agent-plan-dialog"
+          showCloseButton={false}
+        >
+          <DialogHeader className="agent-preview-header">
+            <div>
+              <DialogTitle>流程建議</DialogTitle>
+              <DialogDescription>
+                確認訓練與檢測步驟後，再套用到專案。
+              </DialogDescription>
+            </div>
+            <StudioButton
+              type="button"
+              className="secondary"
+              aria-label="關閉流程建議"
+              onClick={() => setPreviewOpen(false)}
+            >
+              <X size={18} />
+            </StudioButton>
+          </DialogHeader>
+          <div
+            className="agent-result-column"
+            aria-busy={pending === 'generate'}
+          >
+            {plan && (
+              <>
+                <div className="agent-plan-summary">
+                  <div className="agent-section-heading">
+                    <h2>{plan.project_name}</h2>
+                    <span>
+                      {
+                        methods.find((item) => item.value === plan.method)
+                          ?.label
+                      }
+                    </span>
+                  </div>
+                  <p>{plan.summary}</p>
+                  <small>
+                    {providerNames[plan.provider]}
+                    {plan.image_count
+                      ? ` · ${plan.image_count} 張參考圖片`
+                      : ''}
+                  </small>
+                </div>
+                {plan.observations.length > 0 && (
+                  <details className="agent-plan-details">
+                    <summary>
+                      需求與圖片觀察 <span>{plan.observations.length}</span>
+                      <ChevronDown size={15} />
+                    </summary>
+                    <ul>
+                      {plan.observations.map((item, index) => (
+                        <li key={index}>{item}</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                {plan.flow_explanation && (
+                  <section
+                    className="agent-plan-details agent-reasoning"
+                    aria-label="流程設計說明"
+                  >
+                    <h3>流程設計說明</h3>
+                    <p>{plan.flow_explanation}</p>
+                  </section>
+                )}
+                {plan.augmentation_assessment && (
+                  <section
+                    className="agent-plan-details agent-reasoning"
+                    aria-label="資料擴增評估"
+                  >
+                    <h3>
+                      資料擴增評估 ·{' '}
+                      {
+                        {
+                          suitable: '可評估採用',
+                          unsuitable: '不建議使用',
+                          uncertain: '還需確認，先不使用',
+                        }[plan.augmentation_assessment.status]
+                      }
+                    </h3>
+                    <p>{plan.augmentation_assessment.reason}</p>
+                    <p className="muted">
+                      先建立不擴增的基準，再逐項比較漏檢、誤檢及各類別表現；驗證、校準與檢測圖片不擴增。
+                    </p>
+                  </section>
+                )}
+                <div className="agent-flow-pair">
+                  <FlowPreview
+                    title="Train · 訓練"
+                    flow={plan.train_workflow}
+                    explanations={plan.explanations?.train}
+                    preserveSettings={actualTarget === 'current'}
+                  />
+                  <FlowPreview
+                    title="Inference · 檢測"
+                    flow={plan.inference_workflow}
+                    explanations={plan.explanations?.inference}
+                    preserveSettings={actualTarget === 'current'}
+                  />
+                </div>
+                {(plan.warnings.length > 0 || plan.todos.length > 0) && (
+                  <details className="agent-plan-details agent-followups" open>
+                    <summary>
+                      需確認與準備{' '}
+                      <span>{plan.warnings.length + plan.todos.length}</span>
+                      <ChevronDown size={15} />
+                    </summary>
+                    {plan.warnings.length > 0 && (
+                      <ul className="agent-warnings">
+                        {plan.warnings.map((item, index) => (
+                          <li key={index}>
+                            <AlertCircle size={14} />
+                            <span>{item}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {plan.todos.length > 0 && (
+                      <ul>
+                        {plan.todos.map((item, index) => (
+                          <li key={index}>{item}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </details>
+                )}
+                <div className="agent-apply">
+                  <h3>套用流程</h3>
+                  {planStale && (
+                    <output className="agent-replace-note">
+                      你有尚未送出的回答，請先送出確認後再套用流程。
+                    </output>
+                  )}
+                  <label htmlFor="agent-apply-target">
+                    套用至
+                    <Choice
+                      id="agent-apply-target"
+                      label="套用流程至"
+                      value={actualTarget}
+                      onChange={(value) => setTarget(value as Target)}
+                      options={[
+                        { value: 'new', label: '建立新專案' },
+                        ...(project
+                          ? [
+                              {
+                                value: 'current',
+                                label: `目前專案：${project.name}`,
+                              },
+                            ]
+                          : []),
+                      ]}
+                      disabled={busy}
+                    />
+                  </label>
+                  {actualTarget === 'new' ? (
+                    <label htmlFor="agent-project-name">
+                      專案名稱
+                      <input
+                        id="agent-project-name"
+                        value={name}
+                        onChange={(event) => setName(event.target.value)}
+                        maxLength={100}
+                        placeholder="輸入專案名稱"
+                        disabled={busy}
+                      />
+                    </label>
+                  ) : (
+                    <p className="agent-replace-note">
+                      沿用此專案的圖片、ROI
+                      與訓練設定；替換此方法的兩套流程並清除原校準與啟用版本。
+                    </p>
+                  )}
+                  {actualTarget === 'current' && disabled && (
+                    <p className="agent-muted">
+                      目前專案處理中，完成後即可套用。
+                    </p>
+                  )}
+                  {applyError && (
+                    <p className="agent-error" role="alert">
+                      {applyError}
+                    </p>
+                  )}
+                  {applied && (
+                    <output className="agent-apply-notice">
+                      <Check size={14} />
+                      {applied}
+                    </output>
+                  )}
+                  <StudioButton
+                    className="primary"
+                    type="button"
+                    disabled={
+                      busy ||
+                      planStale ||
+                      (actualTarget === 'current' && disabled) ||
+                      (actualTarget === 'new' && !name.trim())
+                    }
+                    busy={pending === 'apply'}
+                    onClick={() => void apply()}
+                  >
+                    <Check size={16} />
+                    {actualTarget === 'new'
+                      ? '建立專案並套用'
+                      : '替換並套用流程'}
+                  </StudioButton>
+                </div>
+              </>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }
