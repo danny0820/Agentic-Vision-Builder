@@ -220,6 +220,10 @@ def test_missing_version_rejected_after_valid_upstream_preview(monkeypatch):
 def test_dataset_node_run_replays_connected_ancestors_with_shared_roi(target,kinds):
     p=new_demo();pid=p['id']
     p.update(method='classifier',mode='inference');p['workflow']=template('classifier',crop=True).model_dump()
+    # Supervised drafts inherit crop availability from training. Give this
+    # ancestor-execution fixture a matching training recipe so loading the
+    # project does not correctly migrate its crop away before the assertion.
+    p['workspaces']['classifier:train']['workflow'] = template('classifier', mode='train', crop=True).model_dump()
     # Execution follows edges, not array order or downstream model readiness.
     p['workflow']['nodes'].reverse()
     p['workflow']['edges'].reverse()

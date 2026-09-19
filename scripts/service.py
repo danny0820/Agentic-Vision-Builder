@@ -130,6 +130,9 @@ class Service:
             with sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True) as connection:
                 busy = sum(json.loads(row[0]).get('status') in ('queued', 'running')
                            for row in connection.execute('SELECT body FROM jobs'))
+                if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='realtime_sessions'").fetchone():
+                    busy += sum(json.loads(row[0]).get('status') in ('starting', 'running', 'stopping')
+                                for row in connection.execute('SELECT body FROM realtime_sessions'))
             if busy:
                 raise RuntimeError(f'有 {busy} 個工作執行中／排隊中；若確定要中斷，請加 --force。')
 

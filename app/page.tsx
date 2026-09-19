@@ -64,6 +64,9 @@ import NodeOperationDialog from '@/components/node-operation-dialog';
 import InspectionVersionManager from '@/components/inspection-version-manager';
 import LabelWorkbench from '@/components/label-workbench';
 import AgentWorkbench from '@/components/agent-workbench';
+import PipelineWorkbench from '@/components/pipeline-workbench';
+import RealtimeWorkbench from '@/components/realtime-workbench';
+import './custom-flow.css';
 import type { AgentPlan } from '@/lib/agent';
 import FlowImagePicker from '@/components/flow-image-picker';
 import NodeOutputPreview from '@/components/node-output-preview';
@@ -172,6 +175,10 @@ function Studio() {
   const [tab, setTab] = useState('flow');
   const [labelVisited, setLabelVisited] = useState(false);
   const [agentVisited, setAgentVisited] = useState(false);
+  const [flowEditor, setFlowEditor] = useState('models');
+  const [pipelineVisited, setPipelineVisited] = useState(false);
+  const [realtimeVisited, setRealtimeVisited] = useState(false);
+  const [customEditorSignal, setCustomEditorSignal] = useState(0);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -833,7 +840,15 @@ function Studio() {
             刪除專案
           </StudioButton>
         </div>
-        <div className="toolbar">
+        <div
+          className="toolbar"
+          style={
+            tab === 'realtime' ||
+            (tab === 'flow' && flowEditor === 'application')
+              ? { display: 'none' }
+              : undefined
+          }
+        >
           <span className="muted">{dirty ? '尚未儲存' : '已儲存'}</span>
           <StudioButton
             className="primary save-action"
@@ -970,6 +985,7 @@ function Studio() {
           setTab(value);
           if (value === 'label') setLabelVisited(true);
           if (value === 'agent') setAgentVisited(true);
+          if (value === 'realtime') setRealtimeVisited(true);
         }}
         className="lifecycle-navigation"
       >
@@ -986,6 +1002,10 @@ function Studio() {
             <Sparkles size={16} />
             Agent
           </TabsTrigger>
+          <TabsTrigger value="realtime">
+            <ScanLine size={16} />
+            Real-time 檢測
+          </TabsTrigger>
         </TabsList>
       </Tabs>
       {labelVisited && (
@@ -995,6 +1015,21 @@ function Studio() {
       )}
       {agentVisited && (
         <div hidden={tab !== 'agent'}>
+          <div className="toolbar custom-agent-entry">
+            <StudioButton
+              className="secondary"
+              disabled={!project || locked}
+              onClick={() => {
+                setFlowEditor('application');
+                setPipelineVisited(true);
+                setCustomEditorSignal((value) => value + 1);
+                setTab('flow');
+              }}
+            >
+              <Sparkles size={16} />
+              請 Agent 建立自訂 Python 節點
+            </StudioButton>
+          </div>
           <AgentWorkbench
             project={project}
             disabled={locked}
@@ -1002,7 +1037,69 @@ function Studio() {
           />
         </div>
       )}
-      {tab === 'label' || tab === 'agent' ? null : !project ? (
+      {project && tab === 'flow' && (
+        <div className="flow-controls">
+          {flowEditor !== 'application' && (
+            <div className="lifecycle-methods">
+              <WorkflowPresets
+                selected={project.method}
+                disabled={locked}
+                onSelect={(method) => void action(() => loadPreset(method))}
+              />
+            </div>
+          )}
+          <section className="mode-bar" aria-label="流程模式">
+            <Tabs
+              value={
+                flowEditor === 'application' ? 'application' : project.mode
+              }
+              onValueChange={(value) => {
+                if (value === 'application') {
+                  setFlowEditor('application');
+                  setPipelineVisited(true);
+                } else if (value === 'train' || value === 'inference') {
+                  setFlowEditor('models');
+                  if (value !== project.mode)
+                    void action(() => switchWorkspace(project.method, value));
+                }
+              }}
+            >
+              <TabsList aria-label="流程模式">
+                <TabsTrigger
+                  value="train"
+                  disabled={locked && project.mode !== 'train'}
+                >
+                  訓練
+                </TabsTrigger>
+                <TabsTrigger
+                  value="inference"
+                  disabled={locked && project.mode !== 'inference'}
+                >
+                  檢測
+                </TabsTrigger>
+                <TabsTrigger value="application">應用</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </section>
+        </div>
+      )}
+      {project && pipelineVisited && (
+        <div hidden={tab !== 'flow' || flowEditor !== 'application'}>
+          <PipelineWorkbench
+            key={project.id}
+            project={project}
+            disabled={locked}
+            active={tab === 'flow' && flowEditor === 'application'}
+            openCustomEditorSignal={customEditorSignal}
+          />
+        </div>
+      )}
+      {realtimeVisited && (
+        <div hidden={tab !== 'realtime'}>
+          <RealtimeWorkbench project={project} />
+        </div>
+      )}
+      {tab !== 'flow' || flowEditor === 'application' ? null : !project ? (
         <section className="empty-state panel lifecycle-empty">
           <Workflow size={40} />
           <h1>建立你的檢測流程</h1>
@@ -1018,34 +1115,6 @@ function Studio() {
         <>
           {tab === 'flow' && (
             <>
-              <div className="flow-controls">
-                <div className="lifecycle-methods">
-                  <WorkflowPresets
-                    selected={project.method}
-                    disabled={locked}
-                    onSelect={(method) => void action(() => loadPreset(method))}
-                  />
-                </div>
-                <section className="mode-bar" aria-label="流程模式">
-                  <Tabs
-                    value={project.mode}
-                    onValueChange={(mode) =>
-                      void action(() =>
-                        switchWorkspace(project.method, mode as WorkspaceMode),
-                      )
-                    }
-                  >
-                    <TabsList aria-label="切換 Train 或 Inference">
-                      <TabsTrigger value="train" disabled={locked}>
-                        訓練
-                      </TabsTrigger>
-                      <TabsTrigger value="inference" disabled={locked}>
-                        檢測
-                      </TabsTrigger>
-                    </TabsList>
-                  </Tabs>
-                </section>
-              </div>
               {!isTrain && (
                 <div className="inference-version-control">
                   <label htmlFor="inference-version">

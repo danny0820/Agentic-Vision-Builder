@@ -30,6 +30,7 @@ GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/{mode
 DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash'
 MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_OUTPUT_TOKENS = 8192
+MAX_CODE_OUTPUT_TOKENS = 32768
 _WINDOWS = sys.platform == 'win32'
 _LOCK = threading.RLock()
 _SESSION_KEYS: dict[tuple[str, str], str] = {}
@@ -303,7 +304,11 @@ def _post(url, headers, payload):
         raise HTTPException(502, 'Agent API 回覆格式無法解析。') from None
 
 
-def complete(root, system: str, prompt: str, images: list[dict], *, session=None):
+def complete(root, system: str, prompt: str, images: list[dict], *, session=None,
+             max_output_tokens=MAX_OUTPUT_TOKENS):
+    if (isinstance(max_output_tokens, bool) or not isinstance(max_output_tokens, int)
+            or not 1 <= max_output_tokens <= MAX_CODE_OUTPUT_TOKENS):
+        raise HTTPException(422, 'Agent 回覆 token 上限必須為 1 到 32768 的整數')
     selected = prepare_session(root) if session is None else session
     if not isinstance(selected, _ProviderSession) or selected.root != str(Path(root).resolve()):
         raise HTTPException(422, 'Agent 設定工作階段不符，請重新產生流程。')
@@ -327,10 +332,12 @@ def complete(root, system: str, prompt: str, images: list[dict], *, session=None
             'model': model, 'messages': [{'role': 'system', 'content': system},
                                        {'role': 'user', 'content': content}],
             'response_format': {'type': 'json_object'},
-            'max_completion_tokens': MAX_OUTPUT_TOKENS, 'store': False,
+            'max_completion_tokens': max_output_tokens, 'store': False,
         })
         try:
             choice = result['choices'][0]
+            if choice.get('finish_reason') == 'length':
+                raise HTTPException(502, 'Agent 回覆達到長度上限而中斷；請拆成較小的節點需求後重試。')
             message = choice['message']
             if choice.get('finish_reason') != 'stop' or message.get('refusal') or message.get('tool_calls'):
                 raise ValueError('incomplete or refused response')
@@ -343,10 +350,12 @@ def complete(root, system: str, prompt: str, images: list[dict], *, session=None
         result = _post(GEMINI_ENDPOINT.format(model=model), {'x-goog-api-key': key}, {
             'systemInstruction': {'parts': [{'text': system}]},
             'contents': [{'role': 'user', 'parts': parts}],
-            'generationConfig': {'responseMimeType': 'application/json', 'maxOutputTokens': MAX_OUTPUT_TOKENS},
+            'generationConfig': {'responseMimeType': 'application/json', 'maxOutputTokens': max_output_tokens},
         })
         try:
             candidate = result['candidates'][0]
+            if candidate.get('finishReason') == 'MAX_TOKENS':
+                raise HTTPException(502, 'Agent 回覆達到長度上限而中斷；請拆成較小的節點需求後重試。')
             if candidate.get('finishReason') != 'STOP':
                 raise ValueError('incomplete or refused response')
             text = ''.join(part['text'] for part in candidate['content']['parts']

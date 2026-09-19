@@ -166,6 +166,44 @@ def test_gemini_multimodal_uses_native_inline_data_and_private_header(provider, 
     assert 'tools' not in data
 
 
+def test_code_generation_can_request_larger_bounded_budget(provider, monkeypatch):
+    _, api, module = provider
+    configure(provider, 'gemini', 'test-gemini-secret')
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={'candidates': [{
+            'finishReason': 'STOP', 'content': {'parts': [{'text': '{"definitions": []}'}]}}]})
+
+    fake_http(monkeypatch, module, handler)
+    result = module.complete(api.ROOT, 'Write code and tests.', 'Count products', [],
+                             max_output_tokens=32768)
+    assert result['text'] == '{"definitions": []}'
+    assert requests[0]['generationConfig']['maxOutputTokens'] == 32768
+
+
+@pytest.mark.parametrize('budget', [True, 0, -1, 32769, 2.5, '32768'])
+def test_code_budget_outside_bounds_rejected_before_network(provider, budget):
+    _, api, module = provider
+    with pytest.raises(HTTPException) as caught:
+        module.complete(api.ROOT, 'Write code.', 'Count products', [], max_output_tokens=budget)
+    assert caught.value.status_code == 422
+
+
+def test_truncated_gemini_code_reports_length_failure_without_partial_source(provider, monkeypatch):
+    _, api, module = provider
+    configure(provider, 'gemini', 'test-gemini-secret')
+    fake_http(monkeypatch, module, lambda request: httpx.Response(200, json={
+        'candidates': [{'finishReason': 'MAX_TOKENS', 'content': {
+            'parts': [{'text': 'private partial source'}]}}]}))
+    with pytest.raises(HTTPException) as caught:
+        module.complete(api.ROOT, 'Write code.', 'Count products', [], max_output_tokens=32768)
+    assert caught.value.status_code == 502
+    assert '長度上限' in caught.value.detail
+    assert 'private partial source' not in caught.value.detail
+
+
 @pytest.mark.parametrize('status', [400, 401, 403, 404, 429, 500, 302])
 def test_provider_failures_do_not_return_sensitive_body_or_fallback(provider, monkeypatch, status):
     client, api, module = provider

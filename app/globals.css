@@ -3168,6 +3168,7 @@ details summary:hover {
   min-width: 0;
 }
 .mode-bar {
+  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 12px;

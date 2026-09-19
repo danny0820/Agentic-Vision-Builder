@@ -1,0 +1,551 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { Camera, Play, RefreshCw, Square, Upload, Video } from 'lucide-react';
+import { api, type Project } from '@/lib/inspection';
+import {
+  errorText,
+  type FramePayload,
+  type Pipeline,
+  type RealtimeSession,
+} from '@/lib/custom-flow';
+import StudioButton from '@/components/studio-button';
+
+const isActive = (session: RealtimeSession | null) =>
+  Boolean(
+    session &&
+    ['queued', 'starting', 'running', 'stopping', 'warming'].includes(
+      session.status,
+    ),
+  );
+const statusLabel: Record<string, string> = {
+  queued: '等待啟動',
+  starting: '啟動中',
+  warming: '模型準備中',
+  running: '檢測中',
+  stopping: '停止中',
+  stopped: '已停止',
+  completed: '影片播放完畢',
+  failed: '執行失敗',
+};
+
+function MetricValues({ values }: { values: Record<string, unknown> }) {
+  const items = Object.entries(values).flatMap(([node, value]) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.entries(value).map(([key, metric]) => ({ node, key, metric }))
+      : [{ node, key: node, metric: value }],
+  );
+  return (
+    <div className="cf-metrics">
+      {items.map(({ node, key, metric }) => {
+        const structured = metric !== null && typeof metric === 'object';
+        return (
+          <div
+            className={`cf-metric${structured ? ' cf-metric-structured' : ''}`}
+            key={`${node}-${key}`}
+          >
+            <small title={node}>{key}</small>
+            {structured && !Array.isArray(metric) ? (
+              <dl>
+                {Object.entries(metric).map(([name, value]) => (
+                  <div key={name}>
+                    <dt>{name}</dt>
+                    <dd>
+                      {value !== null && typeof value === 'object' ? (
+                        <pre>{JSON.stringify(value, null, 2)}</pre>
+                      ) : (
+                        String(value)
+                      )}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            ) : structured ? (
+              <pre>{JSON.stringify(metric, null, 2)}</pre>
+            ) : (
+              <strong>
+                {typeof metric === 'string' || typeof metric === 'number'
+                  ? String(metric)
+                  : JSON.stringify(metric)}
+              </strong>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function RealtimePanel({ project }: { project: Project | null }) {
+  const [pipelines, setPipelines] = useState<Pipeline[]>([]);
+  const [pipelineId, setPipelineId] = useState('');
+  const [sourceKind, setSourceKind] = useState<'camera' | 'video'>('camera');
+  const [cameraIndex, setCameraIndex] = useState(0);
+  const [video, setVideo] = useState<{ id: string; name: string } | null>(null);
+  const [session, setSession] = useState<RealtimeSession | null>(null);
+  const [display, setDisplay] = useState<{
+    url: string;
+    payload: FramePayload;
+    receivedAt: number;
+  } | null>(null);
+  const imageUrl = useRef<string | null>(null);
+  const [busy, setBusy] = useState<'load' | 'start' | 'stop' | 'upload' | null>(
+    null,
+  );
+  const [error, setError] = useState('');
+  const [now, setNow] = useState(0);
+  const uploadRef = useRef<HTMLInputElement>(null);
+  const active = isActive(session);
+  const stale = Boolean(
+    display && (!active || now - display.receivedAt > 3000),
+  );
+  const projectId = project?.id;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    if (!projectId) return;
+    void Promise.allSettled([
+      api<Pipeline[]>(
+        `/projects/${projectId}/pipelines`,
+        'GET',
+        undefined,
+        controller.signal,
+      ),
+      api<RealtimeSession[]>(
+        '/realtime/sessions',
+        'GET',
+        undefined,
+        controller.signal,
+      ),
+    ]).then(([flows, sessions]) => {
+      if (controller.signal.aborted) return;
+      if (flows.status === 'fulfilled') {
+        setPipelines(flows.value);
+        setPipelineId(flows.value[0]?.id ?? '');
+      }
+      if (sessions.status === 'fulfilled') {
+        const existing = sessions.value.find(
+          (item) => item.project_id === projectId && isActive(item),
+        );
+        if (existing) {
+          setSession(existing);
+          setPipelineId(existing.pipeline_id);
+        }
+      }
+      const failures = [flows, sessions].filter(
+        (result) => result.status === 'rejected',
+      );
+      if (failures.length)
+        setError(
+          failures
+            .map((result) =>
+              errorText((result as PromiseRejectedResult).reason),
+            )
+            .join('\n'),
+        );
+    });
+    return () => controller.abort();
+  }, [projectId]);
+
+  const sessionId = session?.id;
+  useEffect(() => {
+    if (!sessionId) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let shownFrame = -1;
+    async function poll() {
+      try {
+        const latest = await api<RealtimeSession>(
+          `/realtime/sessions/${sessionId}`,
+          'GET',
+          undefined,
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        setSession(latest);
+        setNow(Date.now());
+        if (latest.last_result && latest.frame_id !== shownFrame) {
+          const response = await fetch(
+            `/api/realtime/sessions/${sessionId}/frame?frame_id=${latest.last_result.frame.frame_id}`,
+            { signal: controller.signal },
+          );
+          if (response.ok) {
+            const blob = await response.blob();
+            if (controller.signal.aborted) return;
+            const url = URL.createObjectURL(blob);
+            const prior = imageUrl.current;
+            imageUrl.current = url;
+            setDisplay({
+              url,
+              payload: latest.last_result,
+              receivedAt: Date.now(),
+            });
+            shownFrame = latest.frame_id;
+            if (prior) URL.revokeObjectURL(prior);
+          } else if (response.status !== 409 && response.status !== 404) {
+            throw new Error(`預覽影像讀取失敗（HTTP ${response.status}）`);
+          }
+        }
+        if (isActive(latest)) timer = setTimeout(() => void poll(), 300);
+      } catch (reason) {
+        if (!controller.signal.aborted) {
+          setError(errorText(reason));
+          setNow(Date.now());
+          timer = setTimeout(() => void poll(), 1500);
+        }
+      }
+    }
+    void poll();
+    return () => {
+      controller.abort();
+      if (timer) clearTimeout(timer);
+    };
+  }, [sessionId]);
+
+  useEffect(
+    () => () => {
+      if (imageUrl.current) URL.revokeObjectURL(imageUrl.current);
+    },
+    [],
+  );
+
+  async function reload() {
+    if (!project) return;
+    setBusy('load');
+    setError('');
+    try {
+      const saved = await api<Pipeline[]>(`/projects/${project.id}/pipelines`);
+      setPipelines(saved);
+      if (!saved.some((item) => item.id === pipelineId))
+        setPipelineId(saved[0]?.id ?? '');
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function upload(file: File) {
+    if (!project) return;
+    setBusy('upload');
+    setError('');
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      setVideo(
+        await api<{ id: string; name: string }>(
+          `/projects/${project.id}/realtime/videos`,
+          'POST',
+          form,
+        ),
+      );
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(null);
+      if (uploadRef.current) uploadRef.current.value = '';
+    }
+  }
+
+  async function start() {
+    if (!project) return;
+    setBusy('start');
+    setError('');
+    try {
+      const created = await api<RealtimeSession>(
+        `/projects/${project.id}/realtime`,
+        'POST',
+        {
+          pipeline_id: pipelineId,
+          source:
+            sourceKind === 'camera'
+              ? { kind: 'camera', index: cameraIndex }
+              : { kind: 'video', video_id: video?.id },
+        },
+      );
+      if (imageUrl.current) {
+        URL.revokeObjectURL(imageUrl.current);
+        imageUrl.current = null;
+      }
+      setDisplay(null);
+      setSession(created);
+      setNow(Date.now());
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function stop() {
+    if (!session) return;
+    setBusy('stop');
+    setError('');
+    try {
+      setSession(
+        await api<RealtimeSession>(
+          `/realtime/sessions/${session.id}/stop`,
+          'POST',
+          {},
+        ),
+      );
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  if (!project)
+    return (
+      <section className="cf-workbench">
+        <h2>Real-time 即時檢測</h2>
+        <p>請先選擇專案並在 Application 畫布保存應用流程。</p>
+      </section>
+    );
+  return (
+    <section
+      className="cf-workbench cf-realtime"
+      aria-label="Real-time 即時檢測"
+    >
+      <header className="cf-toolbar">
+        <div>
+          <h2>
+            <Camera size={23} /> Real-time 即時檢測
+          </h2>
+          <p>載入你在畫布建立的流程，使用工作站連接的相機或影片逐格執行。</p>
+        </div>
+        <div className="cf-row cf-wrap">
+          <label className="cf-inline-label">
+            檢測流程
+            <select
+              value={pipelineId}
+              onChange={(event) => setPipelineId(event.target.value)}
+              disabled={active || busy !== null}
+            >
+              <option value="">選擇保存的流程</option>
+              {pipelines.map((pipeline) => (
+                <option key={pipeline.id} value={pipeline.id}>
+                  {pipeline.name} · v{pipeline.version}
+                </option>
+              ))}
+            </select>
+          </label>
+          <StudioButton
+            type="button"
+            onClick={() => void reload()}
+            busy={busy === 'load'}
+            disabled={active || busy !== null}
+          >
+            <RefreshCw size={14} /> 更新流程清單
+          </StudioButton>
+        </div>
+      </header>
+      {!pipelines.length && (
+        <p className="cf-hint">
+          尚未保存檢測流程。請在「流程建置 → Application」加入節點、拉線並保存。
+        </p>
+      )}
+      <div className="cf-realtime-controls">
+        <fieldset disabled={active || busy !== null} className="cf-row cf-wrap">
+          <label>
+            取像來源
+            <select
+              value={sourceKind}
+              onChange={(event) =>
+                setSourceKind(event.target.value as 'camera' | 'video')
+              }
+            >
+              <option value="camera">工作站 USB 相機</option>
+              <option value="video">影片逐格回放</option>
+            </select>
+          </label>
+          {sourceKind === 'camera' ? (
+            <label>
+              相機索引
+              <input
+                type="number"
+                min={0}
+                max={15}
+                value={cameraIndex}
+                onChange={(event) => setCameraIndex(Number(event.target.value))}
+              />
+            </label>
+          ) : (
+            <>
+              <input
+                className="sr-only"
+                type="file"
+                accept="video/*"
+                ref={uploadRef}
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  if (file) void upload(file);
+                }}
+              />
+              <StudioButton
+                type="button"
+                onClick={() => uploadRef.current?.click()}
+                busy={busy === 'upload'}
+              >
+                <Upload size={14} /> 上傳影片
+              </StudioButton>
+              <span className="cf-hint">{video?.name ?? '尚未選擇影片'}</span>
+            </>
+          )}
+        </fieldset>
+        <div className="cf-row">
+          <StudioButton
+            type="button"
+            className="primary"
+            onClick={() => void start()}
+            busy={busy === 'start'}
+            disabled={
+              active ||
+              busy !== null ||
+              !pipelineId ||
+              (sourceKind === 'video' && !video)
+            }
+          >
+            <Play size={15} /> 開始檢測
+          </StudioButton>
+          <StudioButton
+            type="button"
+            onClick={() => void stop()}
+            busy={busy === 'stop'}
+            disabled={!active || busy !== null}
+          >
+            <Square size={15} /> 停止
+          </StudioButton>
+        </div>
+      </div>
+      {error && (
+        <p className="cf-error" role="alert">
+          {error}
+        </p>
+      )}
+      {session?.error && (
+        <p className="cf-error" role="alert">
+          檢測已中止：{session.error}。下方保留最後成功結果。
+        </p>
+      )}
+      <output className="cf-row cf-wrap cf-session-status">
+        <strong className={active ? 'cf-live' : ''}>
+          {session ? (statusLabel[session.status] ?? session.status) : '待命'}
+        </strong>
+        {session && (
+          <>
+            <span>處理 {session.processed_frames} 幀</span>
+            <span>丟棄 {session.dropped_frames} 幀</span>
+            {display?.payload.node_timings_ms && (
+              <span>
+                本幀流程耗時{' '}
+                {Object.values(display.payload.node_timings_ms)
+                  .reduce((sum, duration) => sum + duration, 0)
+                  .toFixed(1)}{' '}
+                ms
+              </span>
+            )}
+            <span>執行 {Math.round(session.elapsed_ms / 1000)} 秒</span>
+            <small title={session.run_epoch}>
+              工作 {session.run_epoch.slice(0, 8)}
+            </small>
+          </>
+        )}
+      </output>
+      <div className="cf-realtime-grid">
+        <div className="cf-live-preview">
+          {display ? (
+            <>
+              {/* eslint-disable-next-line next/no-img-element -- Exact backend JPEG is tied to the displayed inference frame, never optimized or cached. */}
+              <img
+                src={display.url}
+                alt={`檢測影格 ${display.payload.frame.frame_id}，包含產品框、追蹤編號及分類結果`}
+              />
+              <div className={`cf-frame-caption ${stale ? 'stale' : ''}`}>
+                影格 #{display.payload.frame.frame_id} · 來源時間{' '}
+                {display.payload.frame.timestamp.toFixed(3)} s
+                {stale && ' · 保留畫面（非即時更新）'}
+              </div>
+            </>
+          ) : (
+            <div className="cf-preview-empty">
+              {sourceKind === 'camera' ? (
+                <Camera size={44} />
+              ) : (
+                <Video size={44} />
+              )}
+              <p>
+                {active ? '正在準備取像與執行流程…' : '開始檢測後顯示實際影像'}
+              </p>
+            </div>
+          )}
+        </div>
+        <aside className="cf-live-results">
+          <h3>節點指標</h3>
+          {display && Object.keys(display.payload.metrics).length ? (
+            <MetricValues values={display.payload.metrics} />
+          ) : (
+            <p className="cf-hint">自訂節點輸出的 metrics 會顯示於此。</p>
+          )}
+          <h3>產品</h3>
+          {display?.payload.objects.length ? (
+            <div className="cf-object-list">
+              {display.payload.objects.map((object) => (
+                <div key={object.object_id}>
+                  <strong>
+                    {object.decision_label ??
+                      object.classification?.label ??
+                      object.label}
+                  </strong>
+                  <small>
+                    ID {object.track_id ?? object.object_id} ·{' '}
+                    {Math.round(
+                      (object.classification?.confidence ?? object.confidence) *
+                        100,
+                    )}
+                    %{!object.observed && ' · 暫失觀測'}
+                  </small>
+                  {object.route && <small>分流：{object.route}</small>}
+                  {object.reason && <small>{object.reason}</small>}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="cf-hint">目前影格沒有產品。</p>
+          )}
+          <h3>當次事件</h3>
+          {display?.payload.events.length ? (
+            <pre>{JSON.stringify(display.payload.events, null, 2)}</pre>
+          ) : (
+            <p className="cf-hint">此影格沒有事件。</p>
+          )}
+          <details>
+            <summary>
+              近期事件（最多 256 筆）
+              {session?.events_omitted
+                ? ` · 已省略 ${session.events_omitted} 筆`
+                : ''}
+            </summary>
+            <pre>{JSON.stringify(session?.event_history ?? [], null, 2)}</pre>
+          </details>
+          <details>
+            <summary>檢視完整影格輸出</summary>
+            <pre>{JSON.stringify(display?.payload ?? {}, null, 2)}</pre>
+          </details>
+        </aside>
+      </div>
+      <p className="cf-hint">
+        重新開始會建立新工作並清除追蹤與節點狀態。影片依序處理所有影格；相機處理較慢時會丟棄舊影格。節點指標直接呈現快照，不重複累加。
+      </p>
+    </section>
+  );
+}
+
+export default function RealtimeWorkbench({
+  project,
+}: {
+  project: Project | null;
+}) {
+  return <RealtimePanel key={project?.id ?? 'none'} project={project} />;
+}

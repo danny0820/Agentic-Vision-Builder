@@ -110,6 +110,20 @@ def test_failed_start_does_not_leave_pid_record(station):
     assert not (station / 'data/inspectflow.pid').exists()
 
 
+def test_realtime_camera_session_prevents_unforced_service_stop(station):
+    managed = manager(station)
+    managed.start(timeout=5)
+    with sqlite3.connect(station / 'data/inspectflow.sqlite') as con:
+        con.execute('CREATE TABLE jobs(body TEXT)')
+        con.execute('CREATE TABLE realtime_sessions(body TEXT)')
+        con.execute('INSERT INTO realtime_sessions VALUES (?)',
+                    (json.dumps({'id': 'camera', 'status': 'running'}),))
+    with pytest.raises(RuntimeError, match='--force'):
+        managed.stop()
+    assert managed.status()['running']
+    managed.stop(force=True)
+
+
 def test_failed_build_restores_previous_frontend(station, monkeypatch):
     tools = station / 'fake-bin'
     tools.mkdir()

@@ -76,10 +76,18 @@ def status(kind, model_path=None, device='cpu'):
     }
 
 
-def predict(kind, image, size, model_path=None, device='cpu', iou=.7):
+def predict(kind, image, size, model_path=None, device='cpu', iou=.7, *, loaded_model=None):
     from .vision import NotReady
     # Preserve the legacy adapter entry point for old read-only result workflows.
-    model = load_model(kind) if model_path is None and device == 'cpu' else load_model(kind, model_path, device)
+    if loaded_model is None:
+        model = load_model(kind) if model_path is None and device == 'cpu' else load_model(kind, model_path, device)
+    else:
+        # The session validated the immutable checkpoint at startup. Reuse that
+        # exact object without reading the full weights again for every crop.
+        expected_task = {'detector': 'detect', 'classifier': 'classify'}.get(kind)
+        if expected_task is None or getattr(loaded_model, 'task', None) != expected_task:
+            raise NotReady('模型工作類型不符，請使用對應的偵測或分類模型')
+        model = loaded_model
     if kind == 'classifier' and hasattr(model, 'classify'):
         with MODEL_LOCK:
             return model.classify(image, size)

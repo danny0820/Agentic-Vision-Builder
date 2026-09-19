@@ -202,6 +202,8 @@ def create_project(body: Name):
 def delete_project(pid):
     with lock:
         load_project(pid)
+        from .realtime import require_idle as require_realtime_idle
+        require_realtime_idle()
         with db() as c:
             jobs = [json.loads(row['body']) for row in c.execute(
                 'SELECT body FROM jobs WHERE project_id=?',(pid,))]
@@ -452,3 +454,12 @@ register_classification_datasets(app, sys.modules[__name__])
 
 from .training_datasets import register as register_training_datasets
 register_training_datasets(app, sys.modules[__name__])
+
+from .custom_nodes import register as register_custom_nodes
+from .custom_node_agent import register as register_custom_node_agent
+from .pipelines import register as register_pipelines
+from .realtime import register as register_realtime
+register_custom_nodes(app, sys.modules[__name__])
+register_custom_node_agent(app, sys.modules[__name__])
+register_pipelines(app, sys.modules[__name__])
+register_realtime(app, sys.modules[__name__])

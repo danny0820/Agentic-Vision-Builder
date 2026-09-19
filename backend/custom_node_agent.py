@@ -1,0 +1,349 @@
+"""Generate editable Python nodes through the workstation's configured Agent."""
+
+import ast
+import copy
+import json
+from typing import Literal
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
+
+from . import agent_provider
+
+GUIDANCE_VERSION = 'custom-node-abi-2026-09-19.2'
+ALLOWED_IMPORTS = frozenset({'math', 'collections', 'statistics', 'itertools',
+    'functools', 'json', 'copy', 're', 'decimal', 'fractions', 'operator',
+    'bisect', 'heapq', 'typing', '__future__'})
+PAYLOAD_FIELDS = frozenset({'frame', 'objects', 'events', 'outputs', 'metrics'})
+
+
+class GenerateRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+    prompt: str = Field(min_length=1, max_length=12000)
+    current_flow: dict | None = None
+    upstream_sample: dict | None = None
+    definition: dict | None = None
+    base_revision: int | None = None
+    required_checks: list[Literal['crossing', 'count', 'classification']] = Field(
+        default_factory=list, max_length=3)
+
+
+class GeneratedReply(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    explanation: str = Field(min_length=1, max_length=8000)
+    definitions: list[dict] = Field(min_length=1, max_length=4)
+
+
+def system_prompt():
+    return '''你是 InspectFlow AI 的自訂 Python 節點開發助手。依這次需求寫出真正可修改的
+Python 3.12 原始碼；不要回傳模板 ID、既有節點選項或固定應用。使用者將在畫布自行拉線。
+回覆純 JSON：{"explanation":"用途、接在哪個上游之後及限制", "definitions":[{
+"name":"名稱", "description":"用途", "purpose":"generic|crossing|count|classification",
+"code":"完整 Python 原始碼", "params_schema":{"type":"object","properties":{}},
+"output_schema":{"type":"object"}, "initial_state":{},
+"tests":[{"payload":{},"expected":{"outputs":{},"events":[],"metrics":{}}}]}]}。
+每個測試案例都必須有非空 expected，預期值必須由案例的物件、座標、信心分數推導。
+generic 至少 1 筆，classification 至少 2 筆，crossing/count 至少 3 筆連續測試。
+required_checks 是使用者選擇的驗收要求，必須有各個對應 purpose 的節點並通過獨立驗收，
+不得把 purpose 改成 generic 來繞過要求。required_checks 為空時可自由實作 generic 邏輯。
+不要設定 id/version/code_hash。origin 由平台設定。最多 4 個節點。
+
+固定 API：def run(payload, state, params): 回傳 dict，必須有 outputs(dict), state(dict),
+events(list of dict), metrics(dict)。只輸入/輸出有限 JSON，使用 math、collections、statistics、
+itertools、functools、json、copy、re、decimal、fractions、operator、bisect、heapq、typing
+這些標準函式庫；不可使用檔案、網路、第三方套件、相機、模型、程序、隨機數或系統時間。
+不要呼叫 open/eval/exec/compile/__import__/input，不要使用 global 或反射 dunder 存取。
+自由使用條件、迴圈、輔助函式。state 每個 Session/節點獨立，所有記憶都放在回傳的 state，
+不要依賴 global。空 objects 合法。不要修改 payload；輸出統計為快照，不是增量。
+payload = {frame:{session_id,run_epoch,frame_id,timestamp,width,height,source},
+objects:[{object_id,track_id?,observed,bbox:[x1,y1,x2,y2],label,confidence,
+classification?:{label,confidence,classes:[{name,confidence}]}}],events:[],outputs:{},metrics:{}}。
+payload 沒有 image、detections、predictions、model、tracks 等根欄位，請勿杜撰。
+需要上游自訂欄位時從 payload.outputs[節點實例 ID] 讀取，並說明該上游依賴。
+track_id 通常是字串，視為不透明身份值，不做 int() 轉換；無 track_id 時不進行跨線計數。
+原始 bbox 為原圖像素，框中心為預設錨點。每張影格 events 只含這次上游的新事件。
+outputs/metrics 以節點實例 ID 命名，透過 payload.outputs 與 payload.metrics 讀取上游。
+outputs.objects 可回傳帶有 decision_label、route、reason 等自訂欄位的物件清單，
+平台會保留 object_id/bbox/track_id 和原始 classification。不要偽造模型或 track_id。
+outputs.objects 中每個 object_id 必須唯一且來自輸入物件；可過濾物件、增加決策欄位，
+但不要變更原始 bbox/track_id/observed/label/confidence/classification。
+params_schema/output_schema 使用有限 JSON Schema：type/properties/required/items/enum/
+default/minimum/maximum/additionalProperties；params 的 default 由平台填入。
+也支援 input_schema（預設 object）、format、title、description、minItems/maxItems、
+minLength/maxLength。type 僅支援 object/array/string/number/integer/boolean/null/line。
+不支援 $ref/oneOf/anyOf/pattern/nullable、type 陣列、以 schema 作 additionalProperties。
+properties 每一欄都要給正確 type；additionalProperties 只能布林，required 是欄位名稱陣列。
+線段參數為 type:object, format:line，default:{x1:0.5,y1:0.1,x2:0.5,y2:0.9}。
+line.properties 的 x1/y1/x2/y2 都是 number，可加 minimum:0,maximum:1；四欄 required。
+設定及保存使用正規化座標，run 收到的 line 已由平台轉為原圖像素；不可再次乘寬高。
+不要宣称可以從文字需求學會新產品。只使用 available_models 的實際類別；缺少模型
+應在 explanation 說明需要先訓練/選取，仍可生成對應可設定的邏輯節點。
+
+若需求是跨線，purpose=crossing：params line,line_id,direction=positive|negative|both,
+margin=2,confirm_frames=1,max_gap_seconds=1。positive 是有向線段 cross(B-A,P-A)
+由負側往正側，negative 反向。必須真正與有限線段相交，不能只過延伸線；只用 observed
+物件連續可靠觀測，首次出現在下游不算。state 記住上次點/穩定側/候選；候選過容許帶
+且新側 confirm_frames 次才發 crossed，回原側取消，久未觀測取消。不可用固定 x=50
+或只檢查 x 值，要支援使用者任意方向線段與 negative/both。predicted-only 不更新點，
+取消該 track 的未確認候選與前次觀測，下一筆 observed 作為新的初始觀測，不補算。
+增加 max_tracks:integer default128；使用 timestamp 清理超過 max_gap_seconds 的追蹤狀態，
+清理後還超過 max_tracks 時明確 raise ValueError，不丟棄正在使用中的身份。
+事件 {type:'crossed',track_id,line_id,run_epoch,frame_id,direction,label}；不內建累積計數。
+若需求是累積計數，purpose=count：讀上述 crossed 事件，用 (run_epoch,track_id,line_id)
+去重，忽略其他事件；回傳 metrics {total:整數,by_class:{類別:整數}}。同 track 不同線可算。
+增加 max_keys:integer default512；達上限明確 raise ValueError，不能移除已計數鍵偷偷重算。
+事件的 track_id 是不透明值，保留 run_epoch 與 line_id；UNKNOWN 必須保留且可累計。
+state 最多 64 KiB；outputs/events/metrics 必須是有限 JSON，任何容量錯誤會中止這次執行。
+計數與跨線通常需要兩個獨立的可編輯節點，既有 detector/tracker 由使用者拉線連入。
+若需求是分類判斷，purpose=classification：從 classification 中取模型結果，
+params thresholds:object、routes:object、default_threshold:number=0.8；
+label 必須在 routes，confidence >= thresholds[label]（或 default_threshold）才分流。
+缺少 classification 或為 null、缺少 label/confidence、分數非數值／bool／不在 0..1 時，
+一律 decision_label='UNKNOWN', route='REVIEW'。等於門檻應通過，不要用 > 排除等號。
+否則 decision_label='UNKNOWN', route='REVIEW'；通過時 decision_label=label,
+route=routes[label]。寫入 outputs.objects，保留所有其他資料，不把 UNKNOWN 偷當合格。
+若使用者明確要求其他規則，purpose=generic 並實作其規則，不要強制套上述應用。
+prerequisites 描述目前流程缺少的偵測、追蹤、分類模型或上游事件。缺少時仍可建立判斷程式，
+但 explanation 要明確說明怎麼接上既有節點、哪個模型尚未選取；不可宣稱整條应用已完成。
+平台會跑獨立測試；失敗時依據 repair.errors/diagnostics 修改原始碼，不只修改預期答案。
+測試與實際執行使用同一份 ABI，測試 payload 的 frame 必須有 width/height/timestamp/
+frame_id/run_epoch，計數線 params 測試仍填正規化值，平台負責轉像素。例：有向線
+(50,20)→(50,80) 的正向是中心從 x=70 到 x=30；不要把方向的符號想反。
+'''
+
+
+def preflight_definition(definition):
+    """Diagnostics for generated code, not a Python security boundary."""
+    diagnostics = []
+    try:
+        tree = ast.parse(definition.get('code', ''))
+    except (SyntaxError, ValueError, TypeError, RecursionError) as exc:
+        return {'passed': False, 'diagnostics': [{'code': 'syntax',
+            'line': getattr(exc, 'lineno', None), 'message': str(exc)[:1000]}]}
+
+    def issue(node, code, message):
+        diagnostics.append({'code': code, 'line': getattr(node, 'lineno', None),
+                            'message': message})
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
+                     else [node.module or ''])
+            for name in names:
+                if name.split('.')[0] not in ALLOWED_IMPORTS or getattr(node, 'level', 0):
+                    issue(node, 'unsupported_import', f'import {name} 不在 Agent 節點的標準函式庫清單中')
+        elif isinstance(node, ast.Global):
+            issue(node, 'global_state', '不可使用 global；跨影格資料請放在回傳的 state')
+        elif isinstance(node, ast.Attribute) and node.attr.startswith('__'):
+            issue(node, 'reflection', '不要使用反射 dunder 存取；請操作 JSON 資料')
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {
+                'open', 'eval', 'exec', 'compile', '__import__', 'input', 'breakpoint', 'globals', 'locals', 'vars'}:
+            issue(node, 'unsupported_call', f'{node.func.id} 不適用於隔離的 JSON 判斷節點')
+        key = None
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id == 'payload':
+            key = node.slice.value if isinstance(node.slice, ast.Constant) else None
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (
+                isinstance(node.func.value, ast.Name) and node.func.value.id == 'payload'
+                and node.func.attr == 'get' and node.args and isinstance(node.args[0], ast.Constant)):
+            key = node.args[0].value
+        if isinstance(key, str) and key not in PAYLOAD_FIELDS:
+            issue(node, 'unknown_payload_field', f'payload.{key} 不在 ABI 中；請使用 objects 或 outputs[上游節點 ID]')
+    return {'passed': not diagnostics, 'diagnostics': diagnostics[:30]}
+
+
+def prerequisites(purposes, flow, models, sample=None):
+    nodes = (flow or {}).get('nodes', [])
+    data = [node['data'] for node in nodes if isinstance(node, dict)
+            and isinstance(node.get('data'), dict)] if isinstance(nodes, list) else []
+    kinds = {item['kind'] for item in data if isinstance(item.get('kind'), str)}
+    needs = []
+    if 'crossing' in purposes:
+        for kind, message in [('detector', '先用偵測器取得產品原圖座標'),
+                              ('tracker', '跨線判斷前接追蹤節點，使用 observed 與 track_id')]:
+            needs.append({'node_kind': kind, 'satisfied': kind in kinds, 'message': message})
+    if 'count' in purposes:
+        events = (sample or {}).get('events', [])
+        connected = any(item.get('definition_snapshot', {}).get('generation_purpose') == 'crossing'
+                        for item in data if isinstance(item.get('definition_snapshot', {}), dict))
+        supplied = isinstance(events, list) and any(isinstance(event, dict) and event.get('type') == 'crossed' for event in events)
+        needs.append({'node_kind': 'crossing', 'satisfied': connected or supplied,
+                      'message': '上游先產生 crossed 事件，再接此去重累計節點'})
+    if 'classification' in purposes:
+        available = {item['id'] for item in models if item.get('method') == 'classifier'}
+        selected = any(item.get('kind') == 'classifier' and isinstance(item.get('artifact_id'), str)
+                       and item['artifact_id'] in available for item in data)
+        needs.append({'node_kind': 'classifier', 'satisfied': selected,
+                      'model_available': bool(available),
+                      'message': '上游接已綁定實際分類模型的 classifier；文字判斷程式不會學會新類別'})
+        if 'detector' in kinds:
+            needs.append({'node_kind': 'object_crop', 'satisfied': 'object_crop' in kinds,
+                          'message': '多件產品需要在 detector 後逐件裁切，再接 classifier'})
+    return needs
+
+
+def _models(api, pid):
+    with api.db() as connection:
+        rows = connection.execute(
+            'SELECT body FROM artifacts WHERE project_id=? ORDER BY rowid DESC', (pid,)).fetchall()
+    result = []
+    for row in rows:
+        artifact = json.loads(row['body'])
+        if artifact.get('deleted_at'):
+            continue
+        result.append({'id': artifact['id'], 'method': artifact['method'],
+                       'class_names': artifact.get('metadata', {}).get('class_names', [])})
+    return result[:100]
+
+
+def _error_text(exc):
+    # Syntax details are useful; never reflect Pydantic input fields wholesale.
+    if hasattr(exc, 'errors'):
+        return '; '.join(f'{".".join(map(str, item["loc"]))}: {item["type"]}'
+                         for item in exc.errors(include_input=False)[:10])
+    return str(getattr(exc, 'detail', exc))[:2000]
+
+
+def _parse_reply(text):
+    value = text.strip()
+    if value.startswith(('```json\n', '```JSON\n', '```\n')) and value.endswith('```'):
+        value = value.split('\n', 1)[1][:-3].strip()
+    return GeneratedReply.model_validate(json.loads(value))
+
+
+def generate(api, pid, body):
+    from .custom_nodes import test_definition, validate_definition
+    from .custom_runner import runner_status
+    from .custom_node_checks import check_generated_definition
+
+    project = api.load_project(pid)
+    revision = project.revision
+    if body.base_revision is not None and body.base_revision != revision:
+        raise HTTPException(409, '專案已變更，請重新載入後產生節點')
+    required = list(dict.fromkeys(body.required_checks))
+    models = _models(api, pid)
+    context = {'request': body.prompt, 'current_flow': body.current_flow,
+               'upstream_sample': body.upstream_sample,
+               'existing_definition': body.definition, 'available_models': models,
+               'required_checks': required, 'guidance_version': GUIDANCE_VERSION,
+               'prerequisites': prerequisites(required, body.current_flow, models, body.upstream_sample),
+               'node_catalog': ['input', 'detector', 'tracker', 'object_crop',
+                                'preprocess', 'classifier', 'custom_logic', 'result']}
+    try:
+        context_size = len(json.dumps(context, ensure_ascii=False, allow_nan=False))
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise HTTPException(422, '流程／樣本必須是有限大小的 JSON') from exc
+    if context_size > 200000:
+        raise HTTPException(422, '流程／樣本內容太大，請只提供這個節點需要的資料')
+    session = agent_provider.prepare_session(api.ROOT)
+    readiness = runner_status()
+    definitions, results, explanation, errors, drafts, diagnostics = [], [], '', [], [], []
+    reply, purposes = {}, set()
+    attempts, last_reviewable = [], None
+    for attempt in range(3):
+        try:
+            reply = agent_provider.complete(api.ROOT, system_prompt(),
+                json.dumps(context, ensure_ascii=False, allow_nan=False), [], session=session,
+                max_output_tokens=32768)
+        except HTTPException as exc:
+            if last_reviewable is None:
+                raise
+            definitions, drafts, results, explanation, diagnostics, purposes, errors = copy.deepcopy(last_reviewable)
+            failure = '修正請求未完成，保留上一版程式與測試：' + _error_text(exc)
+            errors.append(failure)
+            diagnostics.append({'definition_index': None, 'code': 'provider',
+                                'line': None, 'message': failure})
+            attempts.append({'attempt': attempt, 'stage': 'provider', 'passed': False,
+                             'status_code': exc.status_code, 'errors': [_error_text(exc)]})
+            break
+        definitions, results, errors, drafts, diagnostics, purposes = [], [], [], [], [], set()
+        try:
+            if not isinstance(reply.get('text'), str) or len(reply['text']) > 200000:
+                raise ValueError('Agent 原始碼回覆無效或超過大小限制')
+            generated = _parse_reply(reply['text'])
+            explanation = generated.explanation
+            drafts = copy.deepcopy(generated.definitions)
+            for index, raw in enumerate(generated.definitions):
+                tested = {'passed': False, 'results': [], 'error': None, 'elapsed_ms': 0}
+                try:
+                    source = dict(raw)
+                    purpose = source.pop('purpose', 'generic')
+                    if purpose not in ('generic', 'crossing', 'count', 'classification'):
+                        raise ValueError('purpose 必須為 generic/crossing/count/classification')
+                    for key in ('id', 'version', 'code_hash', 'created_at', 'base_version'):
+                        source.pop(key, None)
+                    source['origin'] = 'agent'
+                    source['generation_purpose'] = purpose
+                    source['guidance_version'] = GUIDANCE_VERSION
+                    preflight = preflight_definition(source)
+                    tested['preflight'] = preflight
+                    diagnostics.extend({'definition_index': index, **item}
+                                       for item in preflight['diagnostics'])
+                    definition = validate_definition(source)
+                    definitions.append(definition)
+                    purposes.add(purpose)
+                    if not preflight['passed']:
+                        raise ValueError('; '.join(item['message'] for item in preflight['diagnostics']))
+                    minimum = {'generic': 1, 'classification': 2, 'crossing': 3, 'count': 3}[purpose]
+                    if len(definition['tests']) < minimum or not all(
+                            case.get('expected') for case in definition['tests']):
+                        raise ValueError(f'{purpose} 節點必須有至少 {minimum} 筆測試，每筆含非空 expected')
+                    if not readiness['ready']:
+                        raise ValueError(readiness['detail'])
+                    tested = {**test_definition(definition), 'preflight': preflight}
+                    independent = (check_generated_definition(definition, purpose,
+                                      sample=body.upstream_sample) if tested['passed']
+                                   else {'passed': False, 'checks': [], 'error': '請先修正節點測試'})
+                    tested['independent'] = independent
+                    tested['passed'] = tested['passed'] and independent['passed']
+                    if not tested['passed']:
+                        tested['error'] = tested.get('error') or independent.get('error') or '測試未通過'
+                except (ValueError, TypeError, KeyError, RuntimeError, RecursionError, HTTPException) as exc:
+                    tested['error'] = _error_text(exc)
+                    diagnostics.append({'definition_index': index, 'code': 'validation',
+                                        'line': None, 'message': tested['error']})
+                results.append(tested)
+                if not tested['passed']:
+                    errors.append(f'節點 {index + 1} ({raw.get("name", "未命名")}): {tested["error"]}')
+            missing = sorted(set(required) - purposes)
+            if missing:
+                errors.append('缺少使用者要求的驗收節點 purpose: ' + ', '.join(missing))
+        except (ValueError, TypeError, KeyError, RuntimeError, RecursionError, HTTPException) as exc:
+            errors.append(_error_text(exc))
+            diagnostics.append({'definition_index': None, 'code': 'reply',
+                                'line': None, 'message': _error_text(exc)})
+        attempts.append({'attempt': attempt, 'stage': 'validation', 'passed': not errors,
+                         'errors': errors[:]})
+        if drafts:
+            last_reviewable = copy.deepcopy((definitions, drafts, results, explanation,
+                                            diagnostics, purposes, errors))
+        elif last_reviewable is not None:
+            current_errors, current_diagnostics = errors, diagnostics
+            definitions, drafts, results, explanation, diagnostics, purposes, _ = copy.deepcopy(last_reviewable)
+            errors = current_errors
+            diagnostics.extend(current_diagnostics)
+        if not errors or not readiness['ready']:
+            break
+        context['repair'] = {'previous_reply': reply['text'][:120000], 'errors': errors,
+                             'diagnostics': diagnostics[:30]}
+
+    if api.load_project(pid).revision != revision:
+        raise HTTPException(409, '產生節點期間專案已變更，請重新載入後再產生')
+    return {'definitions': definitions, 'drafts': drafts, 'explanation': explanation,
+            'tests': results, 'diagnostics': diagnostics,
+            'attempts': attempts,
+            'passed': bool(definitions) and not errors, 'error': '\n'.join(errors) or None,
+            'repair_attempts': attempt, 'provider': reply.get('provider', session.provider),
+            'model': reply.get('model', session.model), 'project_revision': revision,
+            'runner': readiness, 'guidance_version': GUIDANCE_VERSION,
+            'required_checks': required,
+            'prerequisites': prerequisites(set(required) | purposes, body.current_flow, models, body.upstream_sample)}
+
+
+def register(app, api):
+    router = APIRouter()
+
+    @router.post('/api/projects/{pid}/custom-node-agent')
+    async def create_node(pid: str, body: GenerateRequest):
+        return await run_in_threadpool(generate, api, pid, body)
+
+    app.include_router(router)

@@ -117,6 +117,8 @@ def version_valid(pid,version,allow_deleted=False):
 
 
 def require_idle():
+    from .realtime import require_idle as require_realtime_idle
+    require_realtime_idle()
     with api.db() as c:
         rows = c.execute('SELECT body FROM jobs').fetchall()
     if any(json.loads(r['body'])['status'] in ('queued','running') for r in rows):
