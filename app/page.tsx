@@ -18,6 +18,7 @@ import {
 } from '@xyflow/react';
 import {
   Workflow,
+  HelpCircle,
   Play,
   Save,
   Plus,
@@ -32,6 +33,11 @@ import {
   Tags,
 } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import {
   Dialog,
   DialogContent,
@@ -105,6 +111,119 @@ import {
 } from '@/lib/inspection';
 import '@xyflow/react/dist/style.css';
 const nodeTypes = { inspection: InspectionNode };
+const workspaceTips = {
+  flow: '在這裡把要做的步驟串起來。',
+  label: '在這裡管理圖片的標籤。',
+  agent: '在這裡設定自動幫你工作的助手。',
+} as const;
+const methodGuideNames: Record<Method, string> = {
+  patchcore: '異常檢測',
+  classifier: '影像分類',
+  detector: '物件偵測',
+};
+type UsageGuide = {
+  title: string;
+  intro: string;
+  steps: string[];
+  note?: string;
+};
+function buildUsageGuide({
+  tab,
+  project,
+  versionValid,
+}: {
+  tab: string;
+  project: Project | null;
+  versionValid: boolean;
+}): UsageGuide {
+  if (tab === 'label') {
+    return {
+      title: 'Label 使用提示',
+      intro: '你可以先在這裡把圖片標籤整理好。',
+      steps: [
+        '先建立或選一個標註資料集。',
+        '接著上傳圖片，幫圖片加分類標籤或框出物件。',
+        '整理好之後匯出資料，再回到流程建置開始訓練。',
+      ],
+    };
+  }
+  if (tab === 'agent') {
+    return {
+      title: 'Agent 使用提示',
+      intro: '你可以直接跟 Agent 說你想檢查什麼。',
+      steps: [
+        '先描述你想檢查什麼，例如「找出零件表面的刮痕」。',
+        '如果有參考圖片，也可以一起丟上來。',
+        '套用它產生的流程後，再回到流程建置看一下、跑一次。',
+      ],
+    };
+  }
+  if (!project) {
+    return {
+      title: '先建立專案',
+      intro: '先不用急，我們先建立一個專案。',
+      steps: [
+        '先點上方「新增」，建立第一個專案。',
+        '接著選你想做的類型：異常檢測、影像分類或物件偵測。',
+        '建好之後，再照提示上傳資料並跑流程。',
+      ],
+    };
+  }
+  const methodName = methodGuideNames[project.method];
+  const trainCount = project.image_sets.train.length;
+  const testCount = project.image_sets.test.length;
+  if (project.mode === 'inference') {
+    if (!versionValid) {
+      return {
+        title: `${methodName}檢測提示`,
+        intro: '你還沒有可以拿來檢測的版本。',
+        steps: [
+          '先切回「訓練」。',
+          '放入訓練資料後，照著畫布從左到右跑一次。',
+          '等版本存好後，再回到「檢測」放入要檢查的圖片。',
+        ],
+      };
+    }
+    return {
+      title: `${methodName}檢測提示`,
+      intro: testCount
+        ? '你已經可以開始檢查圖片了。'
+        : '先放入你想檢查的圖片。',
+      steps: testCount
+        ? [
+            '先看一下目前選用的版本是不是對的。',
+            '接著選擇要檢測的圖片。',
+            '點「檢測」跑一次，完成後再看結果和報告。',
+          ]
+        : [
+            '先上傳或選擇要檢查的圖片。',
+            '先看一下目前選用的版本是不是對的。',
+            '點「檢測」跑一次，完成後再看結果和報告。',
+          ],
+    };
+  }
+  return {
+    title: `${methodName}訓練提示`,
+    intro: trainCount
+      ? '你現在可以照著畫布從左到右跑一次。'
+      : '你現在可以先從訓練資料開始。',
+    steps: trainCount
+      ? [
+          '先看畫布左側的「訓練資料」，確認資料有放進來。',
+          '接著照順序執行中間的處理和訓練節點。',
+          '跑完建庫或訓練後，就可以切到「檢測」試新圖片。',
+        ]
+      : [
+          '先點左側或畫布上的「訓練資料」，放入幾張圖片。',
+          '如果只想看某個區域，再設定 ROI。',
+          '接著照著畫布順序，往右跑建庫、訓練或校準。',
+        ],
+    note:
+      project.method === 'patchcore'
+        ? '小提醒：異常檢測通常先放正常品圖片，讓系統知道正常長什麼樣子。'
+        : undefined,
+  };
+}
 type ModelStatus = {
   configured: boolean;
   loaded: boolean;
@@ -172,6 +291,7 @@ function Studio() {
   const [tab, setTab] = useState('flow');
   const [labelVisited, setLabelVisited] = useState(false);
   const [agentVisited, setAgentVisited] = useState(false);
+  const [usageGuideOpen, setUsageGuideOpen] = useState(false);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -783,6 +903,11 @@ function Studio() {
     );
   const result =
     visibleResults.find((r) => r.image_id === resultImage) || visibleResults[0];
+  const usageGuide = buildUsageGuide({
+    tab,
+    project,
+    versionValid: !!version?.valid,
+  });
   return (
     <main className="studio">
       <header className="topbar">
@@ -791,11 +916,43 @@ function Studio() {
           Agentic Vision Builder
         </div>
         <div className="top-status">
+          <StudioButton
+            type="button"
+            className="secondary usage-guide-trigger"
+            aria-label="開啟使用提示"
+            onClick={() => setUsageGuideOpen(true)}
+          >
+            <HelpCircle size={16} aria-hidden />
+            使用提示
+          </StudioButton>
           <ThemeToggle />
           <i className={health ? 'online' : ''} />
           {health ? '已連線' : '尚未連線'}
         </div>
       </header>
+      <Dialog open={usageGuideOpen} onOpenChange={setUsageGuideOpen}>
+        <DialogContent className="usage-guide-dialog">
+          <DialogTitle>{usageGuide.title}</DialogTitle>
+          <DialogDescription>{usageGuide.intro}</DialogDescription>
+          <ol className="usage-guide-steps">
+            {usageGuide.steps.map((step) => (
+              <li key={step}>{step}</li>
+            ))}
+          </ol>
+          {usageGuide.note && (
+            <p className="usage-guide-note">{usageGuide.note}</p>
+          )}
+          <div className="usage-guide-actions">
+            <StudioButton
+              type="button"
+              className="primary"
+              onClick={() => setUsageGuideOpen(false)}
+            >
+              知道了
+            </StudioButton>
+          </div>
+        </DialogContent>
+      </Dialog>
       <div
         className="workspace-title"
         style={tab === 'label' ? { display: 'none' } : undefined}
@@ -974,18 +1131,45 @@ function Studio() {
         className="lifecycle-navigation"
       >
         <TabsList aria-label="主要工作區">
-          <TabsTrigger value="flow">
-            <Workflow size={16} />
-            流程建置
-          </TabsTrigger>
-          <TabsTrigger value="label">
-            <Tags size={16} />
-            Label
-          </TabsTrigger>
-          <TabsTrigger value="agent">
-            <Sparkles size={16} />
-            Agent
-          </TabsTrigger>
+          <Tooltip>
+            <TooltipTrigger render={<TabsTrigger value="flow" />}>
+              <Workflow size={16} />
+              流程建置
+            </TooltipTrigger>
+            <TooltipContent
+              side="bottom"
+              sideOffset={10}
+              className="navigation-tooltip"
+            >
+              {workspaceTips.flow}
+            </TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger render={<TabsTrigger value="label" />}>
+              <Tags size={16} />
+              Label
+            </TooltipTrigger>
+            <TooltipContent
+              side="bottom"
+              sideOffset={10}
+              className="navigation-tooltip"
+            >
+              {workspaceTips.label}
+            </TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger render={<TabsTrigger value="agent" />}>
+              <Sparkles size={16} />
+              Agent
+            </TooltipTrigger>
+            <TooltipContent
+              side="bottom"
+              sideOffset={10}
+              className="navigation-tooltip"
+            >
+              {workspaceTips.agent}
+            </TooltipContent>
+          </Tooltip>
         </TabsList>
       </Tabs>
       {labelVisited && (

@@ -302,6 +302,52 @@ p {
   background: var(--sage);
   box-shadow: none;
 }
+.usage-guide-trigger {
+  white-space: nowrap;
+}
+.usage-guide-dialog {
+  width: min(460px, calc(100vw - 32px));
+  max-width: none;
+  padding: 22px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 18px 60px color-mix(in srgb, #000 48%, transparent);
+}
+.usage-guide-dialog [data-slot='dialog-title'] {
+  font-size: 18px;
+  line-height: 1.4;
+}
+.usage-guide-dialog [data-slot='dialog-description'] {
+  color: var(--muted-foreground);
+  line-height: 1.7;
+}
+.usage-guide-steps {
+  display: grid;
+  gap: 10px;
+  margin: 4px 0 0;
+  padding-left: 24px;
+  line-height: 1.7;
+}
+.usage-guide-steps li::marker {
+  color: var(--champagne);
+  font-weight: 700;
+}
+.usage-guide-note {
+  margin: 4px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--gold-line);
+  border-radius: var(--radius-control);
+  background: var(--accent);
+  color: var(--accent-foreground);
+  font-size: 13px;
+}
+.usage-guide-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 4px;
+}
 .local-badge {
   margin-left: 12px;
   padding-left: 20px;
@@ -1577,7 +1623,7 @@ details summary:hover {
   .metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .top-status .local-badge {
+  .local-badge {
     display: none;
   }
 }
@@ -3713,6 +3759,20 @@ details summary:hover {
   margin: 12px 0;
 }
 
+.navigation-tooltip {
+  max-width: min(260px, calc(100vw - 32px));
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--foreground) 18%, transparent);
+  line-height: 1.5;
+  white-space: normal;
+}
+.navigation-tooltip > svg {
+  background: var(--popover);
+  fill: var(--popover);
+}
 .node-help-popup {
   display: block;
   width: 320px;
