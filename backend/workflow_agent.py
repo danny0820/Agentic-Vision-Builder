@@ -15,6 +15,7 @@ from pydantic import AfterValidator, TypeAdapter, BaseModel, ConfigDict, Field, 
 from starlette.concurrency import run_in_threadpool
 
 from .contracts import Edge, LABELS, Node, NodeData, Project, Workspace, template, validate_flow
+from .application_agent import ApplicationRecipe, APPLICATION_RULES
 
 
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -244,6 +245,7 @@ class Recipe(StrictRecipe):
 class ChatReply(StrictRecipe):
     message: str = Field(min_length=1, max_length=4000)
     recipe: Recipe | None = None
+    application_recipe: ApplicationRecipe | None = None
     questions: list[ClarifyingQuestion] = Field(default_factory=list, max_length=3)
 
     @field_validator('message')
@@ -260,6 +262,8 @@ class ChatReply(StrictRecipe):
             raise ValueError('question ids must be unique')
         if self.recipe is not None and self.questions:
             raise ValueError('put workflow questions in recipe.questions only')
+        if self.recipe is not None and self.application_recipe is not None:
+            raise ValueError('choose either train/inference recipe or application_recipe')
         return self
 
 
@@ -428,6 +432,7 @@ Schema:
 
 def chat_system_prompt():
     rules = system_prompt().split('Schema:\n')[0]
+    rules = rules.replace('自訂節點或圖形連線', '未登錄的自訂節點或未支援的圖形連線')
     return rules + '''
 你現在是可以問答、追問及建立流程的聊天助手。以下聊天規則優先於上述流程輸出規則。
 只輸出符合 ChatReply schema 的 JSON。message 是直接顯示的自然語言回答，使用簡潔段落，必要時用簡單條列，不輸出 HTML 或 Markdown 表格。
@@ -445,12 +450,11 @@ conversation 的 assistant 是你先前的回答；description 和 answers 是�
 JSON 資料集使用 samples、image_path、target 與 train/validation 分組；不要把 CSV、YOLO TXT 或標註 ZIP 說成可直接當 JSON 上傳。
 物件偵測訓練可先選圖片資料夾、再選對應 YOLO labels 資料夾，檢查缺標註與格式問題。
 標註用於訓練，檢測時選已訓練模型；分類結果顯示類別，偵測結果顯示框。參考附件不等於已匯入訓練資料。
-Schema:
-''' + json.dumps(ChatReply.model_json_schema(), ensure_ascii=False)
+''' + APPLICATION_RULES + '\nSchema:\n' + json.dumps(ChatReply.model_json_schema(), ensure_ascii=False)
 
 
 def decode_chat(text, requested_method):
-    if not isinstance(text, str) or len(text) > 40000:
+    if not isinstance(text, str) or len(text) > 100000:
         raise ValueError('reply must contain bounded JSON')
     text = text.strip()
     if text.startswith('```') and text.endswith('```'):
@@ -557,8 +561,11 @@ def register(app, api):
         expected_provider: Literal['openai', 'gemini'] | None = Form(default=None),
         expected_model: str | None = Form(default=None, max_length=150),
         files: list[UploadFile] = File(default=[]),
+        project_id: str | None = Form(default=None, min_length=1, max_length=80),
+        application_context: str | None = Form(default=None, max_length=120000),
     ):
-        return await generate(prompt, method, previous_turn_id, answers, expected_provider, expected_model, files, True)
+        return await generate(prompt, method, previous_turn_id, answers, expected_provider, expected_model,
+                              files, True, project_id, application_context)
 
     def saved_turn(turn_id):
         with plan_db() as connection:
@@ -567,14 +574,19 @@ def register(app, api):
             raise HTTPException(404, '找不到這段對話，請開始新的對話')
         return json.loads(row['body'])
 
-    async def generate(prompt, method, previous_id, answers, expected_provider, expected_model, files, chatting):
+    async def generate(prompt, method, previous_id, answers, expected_provider, expected_model, files, chatting,
+                       project_id=None, application_context=None):
         from . import agent_provider
+        from .application_agent import catalog, draft_context, validated_plan
 
         prompt = prompt.strip()
 
         if len(files) > 4:
             raise HTTPException(422, '最多可上傳 4 張參考圖片')
         previous = (saved_turn(previous_id) if chatting else saved_plan(previous_id)) if previous_id else None
+        if previous and previous.get('project_id') and previous['project_id'] != project_id:
+            raise HTTPException(409, '這段對話屬於另一個專案，請開始新的對話')
+        application = await run_in_threadpool(catalog, api, project_id, draft_context(application_context)) if chatting else None
         try:
             parsed_answers = TypeAdapter(list[ClarifyingAnswer]).validate_json(answers)
             questions = {q['id']: q for q in previous['turn' if chatting else 'plan'].get('questions', [])} if previous else {}
@@ -611,7 +623,10 @@ def register(app, api):
         user_prompt = json.dumps({'requested_method': method, 'description': prompt,
                                   'reference_image_count': len(images),
                                   'conversation': conversation, 'answers': answer_context,
-                                  'previous_validated_recipe': previous['recipe'] if previous else None},
+                                  'previous_validated_recipe': previous['recipe'] if previous else None,
+                                  **({'application': application,
+                                      'previous_application_recipe': previous.get('application_recipe') if previous else None}
+                                     if chatting else {})},
                                  ensure_ascii=False)
         system = chat_system_prompt() if chatting else system_prompt()
         reply = await run_in_threadpool(agent_provider.complete, api.ROOT, system, user_prompt,
@@ -620,6 +635,8 @@ def register(app, api):
             try:
                 chat_reply = decode_chat(reply.get('text'), method) if chatting else None
                 recipe = chat_reply.recipe if chatting else decode_recipe(reply.get('text'), method)
+                application_recipe = chat_reply.application_recipe if chatting else None
+                application_plan = await run_in_threadpool(validated_plan, api, application_recipe, application) if application_recipe else None
                 break
             except (ValidationError, ValueError, TypeError) as exc:
                 if attempt:
@@ -629,6 +646,8 @@ def register(app, api):
                 if isinstance(exc, ValidationError):
                     reason = json.dumps([{'field': list(error['loc']), 'type': error['type']}
                                          for error in exc.errors(include_input=False)][:10])
+                elif isinstance(exc, ValueError):
+                    reason = str(exc)[:1200]
                 repair_prompt = user_prompt + '\n請重新生成符合 schema 的 JSON。前次驗證失敗：' + reason
                 reply = await run_in_threadpool(agent_provider.complete, api.ROOT, system,
                                                repair_prompt, images, session=session)
@@ -650,6 +669,7 @@ def register(app, api):
         if chatting:
             history[-1]['assistant'] = chat_reply.message
             turn = {'id': api.uid(), 'message': chat_reply.message, 'plan': plan,
+                    'application_plan': application_plan,
                     'questions': plan['questions'] if plan else [q.model_dump() for q in chat_reply.questions],
                     'provider': reply['provider'], 'model': reply['model']}
             history[-1]['questions'] = turn['questions']
@@ -661,6 +681,8 @@ def register(app, api):
             if chatting:
                 connection.execute('INSERT INTO agent_turns VALUES(?,?)',
                     (turn['id'], json.dumps({'turn': turn, 'conversation': history,
+                        'project_id': project_id,
+                        'application_recipe': application_recipe.model_dump() if application_recipe else previous.get('application_recipe') if previous else None,
                         'recipe': recipe.model_dump() if recipe else previous['recipe'] if previous else None},
                         ensure_ascii=False)))
         return turn if chatting else plan

@@ -379,6 +379,16 @@
   color: var(--agent-accent);
   flex-shrink: 0;
 }
+.agent-application-node > span {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  text-align: center;
+}
+.agent-application-node small {
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
 .agent-model-resource {
   display: flex;
   align-items: center;

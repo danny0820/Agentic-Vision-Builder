@@ -67,7 +67,11 @@ import AgentWorkbench from '@/components/agent-workbench';
 import PipelineWorkbench from '@/components/pipeline-workbench';
 import RealtimeWorkbench from '@/components/realtime-workbench';
 import './custom-flow.css';
-import type { AgentPlan } from '@/lib/agent';
+import type {
+  AgentApplicationPlan,
+  AgentPlan,
+  ApplicationDraft,
+} from '@/lib/agent';
 import FlowImagePicker from '@/components/flow-image-picker';
 import NodeOutputPreview from '@/components/node-output-preview';
 import NodeOutputAnchor from '@/components/node-output-anchor';
@@ -179,6 +183,10 @@ function Studio() {
   const [pipelineVisited, setPipelineVisited] = useState(false);
   const [realtimeVisited, setRealtimeVisited] = useState(false);
   const [customEditorSignal, setCustomEditorSignal] = useState(0);
+  const [applicationDraft, setApplicationDraft] =
+    useState<ApplicationDraft | null>(null);
+  const [applicationPlan, setApplicationPlan] =
+    useState<AgentApplicationPlan | null>(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -320,6 +328,16 @@ function Studio() {
   async function save() {
     if (!project) throw Error('請先建立專案');
     return persist(project);
+  }
+  async function applyApplicationPlan(plan: AgentApplicationPlan) {
+    if (actionLock.current || busy || running)
+      throw Error('請等待目前操作完成');
+    if (!projectRef.current || projectRef.current.id !== plan.project_id)
+      throw Error('這份建議屬於另一個專案，請切回該專案或重新請 Agent 建立。');
+    setApplicationPlan({ ...plan, id: crypto.randomUUID() });
+    setFlowEditor('application');
+    setPipelineVisited(true);
+    setTab('flow');
   }
   async function applyAgentPlan(
     plan: AgentPlan,
@@ -1034,6 +1052,12 @@ function Studio() {
             project={project}
             disabled={locked}
             onApply={applyAgentPlan}
+            applicationDraft={
+              applicationDraft?.project_id === project?.id
+                ? applicationDraft
+                : null
+            }
+            onApplyApplication={applyApplicationPlan}
           />
         </div>
       )}
@@ -1091,6 +1115,12 @@ function Studio() {
             disabled={locked}
             active={tab === 'flow' && flowEditor === 'application'}
             openCustomEditorSignal={customEditorSignal}
+            applicationPlan={applicationPlan}
+            onDraftChange={setApplicationDraft}
+            onOpenAgent={() => {
+              setAgentVisited(true);
+              setTab('agent');
+            }}
           />
         </div>
       )}

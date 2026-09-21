@@ -1,4 +1,17 @@
 import type { Flow, Method } from '@/lib/inspection';
+import type { Pipeline } from '@/lib/custom-flow';
+
+export type ApplicationDraft = Pick<
+  Pipeline,
+  'project_id' | 'name' | 'nodes' | 'edges'
+>;
+export type AgentApplicationPlan = ApplicationDraft & {
+  id: string;
+  summary: string;
+  warnings: string[];
+  todos: string[];
+  ready: boolean;
+};
 
 export type AgentProvider = 'openai' | 'gemini';
 export type AgentConfig = {
@@ -48,6 +61,7 @@ export type AgentChatReply = {
   message: string;
   questions: NonNullable<AgentPlan['questions']>;
   plan: AgentPlan | null;
+  application_plan?: AgentApplicationPlan | null;
   provider: AgentProvider;
   model: string;
 };

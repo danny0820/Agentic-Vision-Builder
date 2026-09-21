@@ -29,7 +29,10 @@ import type {
   AgentPlan,
   AgentProvider,
   AgentStepExplanation,
+  AgentApplicationPlan,
+  ApplicationDraft,
 } from '@/lib/agent';
+import { pipelineLabels } from '@/lib/custom-flow';
 import { Choice } from '@/components/inspection-controls';
 import NodeIcon from '@/components/node-icon';
 import StudioButton from '@/components/studio-button';
@@ -52,6 +55,7 @@ type ChatMessage = {
   attachments?: { name: string; url: string }[];
   hasPlan?: boolean;
   planId?: string;
+  applicationPlanId?: string;
   questions?: AgentChatReply['questions'];
 };
 
@@ -84,6 +88,12 @@ const examples: {
     label: '建',
     title: '協助我建立一個檢測流程',
     prompt: '請協助我建立一個檢測流程，先問我需要提供哪些需求與資料。',
+  },
+  {
+    label: '用',
+    title: '建立產品分類與跨線計數應用',
+    prompt:
+      '請使用目前專案的模型與節點庫，建立產品分類與跨線計數的 Application 應用流程。沿用目前畫布中適合的節點；缺少模型或條件時請清楚說明。',
   },
 ];
 
@@ -251,10 +261,14 @@ export default function AgentWorkbench({
   project,
   disabled,
   onApply,
+  applicationDraft,
+  onApplyApplication,
 }: {
   project: Project | null;
   disabled: boolean;
   onApply: (plan: AgentPlan, target: Target, name: string) => Promise<void>;
+  applicationDraft?: ApplicationDraft | null;
+  onApplyApplication: (plan: AgentApplicationPlan) => Promise<void>;
 }) {
   const [config, setConfig] = useState<AgentConfig | null>(null);
   const [prompt, setPrompt] = useState('');
@@ -263,6 +277,14 @@ export default function AgentWorkbench({
   const attachmentUrls = useRef(new Set<string>());
   const fileInput = useRef<HTMLInputElement>(null);
   const [plan, setPlan] = useState<AgentPlan | null>(null);
+  const [applicationPlan, setApplicationPlan] =
+    useState<AgentApplicationPlan | null>(null);
+  const [applicationPreviewOpen, setApplicationPreviewOpen] = useState(false);
+  const [replaceApplication, setReplaceApplication] = useState(false);
+  const turnProject = useRef<string | null>(null);
+  const conversationProject = useRef(project?.id ?? null);
+  const activeRequest = useRef<AbortController | null>(null);
+  const [contextNotice, setContextNotice] = useState('');
   const [previewOpen, setPreviewOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -281,6 +303,35 @@ export default function AgentWorkbench({
   const configured = !!config?.configured;
   const hasAnswers = Object.values(answers).some((answer) => answer.trim());
   const planStale = !!plan && hasAnswers;
+
+  useEffect(() => {
+    const projectId = project?.id ?? null;
+    if (conversationProject.current === projectId) return;
+    conversationProject.current = projectId;
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+    pendingRef.current = false;
+    setPending(null);
+    turnProject.current = null;
+    setTurn(null);
+    setAnswers({});
+    setMessages([]);
+    setPlan(null);
+    setApplicationPlan(null);
+    setPreviewOpen(false);
+    setApplicationPreviewOpen(false);
+    setReplaceApplication(false);
+    setPrompt('');
+    setAttachments([]);
+    setError('');
+    setApplyError('');
+    setApplied('');
+    setContextNotice(
+      '已切換專案，請開始新的對話；先前專案的問題與建議不會套用到此專案。',
+    );
+    for (const url of attachmentUrls.current) URL.revokeObjectURL(url);
+    attachmentUrls.current.clear();
+  }, [project?.id]);
 
   useEffect(() => {
     const log = chatLog.current;
@@ -415,13 +466,43 @@ export default function AgentWorkbench({
     setPrompt('');
     setAttachments([]);
     setAnswers({});
+    const controller = new AbortController();
+    activeRequest.current = controller;
     try {
       const body = new FormData();
       body.append('prompt', message.trim());
       body.append('method', method);
+      if (project) {
+        body.append('project_id', project.id);
+        if (applicationDraft?.project_id === project.id)
+          body.append(
+            'application_context',
+            JSON.stringify({
+              name: applicationDraft.name,
+              nodes: applicationDraft.nodes.map(({ id, position, data }) => ({
+                id,
+                position,
+                data: {
+                  kind: data.kind,
+                  label: data.label,
+                  artifact_id: data.artifact_id,
+                  definition_id: data.definition_id,
+                  definition_version: data.definition_version,
+                  params: data.params,
+                },
+              })),
+              edges: applicationDraft.edges.map(({ id, source, target }) => ({
+                id,
+                source,
+                target,
+              })),
+            }),
+          );
+      }
       body.append('expected_provider', 'gemini');
       if (config) body.append('expected_model', config.model);
-      if (turn) body.append('previous_turn_id', turn.id);
+      if (turn && turnProject.current === (project?.id ?? null))
+        body.append('previous_turn_id', turn.id);
       body.append(
         'answers',
         JSON.stringify(
@@ -435,7 +516,18 @@ export default function AgentWorkbench({
       );
       for (const item of attachments)
         body.append('files', item.file, item.file.name);
-      const next = await api<AgentChatReply>('/agent/chat', 'POST', body);
+      const next = await api<AgentChatReply>(
+        '/agent/chat',
+        'POST',
+        body,
+        controller.signal,
+      );
+      if (
+        controller.signal.aborted ||
+        conversationProject.current !== (project?.id ?? null)
+      )
+        return;
+      turnProject.current = project?.id ?? null;
       setTurn(next);
       setMessages((current) => [
         ...current,
@@ -445,6 +537,7 @@ export default function AgentWorkbench({
           text: next.message,
           hasPlan: !!next.plan,
           planId: next.plan?.id,
+          applicationPlanId: next.application_plan?.id,
           questions: next.questions,
         },
       ]);
@@ -452,19 +545,35 @@ export default function AgentWorkbench({
         setPlan(next.plan);
         setName(next.plan.project_name);
       }
+      if (next.application_plan) {
+        setApplicationPlan(next.application_plan);
+        setReplaceApplication(false);
+      }
     } catch (reason) {
+      if (
+        controller.signal.aborted ||
+        conversationProject.current !== (project?.id ?? null)
+      )
+        return;
       setMessages((current) => current.filter((item) => item.id !== sentId));
       setPrompt(message);
       setAttachments(attachments);
       setAnswers(answers);
       setError(errorMessage(reason));
     } finally {
-      unlock();
+      if (activeRequest.current === controller) {
+        activeRequest.current = null;
+        unlock();
+      }
     }
   }
   function reset() {
     if (busy) return;
     setPlan(null);
+    setApplicationPlan(null);
+    setApplicationPreviewOpen(false);
+    setReplaceApplication(false);
+    turnProject.current = null;
     setPreviewOpen(false);
     setOptionsOpen(false);
     setAnswers({});
@@ -477,6 +586,7 @@ export default function AgentWorkbench({
     setError('');
     setApplyError('');
     setApplied('');
+    setContextNotice('');
     for (const url of attachmentUrls.current) URL.revokeObjectURL(url);
     attachmentUrls.current.clear();
     setAttachments([]);
@@ -496,6 +606,31 @@ export default function AgentWorkbench({
       await onApply(plan, actualTarget, name.trim());
       setApplied('流程已套用');
       setPreviewOpen(false);
+    } catch (reason) {
+      setApplyError(errorMessage(reason));
+    } finally {
+      unlock();
+    }
+  }
+  async function applyApplication(confirmed = false) {
+    if (
+      !applicationPlan ||
+      disabled ||
+      hasAnswers ||
+      busy ||
+      applicationPlan.project_id !== project?.id
+    )
+      return;
+    if (applicationDraft?.nodes.length && !confirmed) {
+      setReplaceApplication(true);
+      return;
+    }
+    if (!lock('apply')) return;
+    setApplyError('');
+    try {
+      await onApplyApplication(applicationPlan);
+      setApplicationPreviewOpen(false);
+      setReplaceApplication(false);
     } catch (reason) {
       setApplyError(errorMessage(reason));
     } finally {
@@ -526,6 +661,15 @@ export default function AgentWorkbench({
           </div>
         </div>
         <div className="agent-header-actions">
+          {applicationPlan && (
+            <StudioButton
+              type="button"
+              className="secondary agent-preview-toggle"
+              onClick={() => setApplicationPreviewOpen(true)}
+            >
+              應用流程建議
+            </StudioButton>
+          )}
           {plan && (
             <StudioButton
               type="button"
@@ -546,6 +690,9 @@ export default function AgentWorkbench({
           </StudioButton>
         </div>
       </header>
+      {contextNotice && (
+        <output className="agent-muted">{contextNotice}</output>
+      )}
       <div className="agent-chat-window">
         <div
           className="agent-chat-log"
@@ -558,7 +705,7 @@ export default function AgentWorkbench({
             <span className="agent-chat-speaker">AI 檢測助理</span>
             <p>嗨！我是你的 AI 檢測助理。</p>
             <p>
-              從準備圖片、標註到訓練與檢測，都可以在這裡問我。我也能陪你一步步建立合適的流程。
+              從準備圖片、標註到訓練、檢測與應用，都可以在這裡問我。我也能利用目前專案的模型與自訂節點，組合產品分類、計數等應用流程。
             </p>
           </article>
           {!messages.length && (
@@ -627,6 +774,18 @@ export default function AgentWorkbench({
                   </StudioButton>
                 ) : (
                   <small>這份流程建議已更新。</small>
+                ))}
+              {message.applicationPlanId &&
+                (message.applicationPlanId === applicationPlan?.id ? (
+                  <StudioButton
+                    className="secondary agent-message-plan"
+                    type="button"
+                    onClick={() => setApplicationPreviewOpen(true)}
+                  >
+                    查看應用流程建議 <ArrowRight size={15} />
+                  </StudioButton>
+                ) : (
+                  <small>這份應用流程建議已更新。</small>
                 ))}
             </article>
           ))}
@@ -832,6 +991,171 @@ export default function AgentWorkbench({
           </small>
         </form>
       </div>
+      <Dialog
+        open={applicationPreviewOpen && !!applicationPlan}
+        onOpenChange={(open) => {
+          setApplicationPreviewOpen(open);
+          if (!open) setReplaceApplication(false);
+        }}
+      >
+        <DialogContent
+          className="agent-workbench agent-plan-dialog"
+          showCloseButton={false}
+        >
+          <DialogHeader className="agent-preview-header">
+            <div>
+              <DialogTitle>應用流程建議</DialogTitle>
+              <DialogDescription>
+                載入後可在 Application 畫布調整節點與參數，保存版本後到
+                Real-time 執行。
+              </DialogDescription>
+            </div>
+            <StudioButton
+              type="button"
+              className="secondary"
+              aria-label="關閉應用流程建議"
+              onClick={() => {
+                setApplicationPreviewOpen(false);
+                setReplaceApplication(false);
+              }}
+            >
+              <X size={18} />
+            </StudioButton>
+          </DialogHeader>
+          {applicationPlan && (
+            <div className="agent-result-column">
+              <div className="agent-plan-summary">
+                <h2>{applicationPlan.name}</h2>
+                <p>{applicationPlan.summary}</p>
+              </div>
+              <section
+                className="agent-flow-preview"
+                aria-label="Application 應用流程預覽"
+              >
+                <h3>
+                  Application · 應用{' '}
+                  <span>{applicationPlan.nodes.length} 個節點</span>
+                </h3>
+                <div className="agent-flow-chain">
+                  {applicationPlan.nodes.map((node, index) => (
+                    <div className="agent-flow-stage" key={node.id}>
+                      {index > 0 && (
+                        <ArrowDown
+                          className="agent-flow-arrow"
+                          size={15}
+                          aria-hidden
+                        />
+                      )}
+                      <span className="agent-flow-node agent-application-node">
+                        <span>
+                          <strong>
+                            {node.data.label || pipelineLabels[node.data.kind]}
+                          </strong>
+                          {node.data.artifact_id && (
+                            <small>模型：{node.data.artifact_id}</small>
+                          )}
+                          {['classifier', 'detector'].includes(
+                            node.data.kind,
+                          ) &&
+                            !node.data.artifact_id && (
+                              <small>尚需綁定模型</small>
+                            )}
+                          {node.data.definition_id && (
+                            <small>
+                              自訂節點：{node.data.definition_id} · v
+                              {node.data.definition_version}
+                            </small>
+                          )}
+                          {!!Object.keys(node.data.params).length && (
+                            <small>{JSON.stringify(node.data.params)}</small>
+                          )}
+                        </span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+              {(applicationPlan.warnings.length > 0 ||
+                applicationPlan.todos.length > 0 ||
+                !applicationPlan.ready) && (
+                <section className="agent-plan-details">
+                  <h3>執行前需確認</h3>
+                  {!applicationPlan.ready && (
+                    <p>
+                      這是待補齊設定的草稿，可先載入畫布，再完成模型或參數設定。
+                    </p>
+                  )}
+                  <ul>
+                    {[
+                      ...applicationPlan.warnings,
+                      ...applicationPlan.todos,
+                    ].map((item, index) => (
+                      <li key={index}>{item}</li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              <div className="agent-apply">
+                {applicationPlan.project_id !== project?.id && (
+                  <p role="alert">
+                    這份建議屬於另一個專案，請切回該專案或重新請 Agent 建立。
+                  </p>
+                )}
+                {hasAnswers && <p>請先送出尚未確認的回答，再載入應用畫布。</p>}
+                {applyError && (
+                  <p className="agent-error" role="alert">
+                    {applyError}
+                  </p>
+                )}
+                {replaceApplication ? (
+                  <>
+                    <p className="agent-replace-note">
+                      目前應用畫布已有節點。載入將取代畫布中的草稿；已保存的流程版本仍會保留。
+                    </p>
+                    <StudioButton
+                      type="button"
+                      className="secondary"
+                      disabled={busy}
+                      onClick={() => setReplaceApplication(false)}
+                    >
+                      保留目前草稿
+                    </StudioButton>
+                    <StudioButton
+                      type="button"
+                      className="primary"
+                      disabled={
+                        busy ||
+                        disabled ||
+                        hasAnswers ||
+                        applicationPlan.project_id !== project?.id
+                      }
+                      busy={pending === 'apply'}
+                      onClick={() => void applyApplication(true)}
+                    >
+                      取代草稿並載入
+                    </StudioButton>
+                  </>
+                ) : (
+                  <StudioButton
+                    type="button"
+                    className="primary"
+                    disabled={
+                      busy ||
+                      disabled ||
+                      hasAnswers ||
+                      applicationPlan.project_id !== project?.id
+                    }
+                    busy={pending === 'apply'}
+                    onClick={() => void applyApplication()}
+                  >
+                    載入應用畫布
+                  </StudioButton>
+                )}
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
       <Dialog open={previewOpen && !!plan} onOpenChange={setPreviewOpen}>
         <DialogContent
           className="agent-workbench agent-plan-dialog"

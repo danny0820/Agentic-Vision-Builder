@@ -48,3 +48,20 @@ Agent 收到固定版本的節點 ABI 說明、原圖像素座標、正規化線
 `required_checks` 可由使用者選擇跨線、去重計數或分類分流。指定後不能靠宣稱 `purpose=generic` 省略驗證；未指定時保留自由邏輯。預檢是防止常見生成錯誤的診斷，真正的程式隔離仍由 bubblewrap／seccomp、逾時及資料大小限制負責。
 
 實測結果記錄於[驗證紀錄](planning/2026-09-19-custom-logic-validation.md)。USB 相機仍需在展示工作站接上實體設備驗收。
+
+## 聊天直接建立 Application
+
+新增 `scripts/smoke_application_agent.py` 驗證目前聊天入口：實際呼叫已設定的 Agent，讓它依節點庫與模型目錄產生節點和連線，保存該草稿，再回放測試影片。腳本不預先提供完整流程。它複製先前訓練完成的測試 runtime 到新的目錄，保留原始實測紀錄與正式專案。
+
+此測試會將水果測試需求、模型 ID／類別、節點說明和參數結構送至 Agent 服務並消耗 API 額度；請在同意使用服務後執行。模型權重與測試影片只在本機使用。
+
+```bash
+source .venv312/bin/activate
+python scripts/smoke_application_agent.py \
+  --model-run-dir data/application-smoke-runs/20260919-real \
+  --run-dir data/application-smoke-runs/my-application-agent-run
+```
+
+`--run-dir` 必須是尚未存在的新目錄。查看 `agent-reply.json`、`application-flow.json`、`realtime-session.json` 及 `report.json`；`report.passed` 同時要求完整處理影片、總數正確及各類別計数正確。`tests/application-agent-browser.mjs` 另外驗證預覽、取代草稿確認、載入後保存、Real-time 選用，以及缺少模型／切換專案時的行為，其 API 回覆使用測試資料，不作為真實模型效果的證據。
+
+2026-09-21 實測：Gemini 3.5 Flash 經由 `/api/agent/chat` 產生 9 節點、8 條連線，正確引用偵測／分類模型及三個可編輯節點；保存後完整處理 36 影格，`total=3`，apple／banana／orange 各 1 件。紀錄位於忽略的 `data/application-smoke-runs/20260921-application-agent/`。影片仍是公開照片組成的測試序列，尚未以實體 USB 相機驗收。

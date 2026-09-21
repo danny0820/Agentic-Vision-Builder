@@ -111,11 +111,22 @@ def get_definition(api, definition_id, version):
     return validate_definition(json.loads(row['body']))
 
 
+def list_definitions(api):
+    with api.db() as connection:
+        rows = connection.execute('''SELECT v.body FROM custom_node_versions v
+            JOIN (SELECT id, MAX(version) AS version FROM custom_node_versions GROUP BY id) latest
+            ON v.id=latest.id AND v.version=latest.version ORDER BY v.rowid DESC''').fetchall()
+    return [json.loads(row['body']) for row in rows]
+
+
 def register(app, api):
+    from .application_nodes import seed_definitions
+
     with api.db() as connection:
         connection.execute('''CREATE TABLE IF NOT EXISTS custom_node_versions(
             id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL,
             PRIMARY KEY(id, version))''')
+        seed_definitions(connection)
 
     @app.get('/api/custom-nodes/runner')
     def status():
@@ -127,11 +138,7 @@ def register(app, api):
 
     @app.get('/api/custom-nodes')
     def definitions():
-        with api.db() as connection:
-            rows = connection.execute('''SELECT v.body FROM custom_node_versions v
-                JOIN (SELECT id, MAX(version) AS version FROM custom_node_versions GROUP BY id) latest
-                ON v.id=latest.id AND v.version=latest.version ORDER BY v.rowid DESC''').fetchall()
-        return [json.loads(row['body']) for row in rows]
+        return list_definitions(api)
 
     def save(body, definition_id=None):
         try:

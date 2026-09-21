@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -11,6 +11,8 @@ import {
   addEdge,
   applyNodeChanges,
   applyEdgeChanges,
+  useReactFlow,
+  useNodesInitialized,
   type Connection,
   type Edge,
   type NodeProps,
@@ -36,6 +38,17 @@ import {
 import StudioButton from '@/components/studio-button';
 import CustomNodeEditor from '@/components/custom-node-editor';
 import LineParameterEditor from '@/components/line-parameter-editor';
+import type { AgentApplicationPlan, ApplicationDraft } from '@/lib/agent';
+
+type PipelineWorkbenchProps = {
+  project: Project;
+  disabled?: boolean;
+  active?: boolean;
+  openCustomEditorSignal?: number;
+  applicationPlan?: AgentApplicationPlan | null;
+  onDraftChange?: (draft: ApplicationDraft) => void;
+  onOpenAgent?: () => void;
+};
 
 function PipelineNodeView({ data, selected }: NodeProps<PipelineNode>) {
   return (
@@ -161,12 +174,10 @@ function PipelineCanvas({
   disabled = false,
   active = true,
   openCustomEditorSignal = 0,
-}: {
-  project: Project;
-  disabled?: boolean;
-  active?: boolean;
-  openCustomEditorSignal?: number;
-}) {
+  applicationPlan,
+  onDraftChange,
+  onOpenAgent,
+}: PipelineWorkbenchProps) {
   const [nodes, setNodes] = useState<PipelineNode[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
   const [name, setName] = useState('我的檢測流程');
@@ -198,6 +209,46 @@ function PipelineCanvas({
   const referenceImage = project.images.find((image) => image.id === imageId);
   const issues = validatePipeline(nodes, edges);
   const locked = disabled || busy !== null;
+  const appliedPlanId = useRef<string | null>(null);
+  const pendingFit = useRef(false);
+  const { fitView } = useReactFlow();
+  const nodesInitialized = useNodesInitialized();
+
+  useEffect(() => {
+    if (
+      !applicationPlan ||
+      applicationPlan.project_id !== project.id ||
+      appliedPlanId.current === applicationPlan.id
+    )
+      return;
+    appliedPlanId.current = applicationPlan.id;
+    pendingFit.current = true;
+    setNodes(
+      applicationPlan.nodes.map((node) => ({ ...node, type: 'pipeline' })),
+    );
+    setEdges(applicationPlan.edges);
+    setName(applicationPlan.name);
+    setLoadedId('');
+    setSelectedId(null);
+    setDirty(true);
+    setPreview(null);
+    setShowValidation(!applicationPlan.ready);
+    setError('');
+    setNotice('已載入 Agent 建議，可調整節點、模型與參數，再保存流程版本。');
+  }, [applicationPlan, project.id]);
+
+  useEffect(() => {
+    if (!active || !nodesInitialized || !pendingFit.current) return;
+    const frame = requestAnimationFrame(() => {
+      pendingFit.current = false;
+      void fitView({ padding: 0.2 });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [active, nodesInitialized, nodes, fitView]);
+
+  useEffect(() => {
+    onDraftChange?.({ project_id: project.id, name, nodes, edges });
+  }, [project.id, name, nodes, edges, onDraftChange]);
 
   useEffect(() => {
     if (!active) return;
@@ -479,6 +530,16 @@ function PipelineCanvas({
           </p>
         </div>
         <div className="cf-row cf-wrap">
+          {onOpenAgent && (
+            <StudioButton
+              type="button"
+              className="secondary"
+              disabled={locked}
+              onClick={onOpenAgent}
+            >
+              <Bot size={15} /> 請 Agent 組合應用流程
+            </StudioButton>
+          )}
           <label className="cf-inline-label">
             流程名稱
             <input
@@ -932,12 +993,7 @@ function PipelineCanvas({
   );
 }
 
-export default function PipelineWorkbench(props: {
-  project: Project;
-  disabled?: boolean;
-  active?: boolean;
-  openCustomEditorSignal?: number;
-}) {
+export default function PipelineWorkbench(props: PipelineWorkbenchProps) {
   return (
     <ReactFlowProvider key={props.project.id}>
       <PipelineCanvas {...props} />
