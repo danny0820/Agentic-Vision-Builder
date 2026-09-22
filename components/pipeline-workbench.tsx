@@ -22,10 +22,13 @@ import { api, type Project, type TrainingArtifact } from '@/lib/inspection';
 import {
   errorText,
   isLine,
+  isDetectionRoi,
   pipelineDescriptions,
   pipelineLabels,
   schemaDefaults,
   reconcileParams,
+  upstreamClassifierId,
+  upstreamDetectionRoi,
   validatePipeline,
   type CustomDefinition,
   type FramePayload,
@@ -38,6 +41,9 @@ import {
 import StudioButton from '@/components/studio-button';
 import CustomNodeEditor from '@/components/custom-node-editor';
 import LineParameterEditor from '@/components/line-parameter-editor';
+import DetectionRoiEditor from '@/components/detection-roi-editor';
+import StructuredParameterField from '@/components/structured-parameter-field';
+import ClassificationRuleFields from '@/components/classification-rule-fields';
 import type { AgentApplicationPlan, ApplicationDraft } from '@/lib/agent';
 
 type PipelineWorkbenchProps = {
@@ -58,13 +64,11 @@ function PipelineNodeView({ data, selected }: NodeProps<PipelineNode>) {
       {data.kind !== 'input' && (
         <Handle type="target" position={Position.Left} />
       )}
-      <small>
-        {data.kind === 'custom_logic' ? 'PYTHON · 自訂邏輯' : '內建節點'}
-      </small>
+      <small>{data.kind === 'custom_logic' ? '自訂功能' : '內建節點'}</small>
       <strong>{data.label ?? pipelineLabels[data.kind]}</strong>
       <span>
         {data.kind === 'custom_logic'
-          ? `程式 v${data.definition_version ?? '—'} · 獨立狀態`
+          ? `版本 ${data.definition_version ?? '—'}`
           : pipelineDescriptions[data.kind]}
       </span>
       {data.kind !== 'result' && (
@@ -81,6 +85,14 @@ const json = (value: unknown) => JSON.stringify(value, null, 2);
 const builtinSchemas: Partial<
   Record<PipelineKind, Record<string, ParameterSchema>>
 > = {
+  detection_roi: {
+    roi: {
+      type: 'object',
+      format: 'detection_roi',
+      title: '檢測區域',
+      default: { x: 0, y: 0, w: 1, h: 1 },
+    },
+  },
   detector: {
     confidence: {
       type: 'number',
@@ -137,37 +149,6 @@ const builtinSchemas: Partial<
     },
   },
 };
-
-function ComplexParameter({
-  value,
-  onChange,
-}: {
-  value: unknown;
-  onChange: (value: unknown) => void;
-}) {
-  const [draft, setDraft] = useState(json(value ?? {}));
-  const [error, setError] = useState('');
-  return (
-    <>
-      <textarea
-        className="cf-code"
-        rows={4}
-        value={draft}
-        onChange={(event) => {
-          setDraft(event.target.value);
-          try {
-            const parsed: unknown = JSON.parse(event.target.value);
-            onChange(parsed);
-            setError('');
-          } catch {
-            setError('JSON 尚未完成；此參數仍保留上次有效值。');
-          }
-        }}
-      />
-      {error && <small className="cf-warning">{error}</small>}
-    </>
-  );
-}
 
 function PipelineCanvas({
   project,
@@ -518,6 +499,21 @@ function PipelineCanvas({
     definition?.params_schema.properties ??
     builtinSchemas[selected?.data.kind ?? 'input'] ??
     {};
+  const classificationRules =
+    selected?.data.kind === 'custom_logic' &&
+    fields.routes?.type === 'object' &&
+    fields.thresholds?.type === 'object' &&
+    fields.default_threshold?.type === 'number';
+  const classifierId = selected
+    ? upstreamClassifierId(nodes, edges, selected.id)
+    : undefined;
+  const modelClasses = artifacts.find(
+    (artifact) =>
+      artifact.id === classifierId && artifact.method === 'classifier',
+  )?.metadata.class_names;
+  const classNames = Array.isArray(modelClasses)
+    ? modelClasses.filter((name): name is string => typeof name === 'string')
+    : [];
 
   return (
     <section className="cf-workbench" aria-label="自由組合檢測流程">
@@ -525,8 +521,8 @@ function PipelineCanvas({
         <div>
           <h2>Application 應用流程</h2>
           <p>
-            從節點庫加入功能，再從接點拖曳連線。跨線、計數與分類判斷可自行編寫或請
-            Agent 建立。
+            從節點庫加入功能，再拖曳接點連線。也可以描述需求，讓 Agent
+            建立節點與流程。
           </p>
         </div>
         <div className="cf-row cf-wrap">
@@ -652,7 +648,7 @@ function PipelineCanvas({
           >
             <Code2 size={16} />
             <span>
-              新增自訂節點<small>手寫 Python／Agent 產生程式</small>
+              新增自訂節點<small>描述需求，讓 Agent 建立功能</small>
             </span>
           </button>
           {definitions
@@ -681,7 +677,7 @@ function PipelineCanvas({
             ))}
           {!definitions.length && (
             <p className="cf-hint">
-              建立的程式會出現在這裡，可重複加入不同實例。
+              建立的功能會出現在這裡，可重複加入流程使用。
             </p>
           )}
         </aside>
@@ -737,14 +733,15 @@ function PipelineCanvas({
             <>
               <h3>節點設定</h3>
               <p className="cf-hint">
-                點選畫布節點，設定模型、參數或編輯程式。
+                點選畫布節點，調整設定或讓 Agent 修改功能。
               </p>
             </>
           ) : (
             <>
-              <h3>{pipelineLabels[selected.data.kind]}</h3>
+              <h3>{definition?.name ?? pipelineLabels[selected.data.kind]}</h3>
               <p className="cf-hint">
-                {pipelineDescriptions[selected.data.kind]}
+                {definition?.description ??
+                  pipelineDescriptions[selected.data.kind]}
               </p>
               <fieldset disabled={locked} className="cf-fields">
                 <label>
@@ -793,99 +790,140 @@ function PipelineCanvas({
                     type="button"
                     onClick={() => void editSelectedDefinition()}
                   >
-                    <Bot size={14} /> 編輯程式／讓 Agent 修改
+                    <Bot size={14} /> 讓 Agent 修改功能
                   </button>
                 )}
-                {Object.entries(fields).map(([key, schema]) => {
-                  const value = selected.data.params[key] ?? schema.default;
-                  const change = (next: unknown) =>
-                    patchSelected({
-                      params: { ...selected.data.params, [key]: next },
-                    });
-                  return (
-                    <div className="cf-param" key={`${selected.id}-${key}`}>
-                      <label>
-                        {schema.title ?? key}
-                        {schema.description && (
-                          <small>{schema.description}</small>
+                {classificationRules && (
+                  <ClassificationRuleFields
+                    params={{
+                      ...schemaDefaults({ properties: fields }),
+                      ...selected.data.params,
+                    }}
+                    classNames={classNames}
+                    onChange={(params) => patchSelected({ params })}
+                  />
+                )}
+                {Object.entries(fields)
+                  .filter(
+                    ([key]) =>
+                      !classificationRules ||
+                      !['routes', 'thresholds', 'default_threshold'].includes(
+                        key,
+                      ),
+                  )
+                  .map(([key, schema]) => {
+                    const value = selected.data.params[key] ?? schema.default;
+                    const change = (next: unknown) =>
+                      patchSelected({
+                        params: { ...selected.data.params, [key]: next },
+                      });
+                    return (
+                      <div className="cf-param" key={`${selected.id}-${key}`}>
+                        <label>
+                          {schema.title ?? key}
+                          {schema.description && (
+                            <small>{schema.description}</small>
+                          )}
+                        </label>
+                        {selected.data.kind === 'detection_roi' &&
+                        key === 'roi' ? (
+                          <DetectionRoiEditor
+                            value={
+                              isDetectionRoi(value)
+                                ? value
+                                : { x: 0, y: 0, w: 1, h: 1 }
+                            }
+                            onChange={change}
+                            image={referenceImage}
+                            disabled={locked}
+                          />
+                        ) : schema.type === 'line' ||
+                          schema.format === 'line' ? (
+                          <LineParameterEditor
+                            value={
+                              isLine(value)
+                                ? value
+                                : { x1: 0.2, y1: 0.5, x2: 0.8, y2: 0.5 }
+                            }
+                            onChange={change}
+                            image={referenceImage}
+                            roi={upstreamDetectionRoi(
+                              nodes,
+                              edges,
+                              selected.id,
+                            )}
+                            directional={Boolean(fields.direction)}
+                            disabled={locked}
+                          />
+                        ) : schema.enum ? (
+                          <select
+                            aria-label={schema.title ?? key}
+                            value={
+                              ['string', 'number', 'boolean'].includes(
+                                typeof value,
+                              )
+                                ? String(value as string | number | boolean)
+                                : ''
+                            }
+                            onChange={(event) =>
+                              change(
+                                schema.enum?.find(
+                                  (item) => String(item) === event.target.value,
+                                ),
+                              )
+                            }
+                          >
+                            <option value="">請選擇</option>
+                            {schema.enum.map((item) => (
+                              <option key={String(item)} value={String(item)}>
+                                {String(item)}
+                              </option>
+                            ))}
+                          </select>
+                        ) : schema.type === 'boolean' ? (
+                          <input
+                            aria-label={schema.title ?? key}
+                            type="checkbox"
+                            checked={Boolean(value)}
+                            onChange={(event) => change(event.target.checked)}
+                          />
+                        ) : ['number', 'integer'].includes(
+                            schema.type ?? '',
+                          ) ? (
+                          <input
+                            aria-label={schema.title ?? key}
+                            type="number"
+                            min={schema.minimum}
+                            max={schema.maximum}
+                            step={schema.type === 'integer' ? 1 : 'any'}
+                            value={typeof value === 'number' ? value : ''}
+                            onChange={(event) =>
+                              change(
+                                event.target.value === ''
+                                  ? null
+                                  : Number(event.target.value),
+                              )
+                            }
+                          />
+                        ) : schema.type === 'object' ||
+                          schema.type === 'array' ? (
+                          <StructuredParameterField
+                            key={`${selected.id}-${key}-${selected.data.definition_version}`}
+                            value={value}
+                            schema={schema}
+                            label={schema.title ?? key}
+                            onChange={change}
+                          />
+                        ) : (
+                          <input
+                            aria-label={schema.title ?? key}
+                            value={typeof value === 'string' ? value : ''}
+                            onChange={(event) => change(event.target.value)}
+                          />
                         )}
-                      </label>
-                      {schema.type === 'line' || schema.format === 'line' ? (
-                        <LineParameterEditor
-                          value={
-                            isLine(value)
-                              ? value
-                              : { x1: 0.2, y1: 0.5, x2: 0.8, y2: 0.5 }
-                          }
-                          onChange={change}
-                          image={referenceImage}
-                          disabled={locked}
-                        />
-                      ) : schema.enum ? (
-                        <select
-                          aria-label={schema.title ?? key}
-                          value={
-                            ['string', 'number', 'boolean'].includes(
-                              typeof value,
-                            )
-                              ? String(value as string | number | boolean)
-                              : ''
-                          }
-                          onChange={(event) =>
-                            change(
-                              schema.enum?.find(
-                                (item) => String(item) === event.target.value,
-                              ),
-                            )
-                          }
-                        >
-                          <option value="">請選擇</option>
-                          {schema.enum.map((item) => (
-                            <option key={String(item)} value={String(item)}>
-                              {String(item)}
-                            </option>
-                          ))}
-                        </select>
-                      ) : schema.type === 'boolean' ? (
-                        <input
-                          aria-label={schema.title ?? key}
-                          type="checkbox"
-                          checked={Boolean(value)}
-                          onChange={(event) => change(event.target.checked)}
-                        />
-                      ) : ['number', 'integer'].includes(schema.type ?? '') ? (
-                        <input
-                          aria-label={schema.title ?? key}
-                          type="number"
-                          min={schema.minimum}
-                          max={schema.maximum}
-                          step={schema.type === 'integer' ? 1 : 'any'}
-                          value={typeof value === 'number' ? value : ''}
-                          onChange={(event) =>
-                            change(
-                              event.target.value === ''
-                                ? null
-                                : Number(event.target.value),
-                            )
-                          }
-                        />
-                      ) : schema.type === 'object' ||
-                        schema.type === 'array' ? (
-                        <ComplexParameter
-                          key={`${selected.id}-${key}-${selected.data.definition_version}`}
-                          value={value}
-                          onChange={change}
-                        />
-                      ) : (
-                        <input
-                          aria-label={schema.title ?? key}
-                          value={typeof value === 'string' ? value : ''}
-                          onChange={(event) => change(event.target.value)}
-                        />
-                      )}
-                    </div>
-                  );
-                })}
+                      </div>
+                    );
+                  })}
                 <button
                   type="button"
                   className="cf-danger"
@@ -937,8 +975,8 @@ function PipelineCanvas({
               <small className="cf-hint">先保存目前修改，再試跑。</small>
             )}
             {preview && (
-              <details open>
-                <summary>當次輸出資料</summary>
+              <details>
+                <summary>試跑資料（進階）</summary>
                 <pre>{json(preview)}</pre>
               </details>
             )}

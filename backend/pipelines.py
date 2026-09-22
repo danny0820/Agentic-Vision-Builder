@@ -27,7 +27,7 @@ def register(app, module):
 
 class NodeData(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    kind: Literal['input', 'detector', 'tracker', 'object_crop', 'preprocess', 'classifier', 'custom_logic', 'result']
+    kind: Literal['input', 'detection_roi', 'detector', 'tracker', 'object_crop', 'preprocess', 'classifier', 'custom_logic', 'result']
     label: str | None = Field(default=None, max_length=160)
     artifact_id: str | None = Field(default=None, max_length=128)
     definition_id: str | None = Field(default=None, max_length=128)

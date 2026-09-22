@@ -129,6 +129,75 @@ def run(payload, state, params):
 '''
 
 
+CONTACT_COUNT_SOURCE = '''import json
+import math
+
+
+def touches_box(line, box):
+    if (not isinstance(box, list) or len(box) != 4 or any(
+            isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) for value in box)
+            or box[0] >= box[2] or box[1] >= box[3]):
+        raise ValueError('bbox must be a finite rectangle with positive area')
+    # Clip the finite segment against both closed rectangle intervals. Keeping
+    # t in [0, 1] excludes the line extension and includes boundary/end touches.
+    enter, leave = 0.0, 1.0
+    for start, end, lower, upper in (
+            (line['x1'], line['x2'], box[0], box[2]),
+            (line['y1'], line['y2'], box[1], box[3])):
+        delta = end - start
+        if delta == 0:
+            if start < lower or start > upper:
+                return False
+            continue
+        first, last = (lower - start) / delta, (upper - start) / delta
+        enter, leave = max(enter, min(first, last)), min(leave, max(first, last))
+        if enter > leave:
+            return False
+    return True
+
+
+def run(payload, state, params):
+    frame = payload['frame']
+    epoch = frame['run_epoch']
+    if not isinstance(epoch, str) or not epoch:
+        raise ValueError('frame needs a nonempty run_epoch')
+    seen = dict(state.get('seen', {}))
+    total = state.get('total', 0)
+    by_class = dict(state.get('by_class', {}))
+    events, identities = [], set()
+    for obj in payload.get('objects', []):
+        identity = obj.get('track_id')
+        if isinstance(identity, bool) or not isinstance(identity, (str, int)) or identity == '':
+            continue
+        identity_key = json.dumps(identity, ensure_ascii=False)
+        if identity_key in identities:
+            raise ValueError('duplicate track_id in frame')
+        identities.add(identity_key)
+        if obj.get('observed') is not True:
+            continue
+        key = json.dumps([epoch, identity, params['line_id']], ensure_ascii=False)
+        if key in seen or not touches_box(params['line'], obj.get('bbox')):
+            continue
+        if len(seen) >= params['max_keys']:
+            raise ValueError('已達最多記錄產品數量；請重新開始檢測後再繼續計數')
+        label = obj.get('decision_label')
+        if not isinstance(label, str) or not label:
+            label = obj.get('label')
+        if not isinstance(label, str) or not label:
+            label = 'UNKNOWN'
+        seen[key] = True
+        total += 1
+        by_class[label] = by_class.get(label, 0) + 1
+        events.append({'type': 'line_contact', 'track_id': identity,
+                       'line_id': params['line_id'], 'run_epoch': epoch,
+                       'frame_id': frame['frame_id'], 'label': label})
+    metrics = {'total': total, 'by_class': by_class}
+    return {'outputs': {}, 'state': {'seen': seen, **metrics},
+            'events': events, 'metrics': metrics}
+'''
+
+
 CLASSIFICATION_SOURCE = '''import math
 
 
@@ -179,6 +248,8 @@ def standard_definitions():
     event = {'type': 'crossed', 'track_id': 'track-1', 'line_id': 'count-line',
              'run_epoch': 'example-epoch', 'frame_id': 2, 'direction': 'positive', 'label': 'product'}
     low_confidence = {**_object(50), 'classification': {'label': 'product', 'confidence': .4}}
+    contact_event = {'type': 'line_contact', 'track_id': 'track-1', 'line_id': 'count-line',
+                     'run_epoch': 'example-epoch', 'frame_id': 2, 'label': 'product'}
     return [
         {'id': 'application-line-crossing', 'name': '跨線事件判斷', 'purpose': 'crossing',
          'description': '可編輯的跨線判斷。接在 tracker 後方；需要依產品分類統計時，先接分類判斷。'
@@ -241,6 +312,37 @@ def standard_definitions():
                    {'payload': _frame(2, [low_confidence]),
                     'expected': {'outputs': {'objects': [{**low_confidence,
                         'decision_label': 'UNKNOWN', 'route': 'REVIEW'}]}}}]},
+        {'id': 'application-line-contact-count', 'name': '碰線計數', 'purpose': 'generic',
+         'description': '在畫面調整計數線的位置與長度，物件偵測框碰到有限線段就加一，不分方向。'
+                        '接在物件追蹤後方；若需要依分類統計，先接產品分類判斷。'
+                        '同一追蹤身份在同一條線只計算一次；停在線上或離開後再次碰線不重複。'
+                        '只計算實際觀測到的碰線，預測框、線段延長線或兩影格間跳過線都不補算。'
+                        '輸出總數與各類別數量，保留 UNKNOWN；重新開始檢測會重設。'
+                        '達到記錄上限會停止並顯示錯誤，不會刪除舊身份重算。',
+         'requirements': {'requires': ['tracking'], 'provides': ['count_metrics']},
+         'code': CONTACT_COUNT_SOURCE,
+         'params_schema': {'type': 'object', 'additionalProperties': False, 'properties': {
+             'line': {'type': 'object', 'format': 'line', 'title': '計數線',
+                      'description': '拖曳設定線段位置與長度；偵測框碰到線即計數，不分方向。',
+                      'properties': {name: {'type': 'number', 'minimum': 0, 'maximum': 1}
+                                     for name in ('x1', 'y1', 'x2', 'y2')},
+                      'required': ['x1', 'y1', 'x2', 'y2'], 'additionalProperties': False,
+                      'default': {'x1': .5, 'y1': .1, 'x2': .5, 'y2': .9}},
+             'line_id': {'type': 'string', 'title': '計數線名稱', 'minLength': 1,
+                         'maxLength': 120, 'default': 'count-line'},
+             'max_keys': {'type': 'integer', 'title': '最多記錄產品數量',
+                          'minimum': 1, 'maximum': 4096, 'default': 512}}},
+         'tests': [{'payload': _frame(1, [_object(40)]),
+                    'expected': {'events': [], 'metrics': {'total': 0, 'by_class': {}}}},
+                   {'payload': _frame(2, [_object(46)]),
+                    'expected': {'events': [contact_event],
+                                 'metrics': {'total': 1, 'by_class': {'product': 1}}}},
+                   {'payload': _frame(3, [_object(46)]),
+                    'expected': {'events': [], 'metrics': {'total': 1, 'by_class': {'product': 1}}}},
+                   {'payload': _frame(4, [_object(70)]),
+                    'expected': {'events': [], 'metrics': {'total': 1, 'by_class': {'product': 1}}}},
+                   {'payload': _frame(5, [_object(50)]),
+                    'expected': {'events': [], 'metrics': {'total': 1, 'by_class': {'product': 1}}}}]},
     ]
 
 

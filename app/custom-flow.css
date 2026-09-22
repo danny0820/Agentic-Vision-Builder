@@ -11,26 +11,6 @@
   border: 1px solid var(--border);
   border-radius: 6px;
 }
-.cf-required-checks {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  padding: 0;
-  border: 0;
-}
-.cf-editor .cf-required-checks label {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 7px;
-  margin: 4px 0;
-}
-.cf-editor .cf-required-checks input[type='checkbox'] {
-  width: 16px;
-  min-height: 16px;
-  height: 16px;
-  accent-color: var(--primary);
-}
 .custom-agent-entry p {
   color: var(--muted-foreground);
   font-size: 13px;
@@ -324,6 +304,54 @@
   display: grid;
   gap: 6px;
 }
+.cf-classification-rules,
+.cf-structured-fields,
+.cf-class-rule,
+.cf-structured-item,
+.cf-add-parameter {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.cf-classification-rules h4 {
+  margin: 0;
+  font-size: 14px;
+}
+.cf-structured-fields {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.cf-class-rule,
+.cf-structured-item {
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+}
+.cf-structured-item .cf-structured-item {
+  padding: 8px;
+}
+.cf-class-rule .cf-check-label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.cf-check-label input[type='checkbox'],
+.cf-structured-fields input[type='checkbox'] {
+  width: 16px;
+  min-height: 16px;
+  height: 16px;
+  accent-color: var(--primary);
+}
+.cf-advanced-editor {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+.cf-advanced-editor > summary {
+  color: var(--muted-foreground);
+}
 .cf-param input[type='checkbox'] {
   justify-self: start;
   width: 18px;
@@ -422,6 +450,7 @@
 .cf-line-stage {
   position: relative;
   width: 100%;
+  user-select: none;
   background: repeating-linear-gradient(
     45deg,
     #171b20,
@@ -444,8 +473,9 @@
 }
 .cf-line-coordinates {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 4px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
 }
 .cf-workbench .cf-line-coordinates input {
   padding: 5px 2px;

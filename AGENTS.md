@@ -5,7 +5,7 @@ InspectFlow AI is a local defect-inspection workstation with a React/TypeScript 
 - `app/` contains pages, layout, and global styles; `components/` contains inspection controls and reusable `ui/` primitives.
 - `lib/inspection.ts` defines frontend inspection types; `hooks/` and `lib/utils.ts` provide shared helpers. Static assets live in `public/`.
 - `backend/main.py` implements APIs and persistence; `contracts.py` validates workflows; `vision.py` and `supervised.py` implement inference.
-- `tests/` contains Python tests; `scripts/launch.py` starts local services. `docs/planning/` holds historical plans; use `README.md` and current code for implemented behavior.
+- `tests/` contains Python tests; `scripts/launch.py` starts local services. `docs/` contains current guides and the latest validation report; use `README.md` and current code for implemented behavior.
 - Runtime images, SQLite records, and caches live in ignored `data/`.
 
 ## Build, Test, and Development Commands

@@ -1,8 +1,10 @@
 """Select idle NVIDIA cards and pin supervised workers by physical UUID."""
 import csv
 import io
+import json
 import os
 import subprocess
+import sys
 
 
 def _query(option):
@@ -16,9 +18,28 @@ def _query(option):
 
 
 def _cuda_uuids():
-    import torch
-    return ['GPU-' + str(torch.cuda.get_device_properties(index).uuid).removeprefix('GPU-')
-            for index in range(torch.cuda.device_count())]
+    # Device-property queries initialize CUDA. Keep that context in a short-lived
+    # child, otherwise our next idle check mistakes the API itself for GPU work.
+    # Inherit both CUDA_VISIBLE_DEVICES and CUDA_DEVICE_ORDER: host ordinals alone
+    # do not establish the device order visible to this Python environment.
+    probe = (
+        'import json, torch; '
+        'print(json.dumps(["GPU-" + '
+        'str(torch.cuda.get_device_properties(i).uuid).removeprefix("GPU-") '
+        'for i in range(torch.cuda.device_count())]))'
+    )
+    try:
+        result = subprocess.run([sys.executable, '-c', probe],
+                                capture_output=True, text=True, check=True, timeout=10)
+        uuids = json.loads(result.stdout)
+        if (not isinstance(uuids, list)
+                or any(not isinstance(value, str) or not value.startswith('GPU-')
+                       or len(value) <= 4 for value in uuids)
+                or len(set(uuids)) != len(uuids)):
+            raise ValueError('Invalid CUDA UUID mapping')
+        return uuids
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise ValueError('無法確認 CUDA 可見裝置順序，請檢查 PyTorch 與 CUDA_VISIBLE_DEVICES 設定。') from exc
 
 
 def _idle_gpus():

@@ -153,6 +153,7 @@ def validated_plan(api, recipe, context):
             available.difference_update({'classification', 'decisions'})
             classifier = None
         supported = {'input': set(), 'result': set(), 'classifier': set(),
+                     'detection_roi': {'roi'},
                      'detector': {'confidence', 'iou'},
                      'tracker': {'max_missed', 'iou_threshold', 'max_distance'},
                      'object_crop': {'padding'}, 'preprocess': {'size'}}
@@ -208,17 +209,22 @@ def validated_plan(api, recipe, context):
 
 APPLICATION_RULES = '''
 你也能在同一段對話建立或調整 Application 應用流程。這項能力優先於先前僅訓練／檢測的限制。
-當對方要求相機、即時檢測、追蹤過線、累積數量、串接偵測後分類或應用流程，使用
+當對方要求相機、即時檢測、檢測 ROI、框碰線計數、追蹤過線、累積數量、串接偵測後分類或應用流程，使用
 application_recipe；recipe 留 null。一般操作問答兩者都留 null，不要重建流程。
 application 由伺服器提供所選專案、實際可用模型、可編輯自訂節點及目前應用畫布。
 application=null 時先請對方選擇專案，不可假裝有模型或已經建立完成。
 application_recipe 明確提供 name、summary、nodes、edges、warnings、todos；你決定每個節點及連線，
 不是選擇計數或分類模板。不得產生 Python、shell、模型路徑或 definition_snapshot。
-每個 node 含唯一 id、data；data.kind 僅 input/detector/tracker/object_crop/preprocess/classifier/custom_logic/result，
+每個 node 含唯一 id、data；data.kind 僅 input/detection_roi/detector/tracker/object_crop/preprocess/classifier/custom_logic/result，
 data.params 是物件。位置可省略，由系統依連線排列。每個 edge 含唯一 id、source、target。
 所有節點必須連成一條 input 開頭、result 結尾的完整線性路徑；不可有孤立、分支或循環。
 最多一個 detector、一個 tracker、一個 object_crop；tracker/object_crop 需要上游 detector；
 偵測後要 classifier 或 preprocess，必須先 object_crop。整張影像分類可 input→classifier→判斷→result。
+需要限定畫面中的檢測區域時加入 detection_roi，參數 roi 為正規化 0..1 的 {x,y,w,h} 矩形，
+x/y 是左上角，w/h 必須大於 0，且 x+w、y+h 不超過 1；未指定時預設全畫面。
+每條流程最多一個 detection_roi，必須在 detector、preprocess、classifier 之前，且下游必須有 detector。
+它會真正裁出 ROI 像素供偵測器使用，區域外不送入模型；偵測框、追蹤與計數線仍使用原始畫面座標。
+使用者只需在參考影像框選區域，不要要求使用者輸入 JSON 或自己換算座標；未指定位置時提醒在畫布調整。
 detector 參數 confidence(0..1，預設0.25)、iou(0..1，預設0.7)；tracker 參數 max_missed(0..300，預設8)、
 iou_threshold(0..1，預設0.1)、max_distance(0..1，預設0.15)；object_crop 的 padding(0..1，預設0)。
 preprocess 的 size(整數16..2048)；通常沿用模型訓練設定，沒有必要不要加入。
@@ -226,13 +232,20 @@ detector/classifier 各自引用 models 的同類型 artifact_id；不可發明 
 如果沒有模型仍可產生可編輯的草稿但省略 artifact_id，明確說明要先訓練／匯入模型，不能宣稱可以執行。
 custom_logic 僅引用 custom_nodes 的 definition_id=id 與 definition_version=version；依 params_schema 給參數。
 沿用 current_flow 與 previous_application_recipe 已確認的模型、線段、門檻及需求，依新指示調整。
-過線累計通常需 detector→tracker→跨線自訂節點→去重計數自訂節點；遵守 requirements.requires/provides。
-若同時逐件分類，在 tracker 後插入 object_crop→classifier→分類判斷，再跨線與計數，讓事件攜帶判斷後的類別。
+依使用者要求與 custom_nodes 的 description、requirements.requires/provides 選擇及連接節點。
+「框碰到線就加一」使用具 tracking 需求、直接提供 count_metrics 的碰線計數節點；
+它判斷偵測框是否接觸有限線段，同一執行階段同一 track_id 對同一條線只計一次，第一次出現就碰線也算。
+此規則不需要物件中心穿越，不可用中心跨線事件節點替代；停在線上多個影格不重複計數。
+只有明確要求中心從一側穿越至另一側或方向篩選時，才組合跨線自訂節點及去重計數自訂節點。
+若同時逐件分類，在 tracker 後安排 object_crop→classifier→分類判斷，然後再碰線計數或跨線與計數，
+讓累積數量帶有判斷後的類別。依需求自由組合，不要強制使用一套固定流程。
 分類判斷 routes 必須依分類模型真實 class_names 設定（未指定分流通道時可類別名映射到同名通道），
 thresholds/default_threshold 依需求設定；低信心及未配置類別保留 UNKNOWN／REVIEW，不能當成合格。
-count line 為正規化 0..1 端點。未指定位置時可暫用垂直中央線，提醒載入畫布後在參考影像調整。
+count line 為正規化 0..1 端點，兩端點決定線的位置、角度與長度；只計有限線段，延長線不算。
+未指定位置時可暫用 ROI 內的垂直中央線，提醒載入畫布後在參考影像拖曳兩端點調整。
 計數線只在 Application 畫布的節點參數／參考影像編輯；Real-time 只載入已保存流程運行，不提供畫線修改。
-positive 表示有向線 cross(B-A,P-A) 由負變正，negative 反向，both 為雙向；未指定方向用 both。
+僅跨線判斷的 direction 有 positive（有向線 cross(B-A,P-A) 由負變正）、negative（反向）、both（雙向）；
+未指定方向用 both。碰線計數沒有方向參數，也不需要再串接只接收 crossed 事件的去重計數節點。
 影格中的物件數不等於累積通過數，不得以 detector 的數量代替去重計數。
 自訂節點可在節點庫編輯或由專用 Agent 生成；聊天這裡只組合已保存的節點。
 缺少所需判斷節點時說明需先建立並保存，不要發明不存在的 definition_id。

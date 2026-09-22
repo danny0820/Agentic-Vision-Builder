@@ -65,7 +65,18 @@ function Fixture() {
         onInference={() => {}}
         onBusyChange={setBusy}
       />
-      <button onClick={() => setSelectedAugment('crop')}>設定 ROI</button>
+      <button
+        onClick={() => {
+          if (!project.workflow.nodes.some((node) => node.data.kind === 'crop'))
+            setProject({
+              ...project,
+              workflow: insertWorkflowNode(project.workflow, 'crop', 'crop'),
+            });
+          setSelectedAugment('crop');
+        }}
+      >
+        設定 ROI
+      </button>
       <section aria-label="資料擴增節點">
         {availableNodeGroups(method, 'train', project.workflow)
           .flatMap((group) => group.kinds)

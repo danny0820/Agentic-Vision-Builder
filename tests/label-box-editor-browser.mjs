@@ -14,7 +14,7 @@ const server = await createServer({
   root,
   plugins: [react()],
   resolve: { alias: { '@': root } },
-  server: { host: '127.0.0.1', port: 0 },
+  server: { host: '127.0.0.1', port: 0, watch: null },
 });
 await server.listen();
 const browser = await chromium.launch({ headless: true });

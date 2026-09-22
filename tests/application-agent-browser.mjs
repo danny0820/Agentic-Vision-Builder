@@ -87,7 +87,34 @@ const definitions = [5, 6, 7].map((index) => ({
   name: ['分類判斷', '跨線判斷', '去重計數'][index - 5],
   description: 'Fixture node',
   code: '',
-  params_schema: { type: 'object', properties: {} },
+  params_schema: {
+    type: 'object',
+    properties:
+      index === 5
+        ? {
+            routes: { type: 'object', title: '產品類別 → 路由', default: {} },
+            thresholds: {
+              type: 'object',
+              title: '各類別信心門檻',
+              default: {},
+            },
+            default_threshold: {
+              type: 'number',
+              title: '預設信心門檻',
+              default: 0.8,
+              minimum: 0,
+              maximum: 1,
+            },
+            options: { type: 'object', title: '補充設定', default: {} },
+            tags: {
+              type: 'array',
+              title: '標籤清單',
+              default: [],
+              items: { type: 'string' },
+            },
+          }
+        : {},
+  },
   output_schema: {},
   initial_state: {},
   tests: [],
@@ -146,7 +173,11 @@ try {
         method,
         status: 'ready',
         created: 1,
-        metadata: { name: method },
+        metadata: {
+          name: method,
+          class_names:
+            method === 'classifier' ? ['apple', 'banana'] : ['product'],
+        },
       }));
     else if (path === `/api/projects/${project.id}/pipelines`) {
       if (request.method() === 'POST')
@@ -257,9 +288,86 @@ try {
     0,
     'loading a proposal leaves it editable and unsaved',
   );
+  // Classification settings are usable without typing JSON; stored ABI stays unchanged.
+  await page.locator('.react-flow__node[data-id="app-5"]').click();
+  const inspector = page.getByRole('complementary', { name: '節點設定' });
+  await inspector.getByRole('button', { name: '使用模型類別' }).click();
+  await inspector
+    .getByRole('textbox', { name: 'apple 分流名稱' })
+    .fill('A 通道');
+  await inspector
+    .getByRole('spinbutton', { name: 'apple 信心門檻（%）' })
+    .fill('92');
+  await inspector
+    .getByRole('spinbutton', { name: '預設信心門檻（%）' })
+    .fill('75');
+  await inspector.getByRole('checkbox', { name: '啟用 banana 分流' }).uncheck();
+  if (process.env.APPLICATION_AGENT_SCREENSHOT_PREFIX)
+    await inspector.screenshot({
+      path: `${process.env.APPLICATION_AGENT_SCREENSHOT_PREFIX}-settings.png`,
+    });
+  const options = inspector.getByRole('group', {
+    name: '補充設定',
+    exact: true,
+  });
+  await options
+    .getByRole('textbox', { name: '補充設定 新項目名稱' })
+    .fill('檢查次數');
+  await options
+    .getByRole('combobox', { name: '補充設定 新項目類型' })
+    .selectOption('number');
+  await options.getByRole('button', { name: '新增項目', exact: true }).click();
+  await options
+    .getByRole('spinbutton', { name: '補充設定 檢查次數', exact: true })
+    .fill('');
+  assert.equal(
+    await options
+      .getByRole('spinbutton', { name: '補充設定 檢查次數', exact: true })
+      .count(),
+    1,
+    'clearing an untyped number keeps its numeric control',
+  );
+  await options
+    .getByRole('spinbutton', { name: '補充設定 檢查次數', exact: true })
+    .fill('3');
+  await options
+    .getByRole('textbox', { name: '補充設定 新項目名稱' })
+    .fill('檢查次數');
+  await options.getByRole('button', { name: '新增項目', exact: true }).click();
+  await options.getByRole('alert').waitFor();
+  assert.equal(
+    await options
+      .getByRole('spinbutton', { name: '補充設定 檢查次數', exact: true })
+      .inputValue(),
+    '3',
+  );
+  const tags = inspector.getByRole('group', { name: '標籤清單', exact: true });
+  await tags.getByRole('button', { name: '新增清單項目' }).click();
+  await tags.getByRole('textbox', { name: '標籤清單 項目 1' }).fill('fragile');
+  await tags.getByRole('button', { name: '新增清單項目' }).click();
+  await tags
+    .getByRole('textbox', { name: '標籤清單 項目 2' })
+    .fill('remove-me');
+  await tags.getByRole('button', { name: '刪除 標籤清單 項目 2' }).click();
+  assert.equal(await inspector.locator('textarea:visible').count(), 0);
+  await page.locator('.react-flow__node[data-id="app-7"]').click();
+  await page.locator('.react-flow__node[data-id="app-5"]').click();
+  assert.equal(
+    await inspector
+      .getByRole('textbox', { name: 'apple 分流名稱' })
+      .inputValue(),
+    'A 通道',
+  );
   await page.getByRole('button', { name: '保存流程版本', exact: true }).click();
   await page.getByText(/已保存「產品分類與跨線計數」/).waitFor();
   assert.equal(pipelines[0].nodes[7].data.definition_id, 'logic-7');
+  assert.deepEqual(pipelines[0].nodes[5].data.params, {
+    routes: { apple: 'A 通道' },
+    thresholds: { apple: 0.92 },
+    default_threshold: 0.75,
+    options: { 檢查次數: 3 },
+    tags: ['fragile'],
+  });
   await page.getByRole('tab', { name: 'Real-time 檢測', exact: true }).click();
   await page
     .getByRole('option', { name: '產品分類與跨線計數 · v1' })

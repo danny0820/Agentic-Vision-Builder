@@ -1045,7 +1045,7 @@ function Studio() {
               }}
             >
               <Sparkles size={16} />
-              請 Agent 建立自訂 Python 節點
+              請 Agent 建立自訂功能節點
             </StudioButton>
           </div>
           <AgentWorkbench

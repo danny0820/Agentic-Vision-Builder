@@ -1,13 +1,12 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Bot, Code2, Play, Save, X } from 'lucide-react';
+import { Bot, Play, Save, X } from 'lucide-react';
 import StudioButton from '@/components/studio-button';
 import { api } from '@/lib/inspection';
 import {
   errorText,
   type AgentNodeReply,
-  type AgentRequiredCheck,
   type CustomDefinition,
   type CustomTestResult,
   type JsonObject,
@@ -73,9 +72,6 @@ export default function CustomNodeEditor({
   const [tests, setTests] = useState(JSON.stringify(initial.tests, null, 2));
   const [testParams, setTestParams] = useState('{}');
   const [prompt, setPrompt] = useState('');
-  const [requiredChecks, setRequiredChecks] = useState<AgentRequiredCheck[]>(
-    [],
-  );
   const [sample, setSample] = useState(
     JSON.stringify(upstreamSample ?? {}, null, 2),
   );
@@ -153,7 +149,6 @@ export default function CustomNodeEditor({
         'POST',
         {
           prompt,
-          required_checks: requiredChecks,
           current_flow: currentFlow,
           upstream_sample: objectJson(sample, '上游資料'),
           definition:
@@ -178,7 +173,10 @@ export default function CustomNodeEditor({
     setTestResult(null);
     try {
       const draft = readDefinition();
-      if (!draft.tests.length) throw new Error('請先提供至少一筆測試案例。');
+      if (!draft.tests.length)
+        throw new Error(
+          '這個節點尚未有測試，請在上方描述需求，讓 Agent 建立測試。',
+        );
       const response = await api<CustomTestResult>(
         '/custom-nodes/test',
         'POST',
@@ -225,14 +223,14 @@ export default function CustomNodeEditor({
     <section
       ref={editorRef}
       className="cf-editor"
-      aria-label="自訂 Python 節點編輯器"
+      aria-label="自訂功能節點編輯器"
     >
       <header className="cf-row cf-between">
         <div>
           <h3>
-            <Code2 size={18} /> 自訂 Python 節點
+            <Bot size={18} /> 自訂功能節點
           </h3>
-          <p>自行撰寫或請 Agent 產生程式，保存後加入畫布拉線使用。</p>
+          <p>用文字描述需要的功能，讓 Agent 建立並測試，保存後即可加入流程。</p>
         </div>
         <button
           type="button"
@@ -252,59 +250,21 @@ export default function CustomNodeEditor({
           id="custom-agent-prompt"
           value={prompt}
           onChange={(event) => setPrompt(event.target.value)}
-          placeholder="描述上游資料、你要的判斷、應保留的狀態與輸出。Agent 會產生可編輯的 Python 程式。"
+          placeholder="例如：產品從左往右通過計數線時加 1，同一件產品不要重複計算，並顯示各類產品的累計數量。"
           rows={3}
           disabled={busy !== null}
         />
-        <details>
-          <summary>提供上游輸出範例（JSON）</summary>
-          <textarea
-            aria-label="Agent 上游資料範例"
-            className="cf-code"
-            value={sample}
-            onChange={(event) => setSample(event.target.value)}
-            rows={5}
-          />
-        </details>
-        <details>
-          <summary>指定獨立驗收項目（選填）</summary>
-          <p className="cf-hint">
-            選擇需要額外驗證的行為；Agent
-            仍會依需求撰寫程式。未選擇時可建立一般自訂邏輯。
-          </p>
-          <fieldset className="cf-required-checks" disabled={busy !== null}>
-            <legend className="sr-only">Agent 獨立驗收項目</legend>
-            {(
-              [
-                ['crossing', '跨線事件判斷'],
-                ['count', '去重產品計數'],
-                ['classification', '產品分類決策'],
-              ] as const
-            ).map(([value, label]) => (
-              <label key={value}>
-                <input
-                  type="checkbox"
-                  checked={requiredChecks.includes(value)}
-                  onChange={(event) =>
-                    setRequiredChecks((current) =>
-                      event.target.checked
-                        ? [...current, value]
-                        : current.filter((item) => item !== value),
-                    )
-                  }
-                />
-                {label}
-              </label>
-            ))}
-          </fieldset>
-        </details>
+        <p className="cf-hint">
+          目前流程與可用的試跑資料會自動提供給 Agent，建立後會自動測試。
+        </p>
         <StudioButton
           type="button"
           onClick={() => void generate()}
           busy={busy === 'agent'}
           disabled={busy !== null || !prompt.trim()}
         >
-          <Bot size={15} /> 產生／修改程式
+          <Bot size={15} />{' '}
+          {busy === 'agent' ? '正在建立並測試…' : '建立／修改功能'}
         </StudioButton>
         {agentReply && (
           <div className="cf-agent-reply">
@@ -313,7 +273,7 @@ export default function CustomNodeEditor({
               {agentReply.provider} · {agentReply.model} ·{' '}
               {agentReply.passed
                 ? '生成後測試通過'
-                : '測試尚未通過，請檢查結果'}
+                : '尚未通過測試，可以補充需求後請 Agent 修改'}
             </small>
             <div className="cf-row cf-wrap">
               {agentReply.definitions.map((candidate, index) => (
@@ -327,7 +287,7 @@ export default function CustomNodeEditor({
               ))}
             </div>
             <details>
-              <summary>查看 Agent 測試結果</summary>
+              <summary>測試詳細資料（進階）</summary>
               <pre>{JSON.stringify(agentReply.tests, null, 2)}</pre>
             </details>
             {!agentReply.passed &&
@@ -335,7 +295,7 @@ export default function CustomNodeEditor({
                 agentReply.drafts?.length || agentReply.diagnostics?.length,
               ) && (
                 <details>
-                  <summary>查看保留的草稿與修正紀錄</summary>
+                  <summary>修正紀錄（進階）</summary>
                   <pre>
                     {JSON.stringify(
                       {
@@ -377,98 +337,115 @@ export default function CustomNodeEditor({
             }
           />
         </label>
-        <label>
-          Python 程式
-          <textarea
-            className="cf-code cf-source"
-            value={definition.code}
-            onChange={(event) => {
-              setDefinition({ ...definition, code: event.target.value });
-              setTestResult(null);
-            }}
-            spellCheck={false}
-            rows={14}
-          />
-        </label>
-        <p className="cf-hint">
-          <code>run(payload, state, params)</code> 回傳{' '}
-          <code>outputs、state、events、metrics</code>。state
-          每個執行工作、每個節點獨立；events 僅代表當次影格；metrics
-          是累積結果的快照。
-        </p>
-        <details>
-          <summary>輸入、參數與輸出 schema、初始狀態</summary>
-          <label>
-            輸入 payload schema
-            <textarea
-              className="cf-code"
-              value={inputSchema}
-              onChange={(event) => setInputSchema(event.target.value)}
-              rows={5}
-            />
-          </label>
-          <label>
-            參數 schema（JSON Schema；line 支援畫線）
-            <textarea
-              className="cf-code"
-              value={paramsSchema}
-              onChange={(event) => setParamsSchema(event.target.value)}
-              rows={8}
-            />
-          </label>
-          <label>
-            輸出 schema
-            <textarea
-              className="cf-code"
-              value={outputSchema}
-              onChange={(event) => setOutputSchema(event.target.value)}
-              rows={5}
-            />
-          </label>
-          <label>
-            初始狀態
-            <textarea
-              className="cf-code"
-              value={initialState}
-              onChange={(event) => setInitialState(event.target.value)}
-              rows={4}
-            />
-          </label>
-        </details>
-        <details open>
-          <summary>連續影格測試</summary>
+        <details className="cf-advanced-editor">
+          <summary>進階編輯（程式與資料）</summary>
           <p className="cf-hint">
-            每筆使用{' '}
-            {`{"payload": {...}, "expected": {"outputs": {...}, "events": [...], "metrics": {...}}}`}
-            ；expected 可只指定需要核對的欄位。案例依序執行並保留 state。
+            一般使用不需修改此區。你也可以在上方描述需求，請 Agent 協助調整。
           </p>
           <label>
-            測試案例 JSON
+            Python 程式
             <textarea
-              className="cf-code"
-              value={tests}
+              className="cf-code cf-source"
+              value={definition.code}
               onChange={(event) => {
-                setTests(event.target.value);
+                setDefinition({ ...definition, code: event.target.value });
                 setTestResult(null);
               }}
-              rows={7}
+              spellCheck={false}
+              rows={14}
             />
           </label>
-          <label>
-            測試用參數 JSON
+          <p className="cf-hint">
+            <code>run(payload, state, params)</code> 回傳{' '}
+            <code>outputs、state、events、metrics</code>。state
+            每個執行工作、每個節點獨立；events 僅代表當次影格；metrics
+            是累積結果的快照。
+          </p>
+          <details>
+            <summary>輸入、參數與輸出 schema、初始狀態</summary>
+            <label>
+              輸入 payload schema
+              <textarea
+                className="cf-code"
+                value={inputSchema}
+                onChange={(event) => setInputSchema(event.target.value)}
+                rows={5}
+              />
+            </label>
+            <label>
+              參數 schema（JSON Schema；line 支援畫線）
+              <textarea
+                className="cf-code"
+                value={paramsSchema}
+                onChange={(event) => setParamsSchema(event.target.value)}
+                rows={8}
+              />
+            </label>
+            <label>
+              輸出 schema
+              <textarea
+                className="cf-code"
+                value={outputSchema}
+                onChange={(event) => setOutputSchema(event.target.value)}
+                rows={5}
+              />
+            </label>
+            <label>
+              初始狀態
+              <textarea
+                className="cf-code"
+                value={initialState}
+                onChange={(event) => setInitialState(event.target.value)}
+                rows={4}
+              />
+            </label>
+          </details>
+          <details>
+            <summary>連續影格測試</summary>
+            <p className="cf-hint">
+              每筆使用{' '}
+              {`{"payload": {...}, "expected": {"outputs": {...}, "events": [...], "metrics": {...}}}`}
+              ；expected 可只指定需要核對的欄位。案例依序執行並保留 state。
+            </p>
+            <label>
+              測試案例 JSON
+              <textarea
+                className="cf-code"
+                value={tests}
+                onChange={(event) => {
+                  setTests(event.target.value);
+                  setTestResult(null);
+                }}
+                rows={7}
+              />
+            </label>
+            <label>
+              測試用參數 JSON
+              <textarea
+                className="cf-code"
+                value={testParams}
+                onChange={(event) => setTestParams(event.target.value)}
+                rows={3}
+              />
+            </label>
+          </details>
+          <details>
+            <summary>提供其他試跑資料</summary>
             <textarea
+              aria-label="Agent 上游資料範例"
               className="cf-code"
-              value={testParams}
-              onChange={(event) => setTestParams(event.target.value)}
-              rows={3}
+              value={sample}
+              onChange={(event) => setSample(event.target.value)}
+              rows={5}
             />
-          </label>
+          </details>
         </details>
       </fieldset>
       {runner && (
         <p className={runner.ready ? 'cf-hint' : 'cf-warning'}>
-          {runner.ready ? '隔離執行器已就緒' : '隔離執行器尚未就緒'}：
-          {runner.detail}
+          {runner.ready
+            ? '節點執行環境已就緒'
+            : '節點執行環境尚未就緒，請聯絡系統管理員。'}
         </p>
       )}
       {testResult && (
@@ -476,8 +453,8 @@ export default function CustomNodeEditor({
           <strong>{testResult.passed ? '測試通過' : '測試未通過'}</strong> ·{' '}
           {testResult.elapsed_ms?.toFixed(1) ?? '—'} ms
           {testResult.error && <p>{testResult.error}</p>}
-          <details open>
-            <summary>逐筆輸出</summary>
+          <details>
+            <summary>測試詳細資料（進階）</summary>
             <pre>{JSON.stringify(testResult.results, null, 2)}</pre>
           </details>
         </output>
@@ -509,7 +486,7 @@ export default function CustomNodeEditor({
           busy={busy === 'test'}
           disabled={busy !== null || runner?.ready === false}
         >
-          <Play size={15} /> 執行測試
+          <Play size={15} /> 重新測試功能
         </StudioButton>
         <StudioButton
           type="button"

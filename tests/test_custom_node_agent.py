@@ -26,6 +26,7 @@ def generated(code=None):
             'tests': [{'payload': {'objects': [{}, {}]},
                        'expected': {'outputs': {'value': 6}}}],
             'purpose': 'generic',
+            'requirements': {'requires': [], 'provides': []},
         }],
     }
 
@@ -66,6 +67,59 @@ def test_agent_generates_real_source_and_executes_sequence(generated_api):
     assert calls[0]['available_models'] == []
     assert calls[0]['max_output_tokens'] == 32768
     assert result['definitions'][0].get('id') in (None, '')
+
+
+def test_generated_node_without_capability_metadata_is_repaired(generated_api):
+    client, pid, calls, replies = generated_api
+    incomplete = generated()
+    incomplete['definitions'][0].pop('requirements')
+    replies.extend([incomplete, generated()])
+    result = good(client.post(f'/api/projects/{pid}/custom-node-agent', json={
+        'prompt': '建立統計節點'}))
+    assert result['passed'] is True, result
+    assert len(calls) == 2
+    assert 'requirements' in calls[1]['repair']['errors'][0]
+    assert result['definitions'][0]['requirements'] == {'requires': [], 'provides': []}
+
+
+def test_generated_generic_contact_keeps_capabilities_when_saved(generated_api):
+    from backend.application_nodes import standard_definitions
+    from backend.application_agent import catalog
+    client, pid, _, replies = generated_api
+    contact = next(d for d in standard_definitions()
+                   if d['id'] == 'application-line-contact-count')
+    contact = {key: value for key, value in contact.items() if key != 'id'}
+    replies.append({'explanation': '追蹤產品後，偵測框碰線即計數。', 'definitions': [contact]})
+    result = good(client.post(f'/api/projects/{pid}/custom-node-agent', json={
+        'prompt': '偵測框碰線就加一，同一產品只計算一次'}))
+    assert result['passed'] is True, result
+    generated_node = result['definitions'][0]
+    assert generated_node['generation_purpose'] == 'generic'
+    with TestClient(api.app) as project_client:
+        saved = good(project_client.post('/api/custom-nodes', json=generated_node))
+        restored = good(project_client.get(f'/api/custom-nodes/{saved["id"]}/versions/1'))
+    assert restored['requirements'] == {
+        'requires': ['tracking'], 'provides': ['count_metrics']}
+    public = next(d for d in catalog(api, pid)['custom_nodes'] if d['id'] == saved['id'])
+    assert public['purpose'] == 'generic'
+    assert public['requirements'] == restored['requirements']
+
+
+@pytest.mark.parametrize('requirements', [
+    None, [], {}, {'requires': 'tracking', 'provides': []},
+    {'requires': ['tracking'], 'provides': [], 'extra': []},
+    {'requires': [None], 'provides': []},
+    {'requires': [''], 'provides': []},
+    {'requires': [' '], 'provides': []},
+    {'requires': ['x' * 65], 'provides': []},
+    {'requires': [f'capability-{i}' for i in range(17)], 'provides': []},
+])
+def test_saved_custom_node_rejects_malformed_or_unbounded_capabilities(requirements):
+    from backend.custom_nodes import validate_definition
+    definition = generated()['definitions'][0]
+    definition['requirements'] = requirements
+    with pytest.raises(ValueError, match='requirements'):
+        validate_definition(definition)
 
 
 def test_invalid_python_is_repaired_with_failure_feedback(generated_api):

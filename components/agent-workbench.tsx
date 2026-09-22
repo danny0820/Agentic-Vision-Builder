@@ -1067,7 +1067,12 @@ export default function AgentWorkbench({
                             </small>
                           )}
                           {!!Object.keys(node.data.params).length && (
-                            <small>{JSON.stringify(node.data.params)}</small>
+                            <details>
+                              <summary>詳細參數（進階）</summary>
+                              <pre>
+                                {JSON.stringify(node.data.params, null, 2)}
+                              </pre>
+                            </details>
                           )}
                         </span>
                       </span>

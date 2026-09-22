@@ -82,6 +82,52 @@ def test_chat_binds_real_models_and_saved_custom_nodes_then_pipeline_can_save(ag
     assert 'code' not in context['custom_nodes'][0]
 
 
+def test_chat_can_save_roi_and_contact_count_using_catalog_capabilities(agent):
+    client, projects, _, calls, responses = agent
+    pid = project(projects)
+    model = artifact(pid)
+    from backend.application_nodes import standard_definitions
+    contact = next(d for d in standard_definitions()
+                   if d['id'] == 'application-line-contact-count')
+    definition = good(projects.post('/api/custom-nodes', json=contact))
+    suggested = proposal('input', 'detection_roi', 'detector', 'tracker',
+                         'custom_logic', 'result')
+    suggested['nodes'][1]['data']['params'] = {
+        'roi': {'x': .2, 'y': .1, 'w': .6, 'h': .8}}
+    suggested['nodes'][2]['data']['artifact_id'] = model['id']
+    suggested['nodes'][4]['data'].update(
+        definition_id=definition['id'], definition_version=1,
+        params={'line': {'x1': .5, 'y1': .2, 'x2': .5, 'y2': .8}})
+    responses.append({'message': '框選區域後以碰線規則計數。', 'application_recipe': suggested})
+    draft = good(ask(client, pid))['application_plan']
+    assert draft['ready'] is True
+    saved = good(projects.post(f'/api/projects/{pid}/pipelines', json={
+        key: draft[key] for key in ('name', 'nodes', 'edges')}))
+    assert saved['nodes'][1]['data']['params']['roi'] == {
+        'x': .2, 'y': .1, 'w': .6, 'h': .8}
+    assert saved['nodes'][4]['data']['definition_snapshot']['requirements'] == {
+        'requires': ['tracking'], 'provides': ['count_metrics']}
+    context = json.loads(calls[-1]['prompt'])['application']
+    assert context['custom_nodes'][0]['name'] == '碰線計數'
+
+
+@pytest.mark.parametrize('invalid_roi', [
+    {'roi': {'x': .8, 'y': .1, 'w': .4, 'h': .6}},
+    {'roi': {'x': .1, 'y': .1, 'w': 0, 'h': .6}},
+    {'roi': {'x': .1, 'y': .1, 'w': .4, 'h': .6}, 'mask_only': True},
+])
+def test_invalid_roi_proposals_are_repaired_before_loading(agent, invalid_roi):
+    client, projects, _, calls, responses = agent
+    pid = project(projects)
+    suggested = proposal('input', 'detection_roi', 'detector', 'result')
+    suggested['nodes'][1]['data']['params'] = invalid_roi
+    responses.extend([{'message': '草稿', 'application_recipe': suggested},
+                      {'message': '修正草稿', 'application_recipe': proposal()}])
+    draft = good(ask(client, pid))['application_plan']
+    assert len(calls) == 2
+    assert [n['data']['kind'] for n in draft['nodes']] == ['input', 'detector', 'tracker', 'result']
+
+
 @pytest.mark.parametrize('invalid', ['foreign_model', 'model_kind', 'definition', 'crop', 'branch', 'code', 'params'])
 def test_invalid_application_graph_is_repaired_before_being_shown(agent, invalid):
     client, projects, _, calls, responses = agent
@@ -168,6 +214,23 @@ def test_legacy_agent_nodes_require_their_real_upstream_capabilities(agent, purp
     assert '缺少上游能力' in calls[-1]['prompt']
     context = json.loads(calls[0]['prompt'])['application']
     assert context['custom_nodes'][0]['purpose'] == purpose
+
+
+def test_generic_contact_node_requires_tracker_when_agent_composes_flow(agent):
+    from backend.application_nodes import standard_definitions
+    client, projects, _, calls, responses = agent
+    pid = project(projects)
+    definition = next(d for d in standard_definitions()
+                      if d['id'] == 'application-line-contact-count')
+    definition.pop('purpose')
+    definition['generation_purpose'] = 'generic'
+    definition['origin'] = 'agent'
+    saved = good(projects.post('/api/custom-nodes', json=definition))
+    suggested = proposal('input', 'detector', 'custom_logic', 'result')
+    suggested['nodes'][-2]['data'].update(definition_id=saved['id'], definition_version=1)
+    responses.extend([{'message': '草稿', 'application_recipe': suggested}] * 2)
+    assert ask(client, pid).status_code == 502
+    assert 'tracking' in calls[-1]['prompt']
 
 
 def test_application_plan_order_follows_edges_not_array_order(agent):

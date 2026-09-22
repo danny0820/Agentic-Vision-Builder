@@ -1,4 +1,5 @@
 """GPU scheduling uses host telemetry, without allocating real GPU memory."""
+import json
 import os
 import subprocess
 from types import SimpleNamespace
@@ -82,19 +83,63 @@ def test_worker_refuses_card_claimed_after_initial_selection(telemetry):
 
 
 def test_patchcore_maps_physical_uuid_to_visible_cuda_index(monkeypatch):
-    torch = pytest.importorskip('torch')
-    monkeypatch.setattr(torch.cuda, 'device_count', lambda: 2)
-    monkeypatch.setattr(torch.cuda, 'get_device_properties', lambda index:
-                        SimpleNamespace(uuid=['busy', 'idle'][index]))
+    monkeypatch.setattr(module(), '_cuda_uuids', lambda: ['GPU-busy', 'GPU-idle'])
     assert module().local_cuda_device({'uuid': 'GPU-idle'}) == 'cuda:1'
 
 
 def test_numeric_mask_uses_cuda_uuid_mapping_not_host_index(telemetry, monkeypatch):
-    torch = pytest.importorskip('torch')
     monkeypatch.setenv('CUDA_VISIBLE_DEVICES', '0')
-    monkeypatch.setattr(torch.cuda, 'device_count', lambda: 1)
-    monkeypatch.setattr(torch.cuda, 'get_device_properties', lambda _: SimpleNamespace(uuid='idle'))
+    monkeypatch.setattr(module(), '_cuda_uuids', lambda: ['GPU-idle'])
     assert module().select_idle_gpu()['index'] == 4
+
+
+def test_uuid_lookup_does_not_initialize_cuda_in_the_api_process(monkeypatch):
+    import sys
+    torch = pytest.importorskip('torch')
+    monkeypatch.setenv('CUDA_VISIBLE_DEVICES', '4,1')
+
+    def unsafe_parent_query(*_):
+        pytest.fail('GPU scheduling initialized CUDA in the long-lived API')
+
+    monkeypatch.setattr(torch.cuda, 'get_device_properties', unsafe_parent_query)
+    calls = []
+
+    def child_query(args, **kwargs):
+        calls.append((args, kwargs))
+        assert args[:2] == [sys.executable, '-c']
+        assert 'get_device_properties' in args[2]
+        assert kwargs['check'] and kwargs['capture_output'] and kwargs['text']
+        assert 0 < kwargs['timeout'] <= 10
+        assert 'env' not in kwargs  # Inherit CUDA_VISIBLE_DEVICES and CUDA_DEVICE_ORDER.
+        return SimpleNamespace(stdout=json.dumps(['GPU-first', 'GPU-second']))
+
+    monkeypatch.setattr(subprocess, 'run', child_query)
+    assert module()._cuda_uuids() == ['GPU-first', 'GPU-second']
+    assert len(calls) == 1
+    assert os.environ['CUDA_VISIBLE_DEVICES'] == '4,1'
+
+
+@pytest.mark.parametrize('output', [
+    'not json', '{}', '[0]', '["GPU-a", "GPU-a"]', '["not-a-gpu"]',
+])
+def test_invalid_uuid_probe_output_never_guesses_device_order(monkeypatch, output):
+    monkeypatch.setattr(subprocess, 'run', lambda *args, **kwargs: SimpleNamespace(stdout=output))
+    with pytest.raises(ValueError, match='CUDA'):
+        module()._cuda_uuids()
+
+
+@pytest.mark.parametrize('error', [
+    subprocess.TimeoutExpired('uuid-probe', 10),
+    subprocess.CalledProcessError(1, 'uuid-probe'),
+    FileNotFoundError('python'),
+])
+def test_failed_uuid_probe_is_bounded_and_fails_closed(monkeypatch, error):
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(subprocess, 'run', fail)
+    with pytest.raises(ValueError, match='CUDA'):
+        module()._cuda_uuids()
 
 
 def test_classifier_inference_accepts_resolved_host_cuda_index(monkeypatch):

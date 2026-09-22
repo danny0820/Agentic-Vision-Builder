@@ -74,7 +74,7 @@ const html = renderToStaticMarkup(
   }),
 );
 const picker = html.match(
-  /<details class="flow-image-picker">([\s\S]*?)<\/details>/,
+  /<div class="flow-image-picker"><details\b[^>]*>([\s\S]*?)<\/details>/,
 )?.[1];
 assert.ok(picker, 'The open input modal must render its batch picker');
 assert.doesNotMatch(

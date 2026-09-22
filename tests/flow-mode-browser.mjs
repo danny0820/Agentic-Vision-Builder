@@ -105,7 +105,7 @@ try {
       generatedRequests.push(request.postDataJSON());
       response = {
         definitions: [],
-        explanation: '驗收設定已收到',
+        explanation: '功能需求已收到',
         tests: [],
         passed: false,
         provider: 'fixture',
@@ -165,9 +165,19 @@ try {
     .getByRole('button', { name: /影像輸入/ })
     .click();
   await page.getByRole('button', { name: /新增自訂節點/ }).click();
+  if (process.env.CUSTOM_EDITOR_SCREENSHOT)
+    await page
+      .locator('.cf-editor')
+      .screenshot({ path: process.env.CUSTOM_EDITOR_SCREENSHOT });
   await page
     .getByRole('textbox', { name: '節點名稱', exact: true })
     .fill('未保存的 Python');
+  assert.equal(
+    await page.locator('.cf-editor textarea:visible').count(),
+    1,
+    'only natural-language description is initially visible',
+  );
+  await page.getByText('進階編輯（程式與資料）', { exact: true }).click();
   await page
     .getByRole('textbox', { name: 'Python 程式', exact: true })
     .fill(
@@ -200,9 +210,7 @@ try {
   );
   await page.getByRole('button', { name: '關閉自訂節點編輯器' }).click();
   await page.getByRole('tab', { name: 'Agent', exact: true }).click();
-  await page
-    .getByRole('button', { name: '請 Agent 建立自訂 Python 節點' })
-    .click();
+  await page.getByRole('button', { name: '請 Agent 建立自訂功能節點' }).click();
   assert.equal(
     await modes
       .getByRole('tab', { name: '應用', exact: true })
@@ -217,28 +225,20 @@ try {
   await page
     .getByRole('textbox', { name: '讓 Agent 協助建立或修改節點' })
     .fill('建立我的自訂判斷邏輯');
-  await page.getByRole('button', { name: '產生／修改程式' }).click();
-  await page.getByText('驗收設定已收到', { exact: true }).waitFor();
-  assert.deepEqual(
-    generatedRequests[0].required_checks,
-    [],
-    'free custom logic has no preselected application checks',
+  await page.getByRole('button', { name: '建立／修改功能' }).click();
+  await page.getByText('功能需求已收到', { exact: true }).waitFor();
+  assert.equal(
+    'required_checks' in generatedRequests[0],
+    false,
+    'users do not choose independent checks',
   );
-  await page.getByText('指定獨立驗收項目（選填）', { exact: true }).click();
-  await page.getByRole('checkbox', { name: '跨線事件判斷' }).check();
-  await page.getByRole('checkbox', { name: '去重產品計數' }).check();
-  const sent = page.waitForRequest((request) =>
-    new URL(request.url()).pathname.endsWith('/custom-node-agent'),
+  assert.equal(generatedRequests[0].current_flow.nodes[0].data.kind, 'input');
+  assert.deepEqual(generatedRequests[0].upstream_sample, {});
+  assert.equal(
+    await page.getByText('指定獨立驗收項目（選填）', { exact: true }).count(),
+    0,
   );
-  await page.getByRole('button', { name: '產生／修改程式' }).click();
-  await sent;
-  await page
-    .getByRole('button', { name: '產生／修改程式' })
-    .waitFor({ state: 'visible' });
-  assert.deepEqual(generatedRequests.at(-1).required_checks, [
-    'crossing',
-    'count',
-  ]);
+  assert.equal(await page.locator('.cf-editor textarea:visible').count(), 1);
 
   // A workspace request may finish after the user returns to Application.
   await page.getByRole('button', { name: '關閉自訂節點編輯器' }).click();
@@ -352,7 +352,7 @@ try {
   await cancelled;
   assert.deepEqual(errors, []);
   console.log(
-    'Flow modes browser checks passed: mode navigation, retained drafts, Agent checks, delayed-switch intent, refreshed models and active-job cancellation access.',
+    'Flow modes browser checks passed: mode navigation, retained drafts, natural-language node creation, delayed-switch intent, refreshed models and active-job cancellation access.',
   );
 } finally {
   await browser?.close();

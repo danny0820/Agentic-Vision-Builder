@@ -85,6 +85,15 @@ try {
   });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  async function openJsonDataset(title = '使用既有 JSON 資料集') {
+    const section = page
+      .locator('summary')
+      .filter({ has: page.getByText(title, { exact: true }) })
+      .locator('..');
+    await section.waitFor();
+    if (!(await section.evaluate((element) => element.open)))
+      await section.locator('summary').click();
+  }
   const folder = path.join(temporary, '零件資料集');
   // BMP is deliberately generated locally: each image has different pixel bytes.
   for (const [classIndex, label] of ['正常', '刮傷', '缺角'].entries()) {
@@ -144,7 +153,7 @@ try {
     await page.getByRole('button', { name: '重新上傳分類資料夾' }).isEnabled(),
     true,
   );
-  await page.getByText('進階：使用既有 JSON 資料集', { exact: true }).click();
+  await openJsonDataset();
   const manifestPath = path.join(folder, 'training.json');
   await writeFile(
     manifestPath,
@@ -189,7 +198,7 @@ try {
     '30',
   );
   await page.getByRole('button', { name: '取消', exact: true }).click();
-  await page.getByText('進階：使用既有 JSON 資料集', { exact: true }).click();
+  await openJsonDataset();
   await page
     .getByText('目前已設定 JSON 訓練資料集。', { exact: true })
     .waitFor();
@@ -212,6 +221,7 @@ try {
   );
   await page
     .getByRole('button', { name: '選擇圖片資料夾', exact: true })
+    .first()
     .waitFor();
   assert.equal(
     await page
@@ -306,7 +316,7 @@ try {
     .getByText('已設定訓練資料集；完成新的上傳後才會替換。', { exact: true })
     .waitFor();
   await rm(path.join(folder, 'broken.png'));
-  await page.getByText('其他格式：使用 JSON 資料集', { exact: true }).click();
+  await openJsonDataset('使用 JSON 資料集');
   await page.getByLabel('JSON 圖片資料夾').setInputFiles(folder);
   const detectorManifest = path.join(temporary, 'detector.json');
   await writeFile(

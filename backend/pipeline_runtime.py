@@ -15,7 +15,7 @@ import numpy as np
 
 from . import supervised
 
-KINDS = {'input', 'detector', 'tracker', 'object_crop', 'preprocess',
+KINDS = {'input', 'detection_roi', 'detector', 'tracker', 'object_crop', 'preprocess',
          'classifier', 'custom_logic', 'result'}
 MAX_OBJECTS = 500
 MAX_STATE_BYTES = 4 * 1024 * 1024
@@ -35,6 +35,36 @@ def number(params, name, default, minimum, maximum, integer=False):
     if not minimum <= value <= maximum or (integer and int(value) != value):
         raise ValueError(f'{name} 必須介於 {minimum} 與 {maximum}')
     return int(value) if integer else float(value)
+
+
+def detection_roi(params):
+    """Validate a rectangle in original-frame normalized coordinates."""
+    roi = params.get('roi', {'x': 0., 'y': 0., 'w': 1., 'h': 1.})
+    if not isinstance(roi, dict) or set(roi) != {'x', 'y', 'w', 'h'}:
+        raise ValueError('檢測 ROI 需要 x、y、w、h 四個範圍值')
+    try:
+        roi = {name: number(roi, name, None, 0, 1) for name in ('x', 'y', 'w', 'h')}
+    except ValueError as error:
+        raise ValueError(f'檢測 ROI：{error}') from error
+    if roi['w'] <= 0 or roi['h'] <= 0:
+        raise ValueError('檢測 ROI 的寬度與高度必須大於 0')
+    if (roi['x'] >= 1 or roi['y'] >= 1
+            or roi['x'] + roi['w'] > 1 + 1.e-9
+            or roi['y'] + roi['h'] > 1 + 1.e-9):
+        raise ValueError('檢測 ROI 不可超出畫面範圍')
+    return roi
+
+
+def detection_roi_bounds(params, width, height):
+    """Snap the selected region outwards to whole pixels, at least one pixel."""
+    roi = detection_roi(params)
+    # Decimal edges such as (.1 + .2) * 100 must not admit an extra pixel.
+    epsilon = 1.e-9
+    left = min(width - 1, math.floor(roi['x'] * width + epsilon))
+    top = min(height - 1, math.floor(roi['y'] * height + epsilon))
+    right = min(width, max(left + 1, math.ceil((roi['x'] + roi['w']) * width - epsilon)))
+    bottom = min(height, max(top + 1, math.ceil((roi['y'] + roi['h']) * height - epsilon)))
+    return [left, top, right, bottom]
 
 
 def validate_graph(flow):
@@ -74,10 +104,15 @@ def validate_graph(flow):
         current = outgoing.get(current)
     if len(order) != len(nodes) or order[-1]['id'] != results[0]['id']:
         raise ValueError('所有節點必須連接成從輸入至結果的完整線性流程')
-    detected = cropped = tracked = False
+    detected = cropped = tracked = has_roi = image_processed = False
     for node in order:
         kind, params = node['data']['kind'], node['data'].get('params', {})
-        if kind == 'detector':
+        if kind == 'detection_roi':
+            if has_roi or detected or image_processed:
+                raise ValueError('每條流程使用一個檢測 ROI，且必須放在前處理、偵測與分類之前')
+            detection_roi(params)
+            has_roi = True
+        elif kind == 'detector':
             if detected or tracked or cropped:
                 raise ValueError('此版本每條線性流程支援一個產品偵測器')
             detected = True
@@ -95,12 +130,19 @@ def validate_graph(flow):
                 raise ValueError('逐件裁切需要上游偵測結果，不可重複裁切')
             cropped = True
             number(params, 'padding', 0, 0, 1)
-        elif kind == 'classifier' and detected and not cropped:
-            raise ValueError('偵測後分類需要先加入逐件裁切節點')
+        elif kind == 'classifier':
+            if has_roi and not detected:
+                raise ValueError('檢測 ROI 後須先偵測物件，再逐件裁切與分類')
+            if detected and not cropped:
+                raise ValueError('偵測後分類需要先加入逐件裁切節點')
+            image_processed = True
         elif kind == 'preprocess':
             if detected and not cropped:
                 raise ValueError('偵測後的前處理需要先加入逐件裁切節點')
             number(params, 'size', 224, 16, 2048, integer=True)
+            image_processed = True
+    if has_roi and not detected:
+        raise ValueError('檢測 ROI 需要連接下游物件偵測節點')
     return order
 
 
@@ -234,6 +276,7 @@ class PipelineExecutor:
                    'objects': [], 'events': [], 'outputs': {}, 'metrics': {}}
         states = copy.deepcopy(self.states)
         current = image
+        image_bounds = [0, 0, width, height]
         crops = None
         timings = {}
         for node in self.order:
@@ -241,7 +284,12 @@ class PipelineExecutor:
             started = time.monotonic()
             identifier, data = node['id'], node['data']
             kind, params = data['kind'], data.get('params', {})
-            if kind == 'preprocess':
+            if kind == 'detection_roi':
+                image_bounds = detection_roi_bounds(params, width, height)
+                left, top, right, bottom = image_bounds
+                current = image[top:bottom, left:right].copy()
+                payload['outputs'][identifier] = {'roi': detection_roi(params), 'bbox': image_bounds[:]}
+            elif kind == 'preprocess':
                 size = number(params, 'size', 224, 16, 2048, integer=True)
                 if crops is None:
                     current = cv2.resize(current, (size, size), interpolation=cv2.INTER_AREA)
@@ -257,14 +305,18 @@ class PipelineExecutor:
                                                 config.get('device', 'cpu'), iou=params.get('iou', .7),
                                                 **({'loaded_model': self.models[identifier]} if identifier in self.models else {}))
                 raw_height, raw_width = current.shape[:2]
+                left, top, right, bottom = image_bounds
+                scale_x, scale_y = (right-left)/raw_width, (bottom-top)/raw_height
                 objects = []
                 for index, detection in enumerate(prediction['detections']):
                     confidence = float(detection['confidence'])
-                    if confidence < params.get('confidence', .25):
+                    if not math.isfinite(confidence) or confidence < params.get('confidence', .25):
                         continue
                     a, b, c, d = [float(v) for v in detection['bbox']]
-                    box = [max(0., min(width, a * width/raw_width)), max(0., min(height, b * height/raw_height)),
-                           max(0., min(width, c * width/raw_width)), max(0., min(height, d * height/raw_height))]
+                    if not all(math.isfinite(value) for value in (a, b, c, d)):
+                        continue
+                    box = [max(left, min(right, left + a * scale_x)), max(top, min(bottom, top + b * scale_y)),
+                           max(left, min(right, left + c * scale_x)), max(top, min(bottom, top + d * scale_y))]
                     if box[2] <= box[0] or box[3] <= box[1]:
                         continue
                     objects.append({'object_id': f'{frame_id}:{index}', 'observed': True, 'bbox': box,

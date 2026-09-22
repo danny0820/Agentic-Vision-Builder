@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import agent_provider
 
-GUIDANCE_VERSION = 'custom-node-abi-2026-09-19.2'
+GUIDANCE_VERSION = 'custom-node-abi-2026-09-22.3'
 ALLOWED_IMPORTS = frozenset({'math', 'collections', 'statistics', 'itertools',
     'functools', 'json', 'copy', 're', 'decimal', 'fractions', 'operator',
     'bisect', 'heapq', 'typing', '__future__'})
@@ -37,16 +37,28 @@ class GeneratedReply(BaseModel):
 def system_prompt():
     return '''你是 InspectFlow AI 的自訂 Python 節點開發助手。依這次需求寫出真正可修改的
 Python 3.12 原始碼；不要回傳模板 ID、既有節點選項或固定應用。使用者將在畫布自行拉線。
+對方不需要懂程式。explanation 用日常語言說明用途、使用方式與尚缺的模型或連線，
+不要要求對方填 JSON、schema、state、測試案例或手動選驗收項目。平台已提供 current_flow、
+available_models 與可用的 upstream_sample；你負責產生程式和測試。
+可調參數都須有繁體中文 title 和簡短 description。優先使用數字、文字、開關、enum、
+具名 properties 群組或有 items 的清單，讓介面能以表單呈現；不要要求對方手寫 JSON。
 回覆純 JSON：{"explanation":"用途、接在哪個上游之後及限制", "definitions":[{
 "name":"名稱", "description":"用途", "purpose":"generic|crossing|count|classification",
+"requirements":{"requires":[],"provides":[]},
 "code":"完整 Python 原始碼", "params_schema":{"type":"object","properties":{}},
 "output_schema":{"type":"object"}, "initial_state":{},
 "tests":[{"payload":{},"expected":{"outputs":{},"events":[],"metrics":{}}}]}]}。
 每個測試案例都必須有非空 expected，預期值必須由案例的物件、座標、信心分數推導。
 generic 至少 1 筆，classification 至少 2 筆，crossing/count 至少 3 筆連續測試。
-required_checks 是使用者選擇的驗收要求，必須有各個對應 purpose 的節點並通過獨立驗收，
-不得把 purpose 改成 generic 來繞過要求。required_checks 為空時可自由實作 generic 邏輯。
+required_checks 是呼叫端提供的驗收要求，必須有各個對應 purpose 的節點並通過獨立驗收，
+不得把 purpose 改成 generic 來繞過要求。required_checks 為空時仍需依實際功能正確選擇 purpose，
+跨線、去重計數、分類判斷會自動驗證；其他功能可使用 generic，不用請對方選測試種類。
 不要設定 id/version/code_hash。origin 由平台設定。最多 4 個節點。
+每個 definition 必須有 requirements，包含 requires（上游需要的能力）及 provides（本節點提供的能力）
+兩個字串陣列；各最多 16 項、每項非空且最多 64 字。沒有需求或提供能力時填空陣列。
+已知能力名稱：tracker 提供 tracking，classifier 提供 classification，跨線節點提供 crossed_events，
+分類判斷提供 decisions，累積計數提供 count_metrics。依實際功能宣告，不依節點名稱或 ID 推測。
+修改 existing_definition 時保留仍適用的 requirements；若功能改變，依新程式更新，不可無故省略。
 
 固定 API：def run(payload, state, params): 回傳 dict，必須有 outputs(dict), state(dict),
 events(list of dict), metrics(dict)。只輸入/輸出有限 JSON，使用 math、collections、statistics、
@@ -61,7 +73,9 @@ classification?:{label,confidence,classes:[{name,confidence}]}}],events:[],outpu
 payload 沒有 image、detections、predictions、model、tracks 等根欄位，請勿杜撰。
 需要上游自訂欄位時從 payload.outputs[節點實例 ID] 讀取，並說明該上游依賴。
 track_id 通常是字串，視為不透明身份值，不做 int() 轉換；無 track_id 時不進行跨線計數。
-原始 bbox 為原圖像素，框中心為預設錨點。每張影格 events 只含這次上游的新事件。
+原始 bbox 為原圖像素。中心穿越用框中心；偵測框碰線則用整個 bbox 與有限線段相交，兩者不可混用。
+每張影格 events 只含這次上游的新事件。檢測 ROI 由內建 detection_roi 在偵測前裁切像素，
+自訂節點只收 JSON，不可聲稱靠偵測後過濾就能讓 ROI 外不執行偵測。
 outputs/metrics 以節點實例 ID 命名，透過 payload.outputs 與 payload.metrics 讀取上游。
 outputs.objects 可回傳帶有 decision_label、route、reason 等自訂欄位的物件清單，
 平台會保留 object_id/bbox/track_id 和原始 classification。不要偽造模型或 track_id。
@@ -103,6 +117,12 @@ label 必須在 routes，confidence >= thresholds[label]（或 default_threshold
 否則 decision_label='UNKNOWN', route='REVIEW'；通過時 decision_label=label,
 route=routes[label]。寫入 outputs.objects，保留所有其他資料，不把 UNKNOWN 偷當合格。
 若使用者明確要求其他規則，purpose=generic 並實作其規則，不要強制套上述應用。
+若需求是「偵測框碰到線就加一」，purpose=generic：bbox 必須與有限線段相交（包含邊界及端點），
+requirements 必須是 {"requires":["tracking"],"provides":["count_metrics"]}，以便組合流程時檢查追蹤依賴。
+首次出現即碰線也計數，不要求框中心穿越；不碰線但越過延伸線不算。只使用 observed 且有 track_id
+的物件，以 (run_epoch,track_id,line_id) 去重，同一產品停在線上或再次碰線不能重算。沿用
+max_keys 容量限制及 total/by_class 指標；不要再接只讀 crossed 事件的舊去重節點重複計數。
+自備連續影格測試，包含初次碰線、持續碰線、離開後返回、有限線段外、斜線及 predicted-only。
 prerequisites 描述目前流程缺少的偵測、追蹤、分類模型或上游事件。缺少時仍可建立判斷程式，
 但 explanation 要明確說明怎麼接上既有節點、哪個模型尚未選取；不可宣稱整條应用已完成。
 平台會跑獨立測試；失敗時依據 repair.errors/diagnostics 修改原始碼，不只修改預期答案。
@@ -226,7 +246,7 @@ def generate(api, pid, body):
                'existing_definition': body.definition, 'available_models': models,
                'required_checks': required, 'guidance_version': GUIDANCE_VERSION,
                'prerequisites': prerequisites(required, body.current_flow, models, body.upstream_sample),
-               'node_catalog': ['input', 'detector', 'tracker', 'object_crop',
+               'node_catalog': ['input', 'detection_roi', 'detector', 'tracker', 'object_crop',
                                 'preprocess', 'classifier', 'custom_logic', 'result']}
     try:
         context_size = len(json.dumps(context, ensure_ascii=False, allow_nan=False))
@@ -274,6 +294,8 @@ def generate(api, pid, body):
                     source['origin'] = 'agent'
                     source['generation_purpose'] = purpose
                     source['guidance_version'] = GUIDANCE_VERSION
+                    if 'requirements' not in source:
+                        raise ValueError('新產生的節點必須提供 requirements.requires 與 requirements.provides 能力清單')
                     preflight = preflight_definition(source)
                     tested['preflight'] = preflight
                     diagnostics.extend({'definition_index': index, **item}

@@ -15,7 +15,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import lifecycle, pipelines
-from .pipeline_runtime import pixel_params
+from .pipeline_runtime import detection_roi_bounds, pixel_params
 
 router = APIRouter()
 api = None
@@ -237,6 +237,12 @@ def _overlay(image, payload, flow):
     height, width = image.shape[:2]
     for node in flow['nodes']:
         data = node['data']
+        if data['kind'] == 'detection_roi':
+            left, top, right, bottom = detection_roi_bounds(data.get('params', {}), width, height)
+            cv2.rectangle(canvas, (left, top), (right - 1, bottom - 1), (40, 190, 255), 2)
+            cv2.putText(canvas, 'Detection ROI', (left + 4, max(16, top - 5)),
+                        cv2.FONT_HERSHEY_SIMPLEX, .5, (40, 190, 255), 1, cv2.LINE_AA)
+            continue
         if data['kind'] != 'custom_logic':
             continue
         schema = data['definition_snapshot'].get('params_schema', {})
@@ -245,8 +251,9 @@ def _overlay(image, payload, flow):
             if descriptor.get('type') == 'line' or descriptor.get('format') == 'line' or descriptor.get('ui') == 'line':
                 line = params.get(key)
                 if line:
-                    cv2.arrowedLine(canvas, (round(line['x1']), round(line['y1'])),
-                                    (round(line['x2']), round(line['y2'])), (255, 180, 20), 2)
+                    draw = cv2.arrowedLine if 'direction' in schema.get('properties', {}) else cv2.line
+                    draw(canvas, (round(line['x1']), round(line['y1'])),
+                         (round(line['x2']), round(line['y2'])), (255, 180, 20), 2)
     scale = min(1., 1280 / width, 960 / height)
     if scale < 1:
         canvas = cv2.resize(canvas, (round(width * scale), round(height * scale)), interpolation=cv2.INTER_AREA)

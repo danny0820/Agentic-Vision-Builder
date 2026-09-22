@@ -54,6 +54,18 @@ def validate_definition(value):
     origin = value.get('origin', 'manual')
     if origin not in ('manual', 'agent'):
         raise ValueError('origin 必須為 manual 或 agent')
+    # Legacy definitions can omit capabilities. When supplied, keep the exact
+    # bounded contract so application composition can verify upstream needs.
+    if 'requirements' in value:
+        requirements = value['requirements']
+        if (not isinstance(requirements, dict)
+                or set(requirements) != {'requires', 'provides'}):
+            raise ValueError('requirements 必須包含 requires 與 provides 兩個能力清單')
+        for key, entries in requirements.items():
+            if (not isinstance(entries, list) or len(entries) > 16
+                    or any(not isinstance(item, str) or not item.strip()
+                           or len(item) > 64 for item in entries)):
+                raise ValueError(f'requirements.{key} 必須是最多 16 個非空字串，每個最多 64 字')
     value.update(name=name, description=description, code_hash=digest,
                  initial_state=initial, tests=tests, origin=origin)
     value.pop('base_version', None)

@@ -35,14 +35,14 @@ def library(tmp_path):
 
 def by_purpose(client):
     definitions = client.get('/api/custom-nodes').json()
-    assert len(definitions) == 3, 'fresh libraries need the three editable application nodes'
+    assert len(definitions) == 4, 'fresh libraries need all editable application nodes'
     return {item['purpose']: item for item in definitions}
 
 
 def test_seeded_nodes_can_be_edited_and_restart_preserves_latest_version(library):
     client, api = library
     nodes = by_purpose(client)
-    assert set(nodes) == {'crossing', 'count', 'classification'}
+    assert set(nodes) == {'crossing', 'count', 'classification', 'generic'}
     crossing = nodes['crossing']
     assert crossing['requirements'] == {'requires': ['tracking'], 'provides': ['crossed_events']}
     update = {**crossing, 'name': '我的產線計數線', 'base_version': 1}
@@ -60,7 +60,7 @@ def test_seeded_nodes_can_be_edited_and_restart_preserves_latest_version(library
         original = new_client.get(f"/api/custom-nodes/{crossing['id']}/versions/1").json()
         assert original['params_schema']['properties']['margin']['default'] == 2
     with api.db() as connection:
-        assert connection.execute('SELECT COUNT(*) FROM custom_node_versions').fetchone()[0] == 4
+        assert connection.execute('SELECT COUNT(*) FROM custom_node_versions').fetchone()[0] == 5
 
 
 @pytest.mark.parametrize('purpose', ['crossing', 'count', 'classification'])
@@ -70,7 +70,7 @@ def test_seeded_nodes_pass_independent_sandbox_acceptance(library, purpose):
     assert result['passed'], result
 
 
-@pytest.mark.parametrize('purpose', ['crossing', 'count', 'classification'])
+@pytest.mark.parametrize('purpose', ['crossing', 'count', 'classification', 'generic'])
 def test_seeded_nodes_ship_runnable_expected_examples(library, purpose):
     definition = by_purpose(library[0])[purpose]
     assert all(case.get('expected') for case in definition['tests'])
