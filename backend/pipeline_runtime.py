@@ -243,7 +243,7 @@ class PipelineExecutor:
             if kind in ('detector', 'classifier'):
                 resource = self.resources[node['id']]
                 config = resource['config']
-                self.models[node['id']] = supervised.load_model(kind, resource['model_path'], config.get('device', 'cpu'))
+                self.models[node['id']] = supervised.load_model(kind, resource['model_path'], config.get('device'))
 
     def _check_cancel(self):
         if self.stop_event is not None and self.stop_event.is_set():
@@ -302,7 +302,7 @@ class PipelineExecutor:
                     raise ValueError('偵測節點尚未綁定可用模型')
                 config = resource['config']
                 prediction = supervised.predict(kind, current, config['size'], resource['model_path'],
-                                                config.get('device', 'cpu'), iou=params.get('iou', .7),
+                                                config.get('device'), iou=params.get('iou', .7),
                                                 **({'loaded_model': self.models[identifier]} if identifier in self.models else {}))
                 raw_height, raw_width = current.shape[:2]
                 left, top, right, bottom = image_bounds
@@ -358,7 +358,7 @@ class PipelineExecutor:
                     crop = batch.get(obj['object_id'])
                     if crop is None:
                         raise ValueError('分類物件缺少相對應的裁切影像')
-                    prediction = supervised.predict(kind, crop, config['size'], resource['model_path'], config.get('device', 'cpu'),
+                    prediction = supervised.predict(kind, crop, config['size'], resource['model_path'], config.get('device'),
                                                     **({'loaded_model': self.models[identifier]} if identifier in self.models else {}))
                     classes = prediction['classes']
                     if not classes:

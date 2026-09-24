@@ -7,7 +7,7 @@
 Agentic Vision Builder（程式內部名稱 InspectFlow AI）是一套在瀏覽器操作、
 由本機或自管伺服器執行的視覺檢測工作站。它把資料匯入與標註、流程設計、
 模型訓練、校準、版本保存、批次推論及即時應用放在同一個系統中。目前支援
-PatchCore 異常檢測、EfficientNet V2-S 影像分類與 YOLO 物件偵測
+PatchCore 異常檢測、EfficientNet V2-M 影像分類與 YOLO 物件偵測
 （預設初始權重為 YOLO26n）。
 
 系統不會在模型缺失或格式錯誤時改用模擬結果。模型訓練與推論都在後端主機
@@ -17,6 +17,8 @@ PatchCore 異常檢測、EfficientNet V2-S 影像分類與 YOLO 物件偵測
 [完整系統介紹](docs/system-introduction.md) ·
 [系統介紹圖像索引](docs/images/system-introduction/README.md) ·
 [部署與執行指南](部署與執行指南.md) ·
+[Windows 本機 GPU 工作站](docs/windows-local.md) ·
+[2026-09-24 Windows 驗證紀錄](docs/windows-validation-2026-09-24.md) ·
 [2026-09-22 驗證紀錄](docs/system-validation-2026-09-22.md)
 
 ## 適用方法
@@ -198,7 +200,7 @@ flowchart LR
     Frontend[React + TypeScript + Vinext]
     API[FastAPI<br/>契約、資料、工作與版本]
     Workers[背景工作 / 訓練子程序 / 隔離節點]
-    Models[PatchCore / EfficientNet V2-S / YOLO]
+    Models[PatchCore / EfficientNet V2-M / YOLO]
     Store[(SQLite + 伺服器磁碟)]
     Agent[外部 Agent 服務]
 
@@ -217,10 +219,11 @@ flowchart LR
 預設監聽 `127.0.0.1:5173`。正式部署可使用 Caddy 提供 HTTPS，並把大型 API
 上傳直接代理到 FastAPI。
 
-監督式訓練在獨立子程序執行。GPU 排程只選擇可見範圍內沒有計算程序且使用率
-為 0% 的 NVIDIA GPU，並遵守 `CUDA_VISIBLE_DEVICES`。沒有空閒 GPU 時會回報
-錯誤，使用者可改選 CPU。這套工作管理不是多租戶訓練叢集或跨程序 GPU
-資源預約器。
+監督式訓練在獨立子程序執行，並遵守 `CUDA_VISIBLE_DEVICES`。設定
+`INSPECTFLOW_REQUIRE_GPU=1` 時，所有本機視覺模型必須使用 CUDA，UI 與 API
+均拒絕 CPU，不會降級執行；預設固定使用 `cuda:0`，允許桌面程式共用顯示卡。
+未啟用此政策時，監督式訓練沿用空閒 GPU 排程：只選擇沒有計算程序且使用率
+為 0% 的卡，或由使用者明確選 CPU。這套工作管理不是跨程序 GPU 資源預約器。
 
 ## 快速開始
 
@@ -231,6 +234,7 @@ flowchart LR
 - 模型功能需要額外安裝 PyTorch／Torchvision；分類與偵測另需 Ultralytics。
 - CUDA 套件必須與主機驅動相容；沒有 GPU 也可依功能選 CPU。
 - Linux 自訂 Python 節點另需 bubblewrap、系統 Python 3.12 與 libseccomp2。
+- Windows 自訂 Python 節點使用原生 LPAC AppContainer／Job 隔離，不需 WSL 或 Linux；詳見[執行環境](docs/custom-node-runner.md)。
 
 ### 1. 基礎 UI 與 API
 
@@ -271,12 +275,16 @@ python -m pip install -r requirements-supervised.txt
 python scripts/setup_models.py --all
 ```
 
-`setup_models.py` 需要網路，將 WideResNet50-2、EfficientNet V2-S 與 YOLO26n
+`setup_models.py` 需要網路，將 WideResNet50-2、EfficientNet V2-M 與 YOLO26n
 權重放入 `models/`，把來源與 SHA-256 寫入 `models/sources.json`，並在 `.env`
 缺少或值為空白時補上模型路徑。它會保留既有非空設定。PyTorch 來源的兩份權重
 另核對官方檔名中的 SHA-256 前綴；YOLO 權重會記錄下載後的完整 SHA-256，但
 腳本目前沒有固定的預期雜湊可供比對。只應載入來源與完整性可確認的本機
 `.pt`／`.pth` 權重；模型不會在推論時自動下載。
+
+分類模型目前使用 EfficientNet V2-M。舊版 V2-S 權重與已訓練 checkpoint
+不相容，需以 V2-M 初始權重重新訓練；若 `.env` 已有舊路徑，請手動將
+`CLASSIFIER_MODEL_PATH` 改為 `models/efficientnet_v2_m-dc08266a.pth` 的本機路徑。
 
 ### 3. 啟動開發環境
 
@@ -349,9 +357,11 @@ python -m pip install -r requirements-deploy.txt
 | ----------------------------- | --------------------------------------------------------- |
 | `INSPECTFLOW_DATA`            | 執行資料根目錄；預設 `data/`                              |
 | `PATCHCORE_MODEL_PATH`        | 可信任的 WideResNet50-2 ImageNet state dict               |
-| `CLASSIFIER_MODEL_PATH`       | 可信任的 EfficientNet V2-S `.pth` 初始權重                |
+| `CLASSIFIER_MODEL_PATH`       | 可信任的 EfficientNet V2-M `.pth` 初始權重                |
 | `DETECTOR_MODEL_PATH`         | 可信任的 YOLO26n `.pt` 初始權重                           |
-| `CUDA_VISIBLE_DEVICES`        | 限制可用 GPU；未設定時從所有可見且空閒的 GPU 選擇         |
+| `INSPECTFLOW_REQUIRE_GPU`     | 設為 `1` 時所有本機視覺模型必須使用 GPU，拒絕 CPU        |
+| `INSPECTFLOW_INFERENCE_DEVICE` | 模型執行裝置；預設 `cuda:0`，CUDA 不可用會報錯            |
+| `CUDA_VISIBLE_DEVICES`        | 限制可見 GPU；固定 GPU 模式的 `cuda:0` 指第一張可見卡     |
 | `CUDA_DEVICE_ORDER`           | 選用的 CUDA 裝置排序，例如 `PCI_BUS_ID`                   |
 | `INSPECTFLOW_HOST`            | 前端監聽位址；預設 `127.0.0.1`                            |
 | `INSPECTFLOW_ALLOWED_ORIGINS` | 允許呼叫 API 的瀏覽器 origin；供其他裝置或 HTTPS 入口使用 |
@@ -361,8 +371,8 @@ python -m pip install -r requirements-deploy.txt
 | `INSPECTFLOW_CADDY_CONFIG`    | Caddyfile 路徑；設定後才啟用 Caddy                        |
 | `GEMINI_API_KEY`              | Agent 的伺服器端憑證；不得放在前端或提交 repository       |
 | `OLLAMA_MODEL`、`OLLAMA_URL`  | 僅供舊版 `/plan`；URL 預設 `http://127.0.0.1:11434`       |
-| `INSPECTFLOW_CUSTOM_RUNNER`   | 自訂節點隔離執行器；Linux 可設為 `bwrap`                  |
-| `INSPECTFLOW_CUSTOM_PYTHON`   | 自訂節點使用的系統 Python，例如 `/usr/bin/python3.12`     |
+| `INSPECTFLOW_CUSTOM_RUNNER`   | 預設 `auto`；Windows 原生 `windows-appcontainer`、Linux `bwrap` |
+| `INSPECTFLOW_CUSTOM_PYTHON`   | 僅 Linux 的系統 Python，例如 `/usr/bin/python3.12`        |
 
 讓區域網路上的其他裝置連線時，前端可監聽 `0.0.0.0:5173`，但 API 仍固定在
 `127.0.0.1:8000`，並透過前端轉送：
@@ -390,7 +400,7 @@ INSPECTFLOW_ALLOWED_ORIGINS=http://192.168.1.100:5173
 先前問答及附加參考圖片會送至後端管理的 Google Gemini 服務；應用規劃還會傳送
 模型／類別、節點參數與畫布。自訂節點生成／修改可包含程式、測試、既有定義及
 上游結構化輸出樣本。一般應用規劃不傳送權重檔、模型路徑或即時相機串流。
-自訂 Python 只在 Linux
+自訂 Python 只在 Windows 原生 LPAC／Job 或 Linux
 bubblewrap／seccomp 隔離可用時執行；隔離失敗會回報錯誤，不會退回 API
 程序執行。
 
@@ -485,9 +495,10 @@ Agent 可用性。完整真實模型、Application、瀏覽器與 Agent 重現�
 
 ### 自訂 Python 節點無法執行
 
-確認主機是 Linux，已安裝 bubblewrap、系統 Python 3.12 與 libseccomp2，並正確
-設定 `INSPECTFLOW_CUSTOM_RUNNER`、`INSPECTFLOW_CUSTOM_PYTHON`。隔離環境不可用
-時節點會明確失敗。
+Windows 請使用 Python 3.12，將 `INSPECTFLOW_CUSTOM_RUNNER` 留空或設為 `auto`／
+`windows-appcontainer`；不需 WSL。Linux 需安裝 bubblewrap、系統 Python 3.12
+與 libseccomp2。`GET /api/custom-nodes/runner` 會實際檢查隔離啟動；環境或
+runtime 完整性檢查失敗時會提供原因，詳見[自訂節點執行環境](docs/custom-node-runner.md)。
 
 ### 服務拒絕停止或部署
 

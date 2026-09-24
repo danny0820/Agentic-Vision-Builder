@@ -479,7 +479,7 @@ def test_old_dinov3_project_migrates_geometry_without_reusing_scores(workspace):
 def test_real_supervised_train_calibrate_publish_and_inference_api(workspace, method):
     client, runtime = workspace
     root = Path(__file__).resolve().parents[1]
-    weights = root / 'models' / ('efficientnet_v2_s-dd5fe13b.pth' if method == 'classifier' else 'yolo26n.pt')
+    weights = root / 'models' / ('efficientnet_v2_m-dc08266a.pth' if method == 'classifier' else 'yolo26n.pt')
     if not weights.is_file():
         pytest.skip('Local trusted EfficientNet/YOLO26 weights unavailable')
     pid = good(client.post('/api/projects', json={'name': f'{method} 真實訓練串接'}))['id']
@@ -494,6 +494,10 @@ def test_real_supervised_train_calibrate_publish_and_inference_api(workspace, me
         dataset_path.write_text(json.dumps(dataset), encoding='utf-8')
     switch(client, pid, method, 'train', training={
         'model_path': str(weights), 'size': 64, 'epochs': 1, 'batch': 2, 'device': os.getenv('INSPECTFLOW_SMOKE_DEVICE', 'cpu'),
+        # A large backbone on eight nearly uniform 64px samples can saturate
+        # float32 softmax at the default LR. Keep real confidence values inside
+        # (0, 1) so the threshold=1 case genuinely exercises UNKNOWN decisions.
+        'learning_rate': 1e-5 if method == 'classifier' else .001,
     })
     training = wait_job(client, client.post(f'/api/projects/{pid}/train', json={'method': method}), timeout=180)
     assert training['status'] == 'completed', training

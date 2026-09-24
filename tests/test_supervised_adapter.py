@@ -7,6 +7,12 @@ from backend import supervised
 from backend.vision import NotReady
 
 
+@pytest.fixture(autouse=True)
+def isolated_adapter_device(monkeypatch):
+    monkeypatch.setenv('INSPECTFLOW_INFERENCE_DEVICE', 'cpu')
+    monkeypatch.delenv('INSPECTFLOW_REQUIRE_GPU', raising=False)
+
+
 class Tensor:
     def __init__(self,value):self.value=np.array(value)
     def cpu(self):return self
@@ -54,3 +60,59 @@ def test_missing_output_is_reported_as_not_ready(kind, monkeypatch):
     monkeypatch.setattr(supervised, 'load_model', lambda kind: model)
     with pytest.raises(NotReady):
         supervised.predict(kind, np.zeros((224,224,3),np.uint8), 224)
+
+
+def test_prediction_uses_configured_gpu_without_cpu_fallback(monkeypatch):
+    torch = pytest.importorskip('torch')
+    monkeypatch.setenv('INSPECTFLOW_INFERENCE_DEVICE', 'cuda:1')
+    monkeypatch.setenv('INSPECTFLOW_REQUIRE_GPU', '1')
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
+    monkeypatch.setattr(torch.cuda, 'device_count', lambda: 2)
+    calls = []
+
+    def predict(**kwargs):
+        calls.append(kwargs)
+        return [SimpleNamespace(boxes=[])]
+
+    model = SimpleNamespace(task='detect', predict=predict)
+    result = supervised.predict('detector', np.zeros((64, 64, 3), np.uint8), 64, loaded_model=model)
+    assert result == {'detections': []}
+    assert calls[0]['device'] == 'cuda:1'
+    with pytest.raises(ValueError, match='GPU|CUDA'):
+        supervised.predict('detector', np.zeros((64, 64, 3), np.uint8), 64, device='cpu', loaded_model=model)
+
+
+def test_model_load_uses_configured_gpu(monkeypatch, tmp_path):
+    torch = pytest.importorskip('torch')
+    from backend import efficientnet
+    monkeypatch.setenv('INSPECTFLOW_INFERENCE_DEVICE', 'cuda:1')
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
+    monkeypatch.setattr(torch.cuda, 'device_count', lambda: 2)
+    path = tmp_path / 'medium.pt'
+    path.touch()
+    monkeypatch.setenv('CLASSIFIER_MODEL_PATH', str(path))
+    monkeypatch.setattr(supervised, 'MODELS', {})
+    monkeypatch.setitem(sys.modules, 'ultralytics', SimpleNamespace(YOLO=None))
+    devices = []
+
+    def load_adapter(path, device):
+        devices.append(device)
+        return SimpleNamespace(task='classify')
+
+    monkeypatch.setattr(efficientnet, 'load_adapter', load_adapter)
+    supervised.load_model('classifier')
+    assert devices == ['cuda:1']
+    assert supervised.status('classifier')['loaded'] is True
+
+
+def test_status_reports_unavailable_gpu_without_breaking_health(monkeypatch, tmp_path):
+    torch = pytest.importorskip('torch')
+    monkeypatch.setenv('INSPECTFLOW_INFERENCE_DEVICE', 'cuda:0')
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
+    path = tmp_path / 'medium.pt'
+    path.touch()
+    monkeypatch.setenv('CLASSIFIER_MODEL_PATH', str(path))
+    result = supervised.status('classifier')
+    assert result['configured'] is True
+    assert result['loaded'] is False
+    assert 'CUDA' in result['message']

@@ -120,7 +120,9 @@ type ModelStatus = {
   classes?: string[];
   demo?: boolean;
 };
-type Health = Partial<Record<Method, ModelStatus>>;
+type Health = Partial<Record<Method, ModelStatus>> & {
+  training?: { gpu_only?: boolean };
+};
 const active = (job: Job | null | undefined) =>
   !!job && ['queued', 'running'].includes(job.status);
 const time = (stamp: number) => new Date(stamp * 1000).toLocaleString();
@@ -1746,6 +1748,7 @@ function Studio() {
                     )}
                     {isTrain && (
                       <TrainingPanel
+                        gpuOnly={health?.training?.gpu_only ?? false}
                         ref={trainingPanelRef}
                         key={`${project.id}:${project.method}`}
                         project={{ ...project, workflow: flow }}

@@ -13,6 +13,20 @@ import pytest
 from scripts import service
 
 
+def stop_test_process(process):
+    """Clean the test process and Windows virtual-environment redirector children."""
+    try:
+        tracked = [*reversed(process.children(recursive=True)), process]
+    except psutil.NoSuchProcess:
+        return
+    for child in tracked:
+        try:
+            child.kill()
+        except psutil.NoSuchProcess:
+            pass
+    psutil.wait_procs(tracked, timeout=5)
+
+
 @pytest.fixture
 def station(tmp_path, monkeypatch):
     monkeypatch.delenv("INSPECTFLOW_DATA", raising=False)
@@ -40,11 +54,10 @@ if os.getenv('INSPECTFLOW_READY_FILE'):
 server.serve_forever()
 ''')
     yield project
-    for process in psutil.process_iter(['cwd', 'cmdline']):
+    for process in psutil.process_iter(['cwd']):
         try:
-            if process.info['cwd'] == str(project) and '--production' in (process.info['cmdline'] or []):
-                process.kill()
-                process.wait(timeout=5)
+            if process.info['cwd'] == str(project):
+                stop_test_process(process)
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             pass
 
@@ -52,6 +65,31 @@ server.serve_forever()
 def manager(project):
     assert hasattr(service, 'Service')
     return service.Service(project)
+
+
+def fake_build_tools(station, monkeypatch, *, fail=False):
+    tools = station / 'fake-bin'
+    tools.mkdir()
+    for name in ('npm', 'npx'):
+        if os.name == 'nt':
+            path = tools / f'{name}.cmd'
+            body = '@echo off\n'
+            if name == 'npm':
+                body += ('if "%~2"=="build:local" (\n'
+                         '  mkdir dist\n'
+                         f'  echo {"partial" if fail else "rebuilt"}> dist/new\n'
+                         f'  exit /b {7 if fail else 0}\n)\n')
+            path.write_text(body + 'exit /b 0\n')
+        else:
+            path = tools / name
+            body = '#!/bin/sh\n'
+            if name == 'npm':
+                body += ('if [ "$2" = "build:local" ]; then mkdir -p dist; '
+                         f'echo {"partial" if fail else "rebuilt"} > dist/new; '
+                         f'exit {7 if fail else 0}; fi\n')
+            path.write_text(body + 'exit 0\n')
+            path.chmod(0o755)
+    monkeypatch.setenv('PATH', str(tools) + os.pathsep + os.environ['PATH'])
 
 
 def test_start_is_idempotent_and_stop_releases_service(station):
@@ -67,12 +105,29 @@ def test_start_is_idempotent_and_stop_releases_service(station):
 
 def test_unrelated_pid_is_never_terminated(station):
     other = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+    process = psutil.Process(other.pid)
     try:
         (station / 'data/inspectflow.pid').write_text(str(other.pid))
         manager(station).stop()
         assert other.poll() is None
     finally:
-        other.terminate()
+        stop_test_process(process)
+        other.wait(timeout=5)
+
+
+@pytest.mark.parametrize('field', ['created', 'executable'])
+def test_stale_child_identity_is_never_terminated(station, field):
+    other = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], cwd=station)
+    process = psutil.Process(other.pid)
+    try:
+        saved = service.identity(process)
+        saved[field] = saved[field] + 1 if field == 'created' else 'another-executable'
+        managed = manager(station)
+        managed.record.write_text(json.dumps({'children': [saved]}))
+        managed.stop()
+        assert other.poll() is None
+    finally:
+        stop_test_process(process)
         other.wait(timeout=5)
 
 
@@ -125,17 +180,12 @@ def test_realtime_camera_session_prevents_unforced_service_stop(station):
 
 
 def test_failed_build_restores_previous_frontend(station, monkeypatch):
-    tools = station / 'fake-bin'
-    tools.mkdir()
-    for name in ('npm', 'npx'):
-        path = tools / name
-        path.write_text('#!/bin/sh\n' + ('if [ "$2" = "build:local" ]; then mkdir -p dist; echo partial > dist/new; exit 7; fi\nexit 0\n' if name == 'npm' else 'exit 0\n'))
-        path.chmod(0o755)
-    monkeypatch.setenv('PATH', str(tools) + os.pathsep + os.environ['PATH'])
+    fake_build_tools(station, monkeypatch, fail=True)
     (station / 'dist').mkdir()
     (station / 'dist/previous').write_text('previous frontend')
-    with pytest.raises((RuntimeError, subprocess.CalledProcessError)):
+    with pytest.raises(subprocess.CalledProcessError) as failure:
         manager(station).deploy()
+    assert failure.value.returncode == 7
     assert (station / 'dist/previous').read_text() == 'previous frontend'
     assert not (station / 'dist/new').exists()
 
@@ -148,8 +198,58 @@ def test_control_lock_rejects_concurrent_operations(station):
                 pass
 
 
+def test_control_lock_blocks_other_processes_and_releases(station):
+    script = ('from pathlib import Path\n'
+              'import sys\n'
+              'from scripts.service import Service\n'
+              'with Service(Path(sys.argv[1])).lock():\n'
+              '    pass\n')
+    command = [sys.executable, '-c', script, str(station)]
+    with manager(station).lock():
+        blocked = subprocess.run(command, capture_output=True, timeout=10)
+        assert blocked.returncode != 0
+        assert b'RuntimeError' in blocked.stderr
+    assert subprocess.run(command, capture_output=True, timeout=10).returncode == 0
+
+
+def test_logs_show_recent_output_and_follow_new_lines(station):
+    managed = manager(station)
+    managed.log.parent.mkdir(parents=True)
+    managed.log.write_text(''.join(f'line-{i}\n' for i in range(100)), encoding='utf-8')
+    output = station / 'read-log.txt'
+    script = ('from pathlib import Path; import sys; from scripts.service import Service; '
+              'Service(Path(sys.argv[1])).logs()')
+    with output.open('wb') as handle:
+        child = subprocess.Popen([sys.executable, '-c', script, str(station)],
+                                 stdout=handle, stderr=subprocess.STDOUT)
+        process = psutil.Process(child.pid)
+        try:
+            deadline = time.monotonic() + 5
+            while 'line-99' not in output.read_text() and time.monotonic() < deadline:
+                time.sleep(.05)
+            initial = output.read_text()
+            assert 'line-99\n' in initial
+            assert 'line-20\n' in initial
+            assert 'line-19\n' not in initial
+            with managed.log.open('a', encoding='utf-8') as log:
+                log.write('new-line\n')
+            deadline = time.monotonic() + 5
+            while 'new-line' not in output.read_text() and time.monotonic() < deadline:
+                time.sleep(.05)
+            assert 'new-line\n' in output.read_text()
+            managed.log.write_text('replacement\n', encoding='utf-8')
+            deadline = time.monotonic() + 5
+            while 'replacement' not in output.read_text() and time.monotonic() < deadline:
+                time.sleep(.05)
+            assert 'replacement\n' in output.read_text()
+        finally:
+            stop_test_process(process)
+            child.wait(timeout=5)
+
+
 def test_existing_health_endpoint_cannot_fake_new_launcher_readiness(station):
     old = subprocess.Popen([sys.executable, 'scripts/launch.py'], cwd=station)
+    process = psutil.Process(old.pid)
     try:
         managed = manager(station)
         deadline = time.monotonic() + 5
@@ -160,7 +260,7 @@ def test_existing_health_endpoint_cannot_fake_new_launcher_readiness(station):
             managed.start(timeout=2)
         assert old.poll() is None
     finally:
-        old.terminate()
+        stop_test_process(process)
         old.wait(timeout=5)
 
 
@@ -180,6 +280,38 @@ def test_changed_dotenv_does_not_hide_running_jobs(station):
     managed.stop(force=True)
 
 
+def test_legacy_nested_backend_keeps_its_running_job_guard(station):
+    (station / 'data-a').mkdir()
+    with sqlite3.connect(station / 'data-a/inspectflow.sqlite') as con:
+        con.execute('CREATE TABLE jobs(body TEXT)')
+        con.execute('INSERT INTO jobs VALUES (?)', (json.dumps({'status': 'running'}),))
+    (station / 'worker.py').write_text(
+        'import os, subprocess, sys, time\n'
+        'from pathlib import Path\n'
+        'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", '
+        '"backend.main:app"], env={**os.environ, "INSPECTFLOW_DATA": "data-a"})\n'
+        'Path("backend.pid").write_text(str(child.pid))\n'
+        'time.sleep(60)\n')
+    script = station / 'scripts/launch.py'
+    script.write_text(script.read_text().replace('server.serve_forever()',
+        'import subprocess, sys\n'
+        'child = subprocess.Popen([sys.executable, "worker.py"])\n'
+        'server.serve_forever()'))
+    legacy = subprocess.Popen([sys.executable, 'scripts/launch.py', '--production'], cwd=station)
+    managed = manager(station)
+    try:
+        deadline = time.monotonic() + 5
+        while not (station / 'backend.pid').exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        assert (station / 'backend.pid').exists()
+        with pytest.raises(RuntimeError, match='--force'):
+            managed.stop()
+        assert managed.status()['running']
+    finally:
+        managed.stop(force=True)
+        legacy.wait(timeout=5)
+
+
 def test_stop_cleans_tracked_child_after_launcher_crashes(station):
     script = station / 'scripts/launch.py'
     script.write_text(script.read_text().replace('server.serve_forever()',
@@ -191,9 +323,10 @@ def test_stop_cleans_tracked_child_after_launcher_crashes(station):
     pid = managed.start(timeout=5)
     child = psutil.Process(int((station / 'child.pid').read_text()))
     try:
-        psutil.Process(pid).kill()
+        launcher = psutil.Process(pid)
+        launcher.kill()
         deadline = time.monotonic() + 5
-        while service.living(psutil.Process(pid)) and time.monotonic() < deadline:
+        while service.living(launcher) and time.monotonic() < deadline:
             time.sleep(.05)
         managed.stop()
         assert not service.living(child)
@@ -203,14 +336,70 @@ def test_stop_cleans_tracked_child_after_launcher_crashes(station):
             child.wait(timeout=5)
 
 
+def test_crashed_launcher_cleanup_includes_later_descendants(station):
+    (station / 'worker.py').write_text(
+        'import subprocess, sys, time\n'
+        'from pathlib import Path\n'
+        'while not Path("spawn").exists(): time.sleep(.05)\n'
+        'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
+        'Path("late-child.pid").write_text(str(child.pid))\n'
+        'time.sleep(60)\n')
+    script = station / 'scripts/launch.py'
+    script.write_text(script.read_text().replace('import signal, os, json',
+        'import signal, os, json, subprocess, sys').replace('        self.send_response(200)',
+        '        if self.path == "/spawn":\n'
+        '            Path("spawn").touch()\n'
+        '        self.send_response(200)').replace('server.serve_forever()',
+        'worker = subprocess.Popen([sys.executable, "worker.py"])\n'
+        'server.serve_forever()'))
+    managed = manager(station)
+    launcher = psutil.Process(managed.start(timeout=5))
+    assert service.alive(f'{managed.url}/spawn')
+    deadline = time.monotonic() + 5
+    while not (station / 'late-child.pid').exists() and time.monotonic() < deadline:
+        time.sleep(.05)
+    child = psutil.Process(int((station / 'late-child.pid').read_text()))
+    try:
+        assert child.pid not in {item['pid'] for item in managed._record()['children']}
+        launcher.kill()
+        deadline = time.monotonic() + 5
+        while service.living(launcher) and time.monotonic() < deadline:
+            time.sleep(.05)
+        managed.stop()
+        assert not service.living(child)
+    finally:
+        stop_test_process(child)
+
+
+def test_restart_releases_owned_process_tree_and_preserves_unrelated_process(station):
+    script = station / 'scripts/launch.py'
+    script.write_text(script.read_text().replace('server.serve_forever()',
+        'import subprocess, sys\n'
+        'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
+        'server.serve_forever()'))
+    unrelated = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+    unrelated_process = psutil.Process(unrelated.pid)
+    managed = manager(station)
+    try:
+        first = psutil.Process(managed.start(timeout=5))
+        descendants = first.children(recursive=True)
+        assert descendants
+        managed.stop()
+        assert not service.living(first)
+        assert all(not service.living(child) for child in descendants)
+        second = managed.start(timeout=5)
+        assert second != first.pid
+        assert managed.status()['healthy']
+        managed.stop()
+        assert unrelated.poll() is None
+    finally:
+        managed.stop(force=True)
+        stop_test_process(unrelated_process)
+        unrelated.wait(timeout=5)
+
+
 def test_successful_deploy_builds_starts_and_preserves_previous_output(station, monkeypatch):
-    tools = station / 'fake-bin'
-    tools.mkdir()
-    for name in ('npm', 'npx'):
-        path = tools / name
-        path.write_text('#!/bin/sh\n' + ('if [ "$2" = "build:local" ]; then mkdir -p dist; echo rebuilt > dist/new; fi\n' if name == 'npm' else 'exit 0\n'))
-        path.chmod(0o755)
-    monkeypatch.setenv('PATH', str(tools) + os.pathsep + os.environ['PATH'])
+    fake_build_tools(station, monkeypatch)
     (station / 'dist').mkdir()
     (station / 'dist/previous').write_text('previous frontend')
     managed = manager(station)

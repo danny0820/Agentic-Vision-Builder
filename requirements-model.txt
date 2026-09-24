@@ -1,3 +1,5 @@
 # Optional; install separately after the local UI/API is working.
+# NVIDIA Windows: install this file with --index-url https://download.pytorch.org/whl/cu130
+# The default Windows PyPI wheels are CPU-only; verify torch.cuda.is_available().
 torch==2.14.0
 torchvision==0.29.0

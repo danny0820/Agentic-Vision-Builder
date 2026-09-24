@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import copy
 import importlib.util
 import json
+import os
 import sqlite3
 import time
 from types import SimpleNamespace
@@ -80,13 +81,15 @@ def test_real_worker_cannot_read_host_secret_or_use_network(isolated, tmp_path):
         network = True
     except OSError:
         pass
-    return {{"outputs": {{"visible": visible, "network": network, "uid": os.getuid()}},
+    return {{"outputs": {{"visible": visible, "network": network,
+                          "uid": os.getuid() if hasattr(os, 'getuid') else None}},
              "state": {{}}, "events": [], "metrics": {{}}}}
 '''
     raw = nodes.validate_definition(definition(code, output_schema={}))
     with isolated.CustomRunner() as runner:
         result = runner.run(raw, {}, {}, {})
-    assert result['outputs'] == {'visible': False, 'network': False, 'uid': 65534}
+    assert result['outputs'] == {'visible': False, 'network': False,
+                                 'uid': None if os.name == 'nt' else 65534}
 
 
 def test_timeout_and_invalid_output_never_return_partial_state(isolated):
@@ -130,15 +133,20 @@ def test_sequenced_tests_check_expected_results_and_reset_state(isolated):
 def test_worker_blocks_process_creation_and_writes(isolated):
     nodes, _ = modules()
     raw = nodes.validate_definition(definition('''def run(payload, state, params):
-    import os
+    import os, subprocess, sys
     results = {}
     try:
-        os.fork()
+        if hasattr(os, 'fork'):
+            os.fork()
+        else:
+            subprocess.run([sys.executable, '-I', '-S', '-c', 'pass'], check=True)
         results["fork"] = True
     except OSError:
         results["fork"] = False
     try:
-        open("/tmp/escape", "w").write("data")
+        target = (os.path.join(os.path.dirname(sys.executable), 'escape')
+                  if os.name == 'nt' else '/tmp/escape')
+        open(target, "w").write("data")
         results["write"] = True
     except OSError:
         results["write"] = False

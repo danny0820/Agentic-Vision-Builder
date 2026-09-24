@@ -1,8 +1,8 @@
-"""Linux production service control; invoke through service.sh or its wrappers."""
+"""Local production service control for Windows and POSIX systems."""
 import argparse
+from collections import deque
 from contextlib import contextmanager
 from datetime import datetime, timezone
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -14,6 +14,11 @@ import time
 import uuid
 
 import psutil
+
+if os.name == 'nt':
+    import msvcrt
+else:
+    import fcntl
 
 try:
     from .launch import PROJECT, alive, frontend_url, load_environment
@@ -46,15 +51,29 @@ class Service:
 
     @contextmanager
     def lock(self):
-        with (self.control / 'service.lock').open('a') as handle:
+        with (self.control / 'service.lock').open('a+b') as handle:
+            # Windows locks a byte range, including when the file is first created.
+            if os.name == 'nt':
+                handle.seek(0, os.SEEK_END)
+                if handle.tell() == 0:
+                    handle.write(b'\0')
+                    handle.flush()
+                handle.seek(0)
             try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
+                if os.name == 'nt':
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
                 raise RuntimeError('另一個部署／啟停操作正在執行，請稍後再試。') from exc
             try:
                 yield
             finally:
-                fcntl.flock(handle, fcntl.LOCK_UN)
+                if os.name == 'nt':
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(handle, fcntl.LOCK_UN)
 
     def _record(self):
         try:
@@ -95,6 +114,11 @@ class Service:
         return [process for saved in self._record().get('children', [])
                 if (process := self._resolve(saved)) is not None]
 
+    def _write_record(self, record):
+        temporary = self.record.with_suffix('.tmp')
+        temporary.write_text(json.dumps(record))
+        temporary.replace(self.record)
+
     def _save(self, process):
         try:
             children = [identity(p) for p in process.children(recursive=True) if living(p)]
@@ -102,9 +126,7 @@ class Service:
                       'data_root': str(self._runtime_data(process))}
         except psutil.NoSuchProcess:
             return
-        temporary = self.record.with_suffix('.tmp')
-        temporary.write_text(json.dumps(record))
-        temporary.replace(self.record)
+        self._write_record(record)
         self.pid_file.write_text(str(process.pid) + '\n')
 
     def status(self):
@@ -114,9 +136,35 @@ class Service:
                 'url': self.url + '/', 'log': str(self.log),
                 'remaining_children': len(self._children()) if process is None else 0}
 
+    def logs(self):
+        self.log.parent.mkdir(parents=True, exist_ok=True)
+        self.log.touch(exist_ok=True)
+        position = 0
+        previous = None
+        while True:
+            try:
+                # Reopen between reads so log rotation also works on Windows.
+                with self.log.open(encoding='utf-8', errors='replace') as handle:
+                    stat = os.fstat(handle.fileno())
+                    current = (stat.st_dev, stat.st_ino)
+                    if previous is None:
+                        output = ''.join(deque(handle, maxlen=80))
+                    else:
+                        if previous == current and stat.st_size >= position:
+                            handle.seek(position)
+                        output = handle.read()
+                    position = handle.tell()
+                    previous = current
+                if output:
+                    print(output, end='', flush=True)
+            except FileNotFoundError:
+                pass
+            time.sleep(.25)
+
     def _runtime_data(self, process):
         # A legacy launcher loads .env for its children, not its own OS environment.
-        candidates = [p for p in process.children() if 'backend.main:app' in p.cmdline()]
+        candidates = [p for p in process.children(recursive=True)
+                      if 'backend.main:app' in p.cmdline()]
         env = (candidates[0] if candidates else process).environ()
         return (self.project / env.get('INSPECTFLOW_DATA', 'data')).resolve()
 
@@ -151,17 +199,24 @@ class Service:
         with self.log.open('ab', buffering=0) as log:
             child = subprocess.Popen(
                 [sys.executable, 'scripts/launch.py', '--production', '--no-browser'],
-                cwd=self.project, env={**self.env, 'PYTHONUNBUFFERED': '1', 'INSPECTFLOW_READY_FILE': str(ready)},
+                cwd=self.project, env={**self.env, 'PYTHONUNBUFFERED': '1',
+                                       'PYTHONIOENCODING': 'utf-8',
+                                       'INSPECTFLOW_READY_FILE': str(ready)},
                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                start_new_session=True)
+                start_new_session=os.name != 'nt',
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         process = psutil.Process(child.pid)
         try:
             deadline = time.monotonic() + timeout
             while child.poll() is None and time.monotonic() < deadline:
                 self._save(process)
                 try:
-                    acknowledged = json.loads(ready.read_text()).get('pid') == child.pid
-                except (FileNotFoundError, ValueError):
+                    ready_pid = json.loads(ready.read_text()).get('pid')
+                    # Windows virtual environments use a redirector process. The
+                    # Python worker that acknowledges readiness is its child.
+                    owned = [process, *process.children(recursive=True)]
+                    acknowledged = any(p.pid == ready_pid and living(p) for p in owned)
+                except (FileNotFoundError, ValueError, psutil.NoSuchProcess):
                     acknowledged = False
                 if (acknowledged and alive(f'{self.url}/api/health', True)
                         and alive(f'{self.url}/') and child.poll() is None):
@@ -184,7 +239,26 @@ class Service:
             self._check_jobs(force, process)
         if process:
             self._save(process)
-            tracked = list({p.pid: p for p in [*tracked, *process.children(recursive=True)]}.values())
+        # A crashed launcher can leave captured children that have spawned newer
+        # workers. Discover those descendants before terminating their parents.
+        roots = [*tracked, *([process] if process else [])]
+        for parent in roots:
+            try:
+                tracked.extend(parent.children(recursive=True))
+            except psutil.NoSuchProcess:
+                pass
+        tracked = list({p.pid: p for p in tracked}.values())
+        if tracked:
+            saved = self._record()
+            identities = []
+            for child in tracked:
+                try:
+                    identities.append(identity(child))
+                except psutil.NoSuchProcess:
+                    pass
+            saved['children'] = identities
+            self._write_record(saved)
+        if process:
             process.terminate()
             deadline = time.monotonic() + 30
             while living(process) and time.monotonic() < deadline:
@@ -230,9 +304,14 @@ class Service:
             with build_log.open('w') as log:
                 for command in commands:
                     print('執行：' + ' '.join(command), flush=True)
+                    executable = shutil.which(command[0], path=self.env.get('PATH'))
+                    if not executable:
+                        raise FileNotFoundError(f'找不到執行檔：{command[0]}')
                     # All child output stays inspectable without loading it into memory.
-                    subprocess.run(command, cwd=self.project, env=self.env, stdout=log,
-                                   stderr=subprocess.STDOUT, check=True)
+                    subprocess.run([executable, *command[1:]], cwd=self.project,
+                                   env=self.env, stdout=log, stderr=subprocess.STDOUT,
+                                   creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+                                   check=True)
         except BaseException:
             if output.exists():
                 shutil.rmtree(output)
@@ -257,11 +336,10 @@ def main():
             command.add_argument('--install-deps', action='store_true', help='更新基礎 Python 與 npm 依賴；不變動模型依賴')
     args = parser.parse_args()
     managed = Service()
-    if args.command == 'logs':
-        managed.log.parent.mkdir(parents=True, exist_ok=True)
-        managed.log.touch(exist_ok=True)
-        os.execvp('tail', ['tail', '-n', '80', '-F', str(managed.log)])
     try:
+        if args.command == 'logs':
+            managed.logs()
+            return 0
         with managed.lock():
             if args.command == 'status':
                 state = managed.status()

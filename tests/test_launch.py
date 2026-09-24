@@ -2,10 +2,54 @@ import os
 import socket
 import subprocess
 import sys
+import time
 
 import pytest
 
 from scripts import launch
+
+
+def test_gpu_only_policy_reaches_launched_services(tmp_path):
+    (tmp_path / '.env').write_text(
+        'INSPECTFLOW_REQUIRE_GPU=1\nINSPECTFLOW_INFERENCE_DEVICE=cuda:0\n',
+        encoding='utf-8')
+    env = launch.load_environment(tmp_path, {})
+    assert env['INSPECTFLOW_REQUIRE_GPU'] == '1'
+    assert env['INSPECTFLOW_INFERENCE_DEVICE'] == 'cuda:0'
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows venv redirector descendants')
+def test_stop_reaps_descendants_of_windows_launcher_children(tmp_path):
+    psutil = pytest.importorskip('psutil')
+    script = tmp_path / 'parent.py'
+    pidfile = tmp_path / 'child.pid'
+    script.write_text(
+        'import subprocess, sys, time\n'
+        'from pathlib import Path\n'
+        'p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])\n'
+        'Path(sys.argv[1]).write_text(str(p.pid))\n'
+        'time.sleep(120)\n', encoding='utf-8')
+    parent = subprocess.Popen([sys.executable, str(script), str(pidfile)])
+    owned = []
+    try:
+        deadline = time.monotonic() + 10
+        while not pidfile.exists() and time.monotonic() < deadline:
+            time.sleep(.02)
+        assert pidfile.exists()
+        owned = psutil.Process(parent.pid).children(recursive=True)
+        assert owned
+        launch.stop([parent])
+        _, alive = psutil.wait_procs(owned, timeout=3)
+        assert not alive, 'Windows child processes survived launcher shutdown'
+    finally:
+        for process in owned:
+            try:
+                process.kill()
+            except psutil.NoSuchProcess:
+                pass
+        if parent.poll() is None:
+            parent.kill()
+        parent.wait(timeout=5)
 
 
 def test_gpu_mask_from_dotenv_reaches_child_process(tmp_path):

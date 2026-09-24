@@ -22,6 +22,7 @@ ENV_KEYS = {
     'INSPECTFLOW_CADDY_CONFIG', 'INSPECTFLOW_CADDY_BINARY',
     'INSPECTFLOW_PUBLIC_URL', 'VINEXT_TRUSTED_HOSTS',
     'INSPECTFLOW_CUSTOM_RUNNER', 'INSPECTFLOW_CUSTOM_PYTHON',
+    'INSPECTFLOW_INFERENCE_DEVICE', 'INSPECTFLOW_REQUIRE_GPU',
 }
 
 
@@ -65,9 +66,33 @@ def alive(url, api=False):
 
 
 def stop(children):
+    descendants = []
+    if os.name == 'nt':
+        import psutil
+        for child in children:
+            if child.poll() is None:
+                try:
+                    descendants.extend(psutil.Process(child.pid).children(recursive=True))
+                except psutil.NoSuchProcess:
+                    pass
     for child in children:
         if child.poll() is None:
             child.terminate()
+    if os.name == 'nt':
+        # Windows venv redirectors and frontend helpers are separate processes.
+        # Captured psutil identities protect against PID reuse during shutdown.
+        for process in reversed(descendants):
+            try:
+                process.terminate()
+            except psutil.NoSuchProcess:
+                pass
+        _, alive = psutil.wait_procs(descendants, timeout=3)
+        for process in alive:
+            try:
+                process.kill()
+            except psutil.NoSuchProcess:
+                pass
+        psutil.wait_procs(alive, timeout=3)
     for child in children:
         try:
             child.wait(timeout=8)

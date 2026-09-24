@@ -215,7 +215,7 @@ def health():
     from .patchcore import status as patch_status
     from .supervised import status
     return {'status':'ok','patchcore':patch_status(),'classifier':status('classifier'),'detector':status('detector'),
-            'agent':{'mode':'ollama' if os.getenv('OLLAMA_MODEL') else 'rules','message':'本機 Ollama 流程助手' if os.getenv('OLLAMA_MODEL') else '本機規則式流程助手'},'training':{'available':True,'concurrency':1}}
+            'agent':{'mode':'ollama' if os.getenv('OLLAMA_MODEL') else 'rules','message':'本機 Ollama 流程助手' if os.getenv('OLLAMA_MODEL') else '本機規則式流程助手'},'training':{'available':True,'concurrency':1,'gpu_only':os.getenv('INSPECTFLOW_REQUIRE_GPU')=='1'}}
 
 
 @router.post('/api/models/{kind}/verify')
@@ -257,7 +257,12 @@ def start_training(pid,body:TrainRequest):
         config['augmentations'] = [n.data.model_dump() for n in order if n.data.kind in AUGMENTATION_KINDS]
         config['model_path'] = str(Path(path).resolve())
         config['model_signature'] = sha(path)
-        if config['device']=='auto':
+        if os.getenv('INSPECTFLOW_REQUIRE_GPU') == '1':
+            from .gpu_selection import inference_device
+            # This single-GPU workstation pins the visible card explicitly.
+            # Desktop graphics contexts must not prevent model execution.
+            config['device'] = inference_device(config['device'])
+        elif config['device']=='auto':
             import torch
             config['device'] = ('cuda' if torch.cuda.is_available() else
                                 'mps' if body.method == 'patchcore' and torch.backends.mps.is_available() else 'cpu')
@@ -510,13 +515,15 @@ def import_model(pid,body:ImportRequest):
         project = workspace_project(api.load_project(pid),body.method,'train')
         config = project.training.model_dump()
         config['model_path'] = str(path)
+        from .gpu_selection import inference_device
+        config['device'] = inference_device()
         recipe = inference_recipe(project,body.method,config)
         def verify():
             from .supervised import predict
-            return predict(body.method,np.zeros((config['size'],config['size'],3),np.uint8),config['size'],model_path=str(path))
+            return predict(body.method,np.zeros((config['size'],config['size'],3),np.uint8),config['size'],model_path=str(path),device=config['device'])
         prediction = api.pool.submit(verify).result()
         from .supervised import load_model
-        model = load_model(body.method,model_path=str(path))
+        model = load_model(body.method,model_path=str(path),device=config['device'])
         class_names = list(model.names.values()) if isinstance(model.names,dict) else list(model.names)
         jid = api.uid()
         directory = api.project_dir(pid)/jid/'artifact'

@@ -7,6 +7,28 @@ import subprocess
 import sys
 
 
+def inference_device(device=None):
+    """Resolve model execution explicitly; never fall back from CUDA to CPU."""
+    value = str(device if device is not None else
+                os.getenv('INSPECTFLOW_INFERENCE_DEVICE', 'cuda:0')).strip()
+    if value in ('auto', 'cuda'):
+        value = 'cuda:0'
+    elif value.isdigit():
+        value = f'cuda:{value}'
+    if os.getenv('INSPECTFLOW_REQUIRE_GPU') == '1' and not value.startswith('cuda:'):
+        raise ValueError('此工作站限定 GPU 執行模型，請選擇 CUDA；不會改用 CPU。')
+    if value in ('cpu', 'mps'):
+        return value
+    if not value.startswith('cuda:') or not value[5:].isdigit():
+        raise ValueError('模型執行裝置必須為 cpu、mps 或 cuda:N。')
+    import torch
+    if not torch.cuda.is_available():
+        raise ValueError('CUDA GPU 不可用，請檢查 NVIDIA 驅動與 CUDA 版 PyTorch；不會改用 CPU。')
+    if int(value[5:]) >= torch.cuda.device_count():
+        raise ValueError('指定的 CUDA GPU 對目前程序不可見。')
+    return value
+
+
 def _query(option):
     try:
         result = subprocess.run(

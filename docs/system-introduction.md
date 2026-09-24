@@ -247,7 +247,7 @@ Agent 預設先建立不擴增的基準，只有需求支持、變換不改變�
 | 方法     | 本專案使用的模型／方式             | 建立過程                                           | 檢測輸出                           |
 | -------- | ---------------------------------- | -------------------------------------------------- | ---------------------------------- |
 | 異常檢測 | PatchCore，WideResNet50-2 特徵抽取 | 擷取正常圖片局部特徵，選取代表特徵形成 Memory Bank | 整圖異常分數、熱圖、異常區域與判定 |
-| 影像分類 | EfficientNet V2-S                  | 以有類別標籤的圖片訓練，依驗證表現選擇產物         | 類別、信心及選用的品質判定         |
+| 影像分類 | EfficientNet V2-M                  | 以有類別標籤的圖片訓練，依驗證表現選擇產物         | 類別、信心及選用的品質判定         |
 | 物件偵測 | YOLO，預設初始權重為 YOLO26n       | 以圖片、類別與框標註訓練                           | 物件位置、類別、信心與數量         |
 
 PatchCore 建庫不等同從零訓練特徵抽取模型；它利用預訓練特徵表示正常外觀，再比較待測局部特徵與記憶庫的距離。異常分數不是缺陷機率，也不能直接把不同版本的原始分數當成同一尺度。
@@ -448,7 +448,7 @@ _圖 12：2026-09-22 真實瀏覽器載入的 `classified-contact-count` 保存�
 
 保存 Application 時，系統驗證節點與連線，固定模型產物、自訂節點版本和參數快照。模型或定義與快照不符時拒絕執行，避免同名流程在不知情下使用不同邏輯。
 
-自訂 Python 透過 Linux bubblewrap 與 seccomp 隔離執行，僅提供受限的標準函式庫環境，不掛載專案、資料或 `.env`，限制網路與建立程序。預設單次呼叫 2 秒、worker 記憶體 256 MiB、state／metrics 各 64 KiB、訊息 1 MiB。隔離不可用時回報錯誤，不退回 API 主程序執行。
+自訂 Python 在 Windows 透過原生 LPAC AppContainer 與 Job Object、在 Linux 透過 bubblewrap 與 seccomp 隔離執行。Worker 僅提供受限的標準函式庫環境，保護專案、資料或 `.env`，禁止網路連線、檔案寫入與建立子程序。預設單次呼叫 2 秒、worker 記憶體 256 MiB、state／metrics 各 64 KiB、訊息 1 MiB。隔離不可用時回報錯誤，不退回 API 主程序執行；平台差異見 [執行環境文件](custom-node-runner.md)。
 
 每一影格全部成功後才提交狀態與結果；逾時、模型失敗或不合法回傳會停止 Session，保留最後成功畫面並標示非即時狀態。相同影格 ID 的重送不會重複執行節點。詳細限制見[自訂節點與即時檢測指南](custom-nodes-and-realtime.md)及[runner 設計](custom-node-runner.md)。
 
@@ -520,7 +520,7 @@ flowchart TB
     F --> UI[流程畫布 / Label / Agent / Real-time]
     UI --> API[FastAPI API 與資料契約]
     API --> JOB[背景工作與訓練子程序]
-    JOB --> MODEL[PatchCore / EfficientNet V2-S / YOLO]
+    JOB --> MODEL[PatchCore / EfficientNet V2-M / YOLO]
     API --> PIPE[Application 執行器]
     PIPE --> MODEL
     PIPE --> RUNNER[隔離的自訂 Python worker]
@@ -543,7 +543,7 @@ flowchart TB
 | 模型運算   | PyTorch、Torchvision、Ultralytics                | 正常特徵建庫、分類與偵測           |
 | 儲存       | SQLite、檔案系統                                 | 專案、標註、工作、版本及大型檔案   |
 | Agent 串接 | HTTPX、Gemini 供應商介面                         | 需求與生成回應、錯誤及逾時處理     |
-| 自訂節點   | bubblewrap、seccomp、系統 Python 3.12            | 程式隔離與資源限制                 |
+| 自訂節點   | Python 3.12；Windows LPAC／Job、Linux bubblewrap／seccomp | 程式隔離與資源限制                 |
 | 測試       | pytest、FastAPI TestClient、Node／瀏覽器腳本     | 契約、模型串接、資料與介面操作驗證 |
 
 套件安裝版本以 [package.json](../package.json) 與 `requirements*.txt` 為準。前端 package metadata 為 `0.1.0`，FastAPI metadata 為 `0.4.0`；兩者是各自的程式標記，本文件不另外宣稱新的統一發行版本。
@@ -616,7 +616,7 @@ PatchCore 加入前處理後的 Image AUROC 為 1.0000，但固定門檻仍漏�
 | 工作站併發       | 重型工作及即時 Session 互斥，非多租戶訓練叢集                          |
 | Application 結構 | 支援線性偵測／分類鏈；不支援分支 DAG、PLC 控制或跨重啟追蹤恢復         |
 | 即時異常檢測     | PatchCore 可用於 Train／Inference，目前新即時畫布不提供 PatchCore 節點 |
-| 自訂節點環境     | 需要 Linux 隔離能力；不能假設 Windows／macOS 原生環境可直接執行        |
+| 自訂節點環境     | Windows 11 原生 LPAC／Job 或 Linux bubblewrap／seccomp；macOS 尚未提供執行器 |
 | 資料權限         | 沒有登入、角色權限、租戶隔離及完整容量配額                             |
 
 <a id="section-13"></a>
@@ -627,7 +627,7 @@ PatchCore 加入前處理後的 Image AUROC 為 1.0000，但固定門檻仍漏�
 
 基礎環境為 Python 3.12、Node.js 22.13.0 以上與 npm。模型功能另需 PyTorch／Torchvision；分類與偵測皆需安裝 `requirements-supervised.txt`（Ultralytics），並準備可信任的初始權重。GPU 是否可用取決於主機驅動、套件與資源狀態，不是介面開啟就代表模型可執行。
 
-自訂功能另外需要 Linux bubblewrap、系統 Python 3.12、libseccomp2 及可用的 namespaces。請依 [README 快速開始](../README.md#快速開始)完成依賴與 `.env` 設定。
+自訂功能在 Windows 11 與 Python 3.12 使用原生 LPAC／Job，不需 WSL、系統管理員權限或重開機；Linux 另需 bubblewrap、系統 Python 3.12、libseccomp2 及可用的 namespaces。請依 [README 快速開始](../README.md#快速開始)完成依賴與 `.env` 設定。
 
 ### 13.2 日常啟動
 

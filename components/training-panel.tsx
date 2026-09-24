@@ -52,6 +52,7 @@ export type TrainingPanelHandle = {
 };
 
 type Props = {
+  gpuOnly?: boolean;
   ref?: Ref<TrainingPanelHandle>;
   selectedKind: Kind | null;
   previewNodeId?: string | null;
@@ -623,10 +624,21 @@ export default function TrainingPanel({ ref, ...props }: Props) {
                     disabled={locked}
                     label="訓練運算裝置"
                     onChange={(v) => update('device', v)}
-                    options={[
-                      { value: 'cpu', label: 'CPU' },
-                      { value: 'cuda', label: 'GPU（自動選擇空閒卡）' },
-                    ]}
+                    options={
+                      props.gpuOnly
+                        ? [
+                            {
+                              value: config.device.startsWith('cuda:')
+                                ? config.device
+                                : 'cuda',
+                              label: 'GPU（此工作站固定使用）',
+                            },
+                          ]
+                        : [
+                            { value: 'cpu', label: 'CPU' },
+                            { value: 'cuda', label: 'GPU（自動選擇空閒卡）' },
+                          ]
+                    }
                   />
                 </label>
               </>

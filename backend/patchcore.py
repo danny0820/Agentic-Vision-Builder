@@ -110,7 +110,7 @@ def _config(config: dict) -> dict:
     return {**result, 'size': int(size), 'max_vectors': int(limit),
             'seed': int(seed), 'coreset_ratio': float(ratio),
             'model_path': str(_model_path(result.get('model_path'))),
-            'device': result.get('device', 'auto')}
+            'device': result.get('device', 'cuda:0')}
 
 
 def aggregate_features(layer2, layer3):
@@ -141,9 +141,8 @@ class _WideResNetExtractor:
             from torchvision.models import wide_resnet50_2
         except (ImportError, RuntimeError, OSError) as exc:
             raise NotReady('PatchCore 模型依賴無法載入，請安裝相容的 torch/torchvision。') from exc
-        if device == 'auto':
-            device = 'cuda' if torch.cuda.is_available() else (
-                'mps' if torch.backends.mps.is_available() else 'cpu')
+        from .gpu_selection import inference_device
+        device = inference_device(device)
         if str(device).isdigit():
             device = f'cuda:{device}'
         if device not in ('cpu', 'cuda', 'mps') and not str(device).startswith('cuda:'):
@@ -195,7 +194,7 @@ def _get_extractor(config: dict):
     signature = model_signature(str(path))
     if config.get('model_signature') and config['model_signature'] != signature:
         raise NotReady('PatchCore 權重內容已變更，必須重建記憶庫及校準。')
-    device = config.get('device', 'auto')
+    device = config.get('device', 'cuda:0')
     with _model_lock:
         if (_extractor is None or _extractor.path != path
                 or _extractor.signature != signature

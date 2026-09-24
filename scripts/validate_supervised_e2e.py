@@ -45,7 +45,7 @@ def models(client, args, report, manifest):
                             (args.fixtures / item.get('classifier_path', item['path'])).read_bytes(), 'image/jpeg')))
         uploads.insert(0, ('file', ('dataset.json', json.dumps({'samples': rows}), 'application/json')))
         imported = good(client.post(f'/api/projects/{pid}/training-datasets/classifier', files=uploads))
-        config = {'model_path': str(REPO / 'models/efficientnet_v2_s-dd5fe13b.pth'),
+        config = {'model_path': str(REPO / 'models/efficientnet_v2_m-dc08266a.pth'),
                   'dataset_path': imported['dataset_path'], 'size': 96,
                   'epochs': args.epochs, 'batch': 8, 'learning_rate': .0003,
                   'patience': 0, 'seed': 37, 'device': args.device}
@@ -281,7 +281,7 @@ def main():
     report['classifier_dataset'] = verify_fruits(args.fixtures, manifest)
     model_sources = json.loads((REPO / 'models/sources.json').read_text())
     report['initial_weights'] = {}
-    for filename in ('efficientnet_v2_s-dd5fe13b.pth', 'yolo26n.pt'):
+    for filename in ('efficientnet_v2_m-dc08266a.pth', 'yolo26n.pt'):
         digest = hashlib.sha256((REPO / 'models' / filename).read_bytes()).hexdigest()
         if digest != model_sources[filename]['sha256']:
             raise RuntimeError(f'Initial weights changed: {filename}')

@@ -87,6 +87,49 @@ def test_cpu_does_not_query_gpu(workspace, tmp_path, monkeypatch):
     assert result['status'] == 'cancelled'
 
 
+def test_gpu_only_workstation_rejects_cpu_before_queue(workspace, tmp_path, monkeypatch):
+    client, _ = workspace
+    pid = project(client, tmp_path)
+    monkeypatch.setenv('INSPECTFLOW_REQUIRE_GPU', '1')
+    response = client.post(f'/api/projects/{pid}/train', json={
+        'method': 'detector', 'config': {'device': 'cpu'}})
+    assert response.status_code == 422
+    assert '限定 GPU' in response.json()['detail']
+    assert good(client.get(f'/api/projects/{pid}'))['jobs'] == []
+
+
+def test_gpu_only_workstation_pins_cuda_without_idle_desktop_requirement(workspace, tmp_path, monkeypatch):
+    torch = pytest.importorskip('torch')
+    monkeypatch.setenv('INSPECTFLOW_REQUIRE_GPU', '1')
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
+    monkeypatch.setattr(torch.cuda, 'device_count', lambda: 1)
+    client, _ = workspace
+    pid = project(client, tmp_path)
+    def stop(jid, samples):
+        job = api.get_job(jid)
+        assert job['config']['device'] == 'cuda:0'
+        job.update(status='cancelled')
+        api.put_job(job)
+    monkeypatch.setattr(lifecycle, 'execute_training', stop)
+    result = wait_job(client, client.post(f'/api/projects/{pid}/train', json={'method': 'detector'}))
+    assert result['status'] == 'cancelled'
+
+
+def test_imported_model_records_runtime_gpu_instead_of_stale_training_cpu(workspace, tmp_path, monkeypatch):
+    from test_lifecycle import imported_detector
+    torch = pytest.importorskip('torch')
+    monkeypatch.setenv('INSPECTFLOW_REQUIRE_GPU', '1')
+    monkeypatch.setenv('INSPECTFLOW_INFERENCE_DEVICE', 'cuda:0')
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
+    monkeypatch.setattr(torch.cuda, 'device_count', lambda: 1)
+    client, _ = workspace
+    pid = good(client.post('/api/projects', json={'name': 'Imported GPU model'}))['id']
+    add_samples(pid)
+    switch(client, pid, 'detector', 'train', training={'device': 'cpu'})
+    client, pid, artifact, _ = imported_detector(workspace, tmp_path, monkeypatch, pid=pid)
+    assert artifact['config']['device'] == 'cuda:0'
+
+
 @pytest.mark.parametrize(('mps', 'expected'), [(False, 'cpu'), (True, 'mps')])
 def test_patchcore_auto_keeps_non_cuda_fallback(workspace, tmp_path, monkeypatch, mps, expected):
     torch = pytest.importorskip('torch')

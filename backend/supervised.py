@@ -8,6 +8,7 @@ import threading
 import cv2
 
 from .training_data import resize_roi
+from . import gpu_selection
 
 MODELS = {}
 MODEL_LOCK = threading.RLock()
@@ -32,11 +33,12 @@ def model_signature(kind, model_path=None):
     return digest.hexdigest()
 
 
-def load_model(kind, model_path=None, device='cpu'):
+def load_model(kind, model_path=None, device=None):
     from .vision import NotReady
     key, value, path = _model_path(kind, model_path)
     if not value or not path.is_file():
         raise NotReady(f'尚未設定 {key}。請提供已訓練、可信任的本機模型檔案；不會自動下載通用模型')
+    device = gpu_selection.inference_device(device)
     try:
         from ultralytics import YOLO
     except ImportError as exc:
@@ -60,10 +62,15 @@ def load_model(kind, model_path=None, device='cpu'):
         return MODELS[cache_key][1]
 
 
-def status(kind, model_path=None, device='cpu'):
+def status(kind, model_path=None, device=None):
     key, value, path = _model_path(kind, model_path)
+    device_error = None
+    try:
+        device = gpu_selection.inference_device(device)
+    except ValueError as exc:
+        device_error = str(exc)
     cache_key = (kind, str(path.resolve()), str(device))
-    loaded = cache_key in MODELS and MODELS[cache_key][0] == model_signature(kind, model_path)
+    loaded = not device_error and cache_key in MODELS and MODELS[cache_key][0] == model_signature(kind, model_path)
     model = MODELS[cache_key][1] if loaded else None
     names = getattr(model, 'names', {})
     classes = [str(names[k]) for k in sorted(names)] if isinstance(names, dict) else list(names)
@@ -71,16 +78,18 @@ def status(kind, model_path=None, device='cpu'):
     return {
         'configured': configured, 'loaded': loaded, 'classes': classes,
         'model': path.name if configured else '',
-        'demo': path.name in ('yolo11n.pt', 'yolo11n-cls.pt', 'yolo26n.pt', 'efficientnet_v2_s-dd5fe13b.pth'),
-        'message': '已驗證可載入' if loaded else ('已設定；請驗證模型' if configured else f'尚未設定 {key}'),
+        'demo': path.name in ('yolo11n.pt', 'yolo11n-cls.pt', 'yolo26n.pt', 'efficientnet_v2_m-dc08266a.pth'),
+        'message': device_error or ('已驗證可載入' if loaded else ('已設定；請驗證模型' if configured else f'尚未設定 {key}')),
     }
 
 
-def predict(kind, image, size, model_path=None, device='cpu', iou=.7, *, loaded_model=None):
+def predict(kind, image, size, model_path=None, device=None, iou=.7, *, loaded_model=None):
     from .vision import NotReady
+    default_device = device is None
+    device = gpu_selection.inference_device(device)
     # Preserve the legacy adapter entry point for old read-only result workflows.
     if loaded_model is None:
-        model = load_model(kind) if model_path is None and device == 'cpu' else load_model(kind, model_path, device)
+        model = load_model(kind) if model_path is None and default_device else load_model(kind, model_path, device)
     else:
         # The session validated the immutable checkpoint at startup. Reuse that
         # exact object without reading the full weights again for every crop.

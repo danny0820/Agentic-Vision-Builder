@@ -155,8 +155,8 @@ def validate_run_result(value, output_schema=None):
 
 
 def _command():
-    if os.getenv('INSPECTFLOW_CUSTOM_RUNNER', 'bwrap') != 'bwrap':
-        raise ValueError('自訂節點隔離執行已停用；INSPECTFLOW_CUSTOM_RUNNER 必須為 bwrap')
+    if os.getenv('INSPECTFLOW_CUSTOM_RUNNER', 'auto') not in ('auto', 'bwrap'):
+        raise ValueError('自訂節點隔離執行已停用；Linux INSPECTFLOW_CUSTOM_RUNNER 必須為 auto 或 bwrap')
     executable = shutil.which('bwrap')
     python = Path(os.getenv('INSPECTFLOW_CUSTOM_PYTHON', '/usr/bin/python3.12')).resolve()
     stdlib = Path('/usr/lib') / python.name
@@ -178,6 +178,12 @@ def _command():
 
 
 class CustomRunner:
+    def __new__(cls, *args, **kwargs):
+        if cls is CustomRunner and os.name == 'nt':
+            from .windows_custom_runner import WindowsCustomRunner
+            return object.__new__(WindowsCustomRunner)
+        return object.__new__(cls)
+
     def __init__(self, timeout=2.0):
         self.timeout = min(max(float(timeout), 0.05), 10.0)
         self.process = None
@@ -306,10 +312,13 @@ class CustomRunner:
 
 
 def runner_status():
+    backend = 'windows-appcontainer' if os.name == 'nt' else 'bwrap'
     try:
         with CustomRunner():
             pass
-        return {'ready': True, 'backend': 'bwrap',
-                'detail': 'Linux namespace / seccomp 隔離就緒；Python 標準函式庫，無網路與主機資料存取'}
+        return {'ready': True, 'backend': backend,
+                'detail': ('Windows LPAC / Job 隔離就緒；Python 標準函式庫，禁止網路、子程序與使用者資料存取'
+                           if os.name == 'nt' else
+                           'Linux namespace / seccomp 隔離就緒；Python 標準函式庫，無網路與主機資料存取')}
     except ValueError as exc:
-        return {'ready': False, 'backend': 'bwrap', 'detail': str(exc)}
+        return {'ready': False, 'backend': backend, 'detail': str(exc)}

@@ -208,7 +208,7 @@ def run_image(project: Project, golden, image, target_id=None, on_node=None, mod
             if not model_resource:
                 raise NotReady('請先訓練或匯入模型並選取檢測版本')
             from .supervised import predict
-            value = predict(kind,current,current.shape[1],model_path=model_resource['model_path'],device=model_resource['config'].get('device','cpu'),iou=node.data.iou)
+            value = predict(kind,current,current.shape[1],model_path=model_resource['model_path'],device=model_resource['config'].get('device'),iou=node.data.iou)
             if kind == 'detector':
                 for item in value['detections']:
                     x,y,x2,y2 = item['bbox']

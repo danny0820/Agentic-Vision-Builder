@@ -6,12 +6,16 @@ import errno
 import hashlib
 import json
 import os
-import resource
 import sys
 import traceback
 
 
 def restrict_process():
+    if os.name == 'nt':
+        from windows_custom_worker import verify_isolation
+        verify_isolation()
+        return
+    import resource
     resource.setrlimit(resource.RLIMIT_AS, (256 * 1024 * 1024,) * 2)
     resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
     resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
@@ -60,7 +64,9 @@ class CapturedLog:
 def main():
     restrict_process()
     output = sys.stdout
-    output.write(json.dumps({'ready': True, 'uid': os.getuid()}) + '\n')
+    output.write(json.dumps({'ready': True,
+        'uid': os.getuid() if hasattr(os, 'getuid') else None,
+        'isolation': 'windows-appcontainer' if os.name == 'nt' else 'bwrap'}) + '\n')
     output.flush()
     compiled = {}
     for line in sys.stdin:

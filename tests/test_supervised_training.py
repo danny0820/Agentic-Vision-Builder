@@ -16,6 +16,13 @@ from backend.training_data import prepare_dataset
 from backend.training_worker import atomic_json, numeric_metrics, run_training
 
 
+@pytest.fixture(autouse=True)
+def isolated_adapter_device(monkeypatch):
+    if os.getenv('INSPECTFLOW_RUN_TRAINING_SMOKE') != '1':
+        monkeypatch.setenv('INSPECTFLOW_INFERENCE_DEVICE', 'cpu')
+        monkeypatch.delenv('INSPECTFLOW_REQUIRE_GPU', raising=False)
+
+
 def test_missing_local_weights_fail_without_successful_artifact(tmp_path):
     result = run_training({'method': 'classifier', 'config': {'model_path': 'missing.pt'}, 'output_dir': str(tmp_path)})
     assert result['status'] == 'failed'
@@ -101,7 +108,7 @@ def test_detector_forwards_version_nms_iou(monkeypatch):
 def test_real_one_epoch_training_and_saved_checkpoint_inference(tmp_path, method):
     pytest.importorskip('ultralytics')
     root = Path(__file__).resolve().parents[1]
-    weights = root / 'models' / ('efficientnet_v2_s-dd5fe13b.pth' if method == 'classifier' else 'yolo26n.pt')
+    weights = root / 'models' / ('efficientnet_v2_m-dc08266a.pth' if method == 'classifier' else 'yolo26n.pt')
     if not weights.is_file():
         pytest.skip('Trusted local EfficientNet/YOLO26 smoke weights are not installed')
     rng = np.random.default_rng(17)
@@ -127,16 +134,22 @@ def test_real_one_epoch_training_and_saved_checkpoint_inference(tmp_path, method
     request_path = tmp_path / 'request.json'
     atomic_json(request_path, request)
     environment = {**os.environ, 'PYTHONIOENCODING': 'utf-8'}
-    process = subprocess.run([sys.executable, '-m', 'backend.training_worker', '--request', str(request_path)],
+    worker = [str(root / 'tests' / 'training_forward_audit.py')] if method == 'detector' else ['-m', 'backend.training_worker']
+    process = subprocess.run([sys.executable, *worker, '--request', str(request_path)],
                              cwd=root, env=environment, capture_output=True, text=True, encoding='utf-8', timeout=240)
     assert process.returncode == 0, process.stdout[-6000:] + process.stderr[-6000:]
+    if method == 'detector':
+        devices = json.loads(request_path.with_name('forward_devices.json').read_text())
+        assert devices['construction'], 'The detector stride-construction forward was not audited'
+        assert devices['execution'], 'The detector training forwards were not audited'
     result = json.loads((output / 'result.json').read_text(encoding='utf-8'))
     assert result['status'] == 'completed'
     assert result['selected_epoch'] == 1
     assert result['class_names'] == ['normal', 'scratch']
     assert result['selection_metric'] in result['metrics']
     assert len(result['checkpoint_sha256']) == 64
-    prediction = supervised.predict(method, cv2.imread(samples[-1]['image_path']), 64, result['checkpoint_path'])
+    prediction = supervised.predict(method, cv2.imread(samples[-1]['image_path']), 64, result['checkpoint_path'],
+                                    device=request['config']['device'])
     assert ('classes' if method == 'classifier' else 'detections') in prediction
     if method == 'classifier':
         assert {entry['name'] for entry in prediction['classes']} == {'normal', 'scratch'}

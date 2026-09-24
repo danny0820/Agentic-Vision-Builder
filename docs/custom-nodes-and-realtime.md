@@ -87,9 +87,9 @@ def run(payload, state, params):
 
 ## 執行環境與限制
 
-自訂程式目前使用 Linux bubblewrap 隔離 worker，需要系統 Python 3.12、bubblewrap、libseccomp2，以及主機允許建立必要的 namespaces。Debian／Ubuntu 環境可由管理者安裝對應套件；節點編輯器會顯示實際 runner 檢查結果。
+自訂程式使用獨立隔離 worker。Windows 11 與 Python 3.12 使用原生 LPAC AppContainer 與 Job Object，不需 WSL 或系統管理員權限；Linux 使用系統 Python 3.12、bubblewrap、libseccomp2 及可用的 namespaces。節點編輯器會顯示實際 runner 檢查結果；設定與平台差異見 [自訂 Python 節點執行環境](custom-node-runner.md)。
 
-Worker 長駐，唯讀掛載必要 Python runtime；不掛載專案、資料、家目錄、`.env`，使用非 root UID，隔離網路並透過 seccomp 禁止 socket 與建立程序。預設每次呼叫 2 秒、worker 記憶體 256 MiB、state／metrics 各 64 KiB、訊息 1 MiB；超限會明示失敗。只提供標準 Python 函式庫，不在節點內安裝套件。隔離環境不可用時不在後端主程序執行程式。
+Worker 長駐，僅提供唯讀的必要 Python runtime，保護專案、資料、家目錄與 `.env`，禁止網路連線、檔案寫入與建立子程序。Windows 以 LPAC 權限及 Job 限制執行，Linux 以非 root UID、namespaces 與 seccomp 限制執行。預設每次呼叫 2 秒、worker 記憶體 256 MiB、state／metrics 各 64 KiB、訊息 1 MiB；超限會明示失敗。只提供標準 Python 函式庫，不在節點內安裝套件。隔離環境不可用時不在後端主程序執行程式。
 
 模型與相機仍由後端操作。相機指「後端工作站連接的相機」；遠端瀏覽器自己的鏡頭不會自動接入。一次只執行一個即時 Session，與原本訓練／檢測互斥。相機只保留最新等待影格，會顯示掉幀數；影片回放逐格处理。畫面與結果按 frame_id 配對。
 

@@ -39,7 +39,7 @@ def test_checkpoint_roundtrip_and_class_order(tmp_path, monkeypatch):
     path = tmp_path / 'model.pt'
     module.save_checkpoint(path, model, ['正常', 'scratch'], 64)
     checkpoint = torch.load(path, weights_only=True)
-    assert checkpoint['architecture'] == 'efficientnet_v2_s'
+    assert checkpoint['architecture'] == 'efficientnet_v2_m'
     adapter = module.load_adapter(path, 'cpu')
     image = np.zeros((40, 96, 3), np.uint8)
     image[:, :12] = (0, 0, 255)
@@ -65,7 +65,7 @@ def test_invalid_native_checkpoint_never_falls_back(tmp_path):
     torch = pytest.importorskip('torch')
     module = native()
     path = tmp_path / 'bad.pt'
-    torch.save({'architecture': 'efficientnet_v2_s', 'format_version': 99}, path)
+    torch.save({'architecture': 'efficientnet_v2_m', 'format_version': 99}, path)
     with pytest.raises(ValueError):
         module.read_checkpoint(path)
 
@@ -100,10 +100,101 @@ def test_native_training_selects_checkpoint_and_honors_cancellation(tmp_path, mo
                           'epochs': 2, 'batch': 2, 'learning_rate': .001, 'patience': 1}}
     result = run_training(request)
     assert result['status'] == 'completed', result
-    assert result['architecture'] == 'efficientnet_v2_s'
+    assert result['architecture'] == 'efficientnet_v2_m'
     assert result['selection_metric'] == 'metrics/accuracy_top1'
     assert result['selected_epoch'] in (1, 2)
     adapter = module.load_adapter(result['checkpoint_path'], 'cpu')
     assert set(adapter.names.values()) == {'normal', 'scratch'}
     (output / 'cancel').touch()
     assert run_training(request)['status'] == 'cancelled'
+
+
+def test_model_accepts_official_medium_architecture_without_downloading():
+    torch = pytest.importorskip('torch')
+    models = pytest.importorskip('torchvision.models')
+    module = native()
+    with torch.device('meta'):
+        reference = models.efficientnet_v2_m(weights=None, num_classes=2)
+        model = module.build_model(2)
+    # Strict compatibility prevents a mislabeled V2-S implementation from passing.
+    model.load_state_dict(reference.state_dict(), strict=True)
+
+
+def test_small_native_checkpoint_is_rejected_with_migration_guidance(tmp_path):
+    torch = pytest.importorskip('torch')
+    module = native()
+    path = tmp_path / 'small.pt'
+    module.save_checkpoint(path, tiny_model(2), ['normal', 'scratch'], 64)
+    checkpoint = torch.load(path, weights_only=True)
+    checkpoint['architecture'] = 'efficientnet_v2_s'
+    torch.save(checkpoint, path)
+    with pytest.raises(ValueError, match='V2-M'):
+        module.read_checkpoint(path)
+
+
+@pytest.mark.parametrize('variant', ['s', 'm'])
+def test_raw_torchvision_checkpoint_requires_medium_architecture(tmp_path, variant):
+    torch = pytest.importorskip('torch')
+    models = pytest.importorskip('torchvision.models')
+    module = native()
+    path = tmp_path / 'pretrained.pth'
+    # Meta tensors retain architecture shapes without allocating 200 MB of weights.
+    with torch.device('meta'):
+        reference = getattr(models, f'efficientnet_v2_{variant}')(weights=None)
+    torch.save(reference.state_dict(), path)
+    if variant == 's':
+        with pytest.raises(ValueError, match='V2-M'):
+            module.read_checkpoint(path)
+    else:
+        checkpoint = module.read_checkpoint(path)
+        assert checkpoint['architecture'] == 'efficientnet_v2_m'
+        assert len(checkpoint['class_names']) == 1000
+        assert checkpoint['pretrained'] is True
+
+
+def test_incompatible_medium_weights_report_clear_error(tmp_path, monkeypatch):
+    torch = pytest.importorskip('torch')
+    module = native()
+    monkeypatch.setattr(module, 'build_model', tiny_model)
+    path = tmp_path / 'broken.pt'
+    module.save_checkpoint(path, tiny_model(3), ['normal', 'scratch'], 64)
+    with pytest.raises(ValueError, match='V2-M'):
+        module.load_adapter(path, 'cpu')
+
+
+def test_public_adapter_rejects_cpu_when_gpu_is_required(tmp_path, monkeypatch):
+    pytest.importorskip('torch')
+    module = native()
+    monkeypatch.setattr(module, 'build_model', tiny_model)
+    monkeypatch.setenv('INSPECTFLOW_REQUIRE_GPU', '1')
+    path = tmp_path / 'medium.pt'
+    module.save_checkpoint(path, tiny_model(2), ['normal', 'scratch'], 64)
+    with pytest.raises(ValueError, match='GPU|CUDA'):
+        module.load_adapter(path, 'cpu')
+
+
+def test_cpu_classifier_cannot_forward_when_gpu_is_required(tmp_path, monkeypatch):
+    pytest.importorskip('torch')
+    module = native()
+    monkeypatch.setattr(module, 'build_model', tiny_model)
+    path = tmp_path / 'medium.pt'
+    module.save_checkpoint(path, tiny_model(2), ['normal', 'scratch'], 64)
+    adapter = module.Classifier(module.read_checkpoint(path), 'cpu')
+
+    def reject_forward(*args):
+        raise AssertionError('CPU model forward was reached')
+
+    adapter.model.register_forward_pre_hook(reject_forward)
+    monkeypatch.setenv('INSPECTFLOW_REQUIRE_GPU', '1')
+    with pytest.raises(ValueError, match='GPU|CUDA'):
+        adapter.classify(np.zeros((64, 64, 3), np.uint8), 64)
+
+
+def test_direct_training_rejects_cpu_when_gpu_is_required(tmp_path, monkeypatch):
+    pytest.importorskip('torch')
+    module = native()
+    monkeypatch.setenv('INSPECTFLOW_REQUIRE_GPU', '1')
+    monkeypatch.setattr(module, 'build_model', lambda count: pytest.fail('Model initialization was reached'))
+    with pytest.raises(ValueError, match='GPU|CUDA'):
+        module.train({'device': 'cpu'}, {'class_names': ['normal', 'scratch']}, tmp_path,
+                     {'class_names': ['normal', 'scratch']}, lambda: None, lambda *args: None)

@@ -58,7 +58,7 @@ def download(path, url, prefix=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--patchcore', action='store_true', help='Install WideResNet50-2 ImageNet V1 weights')
-    parser.add_argument('--supervised', action='store_true', help='Install EfficientNet V2-S and YOLO26n pretrained weights')
+    parser.add_argument('--supervised', action='store_true', help='Install EfficientNet V2-M and YOLO26n pretrained weights')
     parser.add_argument('--all', action='store_true', help='Install PatchCore and both supervised example weights')
     args = parser.parse_args()
     if not (args.patchcore or args.supervised or args.all):
@@ -76,11 +76,11 @@ def main():
                                'purpose': 'Frozen ImageNet backbone; build normal memory bank and calibrate before inspection'}
         config['PATCHCORE_MODEL_PATH'] = path.as_posix()
     if args.supervised or args.all:
-        name = 'efficientnet_v2_s-dd5fe13b.pth'
+        name = 'efficientnet_v2_m-dc08266a.pth'
         path = directory / name
         url = f'https://download.pytorch.org/models/{name}'
-        digest = download(path, url, 'dd5fe13b')
-        manifest[name] = {'source': url, 'sha256': digest, 'architecture': 'efficientnet_v2_s',
+        digest = download(path, url, 'dc08266a')
+        manifest[name] = {'source': url, 'sha256': digest, 'architecture': 'efficientnet_v2_m',
                           'weights': 'IMAGENET1K_V1', 'purpose': 'Pretrained classifier; fine-tune on reviewed classes'}
         config['CLASSIFIER_MODEL_PATH'] = path.as_posix()
     examples = [('DETECTOR', 'yolo26n.pt')] if args.supervised or args.all else []

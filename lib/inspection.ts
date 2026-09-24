@@ -468,7 +468,7 @@ export const nodeContracts: Record<
     input: '整圖類別 train 與 validation 圖片',
     output: '驗證後的分類 checkpoint',
     description:
-      '以 EfficientNet V2-S 本機訓練分類模型，選用 validation 表現最佳的 checkpoint。品質標籤與分類類別各自保存。',
+      '以 EfficientNet V2-M 本機訓練分類模型，選用 validation 表現最佳的 checkpoint。品質標籤與分類類別各自保存。',
   },
   train_detector: {
     input: '完成物件框審核的 train 與 validation 圖片',

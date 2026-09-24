@@ -48,6 +48,9 @@ def validate_request(request):
     if method not in ('classifier', 'detector'):
         raise ValueError('不支援的監督式訓練方法')
     config = request.get('config') or {}
+    if os.getenv('INSPECTFLOW_REQUIRE_GPU') == '1':
+        from .gpu_selection import inference_device
+        config['device'] = inference_device(config.get('device', 'cuda'))
     yolo_augmentation_options(method, config.get('augmentations', []))
     path = Path(config.get('model_path') or '')
     if not path.is_file() or path.suffix.lower() not in ('.pt', '.pth'):
@@ -194,6 +197,16 @@ def run_training(request):
                 return FullRoiValidator(self.test_loader, self.save_dir, args=copy(self.args), _callbacks=self.callbacks)
 
         class LocalDetectionTrainer(LocalDatasetTrainer, DetectionTrainer):
+            def get_model(self, cfg=None, weights=None, verbose=True):
+                import torch
+                from .gpu_selection import inference_device
+                # Ultralytics executes a stride-probing forward in its model
+                # constructor, before the trainer's later model.to(device).
+                # Keep that forward on the requested GPU as well as training.
+                device = inference_device(str(self.device))
+                with torch.device(device):
+                    return super().get_model(cfg=cfg, weights=weights, verbose=verbose)
+
             def build_dataset(self, img_path, mode='train', batch=None):
                 # Only explicitly configured augmentation should run, regardless
                 # of whether the optional Albumentations package is installed.

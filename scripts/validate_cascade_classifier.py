@@ -132,7 +132,7 @@ def train(client, args, base, report):
                                      (directory / item['image_path']).read_bytes(), 'image/png')))
         files.insert(0, ('file', ('dataset.json', json.dumps({'samples': rows}), 'application/json')))
         imported = good(client.post(f'/api/projects/{pid}/training-datasets/classifier', files=files))
-        config = {'model_path': str(REPO / 'models/efficientnet_v2_s-dd5fe13b.pth'),
+        config = {'model_path': str(REPO / 'models/efficientnet_v2_m-dc08266a.pth'),
                   'dataset_path': imported['dataset_path'], 'size': 96,
                   'epochs': 8, 'batch': 8, 'learning_rate': .0003,
                   'patience': 0, 'seed': 37, 'device': args.device}

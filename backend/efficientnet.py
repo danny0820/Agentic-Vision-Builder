@@ -1,4 +1,4 @@
-"""Offline EfficientNet V2-S training and versioned, weights-only checkpoints."""
+"""Offline EfficientNet V2-M training and versioned, weights-only checkpoints."""
 import hashlib
 import math
 from pathlib import Path
@@ -11,14 +11,22 @@ import numpy as np
 import torch
 
 from .training_data import PREPROCESSING as DATA_PREPROCESSING, resize_roi
+from . import gpu_selection
 
-ARCHITECTURE = 'efficientnet_v2_s'
+ARCHITECTURE = 'efficientnet_v2_m'
 PREPROCESSING = 'full_roi_resize_linear_rgb_imagenet_normalize_v1'
 
 
 def build_model(count):
-    from torchvision.models import efficientnet_v2_s
-    return efficientnet_v2_s(weights=None, num_classes=count)
+    from torchvision.models import efficientnet_v2_m
+    return efficientnet_v2_m(weights=None, num_classes=count)
+
+
+def load_weights(model, state_dict):
+    try:
+        model.load_state_dict(state_dict, strict=True)
+    except RuntimeError as exc:
+        raise ValueError('EfficientNet V2-M 權重架構或類別數不符；V2-S 權重無法直接轉用，請使用 V2-M 初始權重重新訓練') from exc
 
 
 def resolve_device(value):
@@ -50,6 +58,8 @@ def read_checkpoint(path):
         return None
     if not isinstance(state, dict):
         return None
+    if 'architecture' in state and state['architecture'] != ARCHITECTURE:
+        raise ValueError(f'分類 checkpoint 架構 {state["architecture"]} 不支援；請使用 EfficientNet V2-M 權重重新訓練')
     if state.get('architecture') == ARCHITECTURE:
         names = state.get('class_names')
         if (state.get('format_version') != 1 or state.get('preprocessing') != PREPROCESSING
@@ -61,14 +71,15 @@ def read_checkpoint(path):
                 or not isinstance(state.get('state_dict'), dict)):
             raise ValueError('EfficientNet checkpoint 格式、類別或前處理契約不符')
         return state
-    # Official TorchVision IMAGENET1K_V1 state_dict; strict loading below checks architecture.
+    # The final M convolution distinguishes unversioned TorchVision M weights
+    # from S (no stage 8) and L (640 input channels). Loading remains strict.
     if 'features.0.0.weight' in state and 'classifier.1.weight' in state:
-        from torchvision.models import EfficientNet_V2_S_Weights
+        if tuple(getattr(state.get('features.8.0.weight'), 'shape', ())) != (1280, 512, 1, 1):
+            raise ValueError('分類初始權重不是 EfficientNet V2-M；V2-S 權重無法直接轉用，請使用 V2-M 初始權重重新訓練')
+        from torchvision.models import EfficientNet_V2_M_Weights
         return {'architecture': ARCHITECTURE, 'format_version': 1,
-                'state_dict': state, 'class_names': list(EfficientNet_V2_S_Weights.IMAGENET1K_V1.meta['categories']),
+                'state_dict': state, 'class_names': list(EfficientNet_V2_M_Weights.IMAGENET1K_V1.meta['categories']),
                 'preprocessing': PREPROCESSING, 'size': None, 'pretrained': True}
-    if 'architecture' in state:
-        raise ValueError('不支援此分類 checkpoint 架構')
     return None
 
 
@@ -87,7 +98,7 @@ class Classifier:
     def __init__(self, checkpoint, device):
         self.device = resolve_device(device)
         self.model = build_model(len(checkpoint['class_names']))
-        self.model.load_state_dict(checkpoint['state_dict'], strict=True)
+        load_weights(self.model, checkpoint['state_dict'])
         self.model.eval().requires_grad_(False).to(self.device)
         self.names = dict(enumerate(checkpoint['class_names']))
         self.size = checkpoint['size']
@@ -95,12 +106,14 @@ class Classifier:
     def classify(self, image, size):
         if self.size is not None and self.size != size:
             raise ValueError('輸入尺寸與分類 checkpoint 不符，請使用保存的訓練尺寸')
+        gpu_selection.inference_device(str(self.device))
         with torch.inference_mode():
             probs = self.model(image_tensor(image, size).unsqueeze(0).to(self.device)).softmax(1)[0].cpu().tolist()
         return {'classes': [{'name': self.names[i], 'confidence': p} for i, p in enumerate(probs)]}
 
 
-def load_adapter(path, device='cpu'):
+def load_adapter(path, device=None):
+    device = gpu_selection.inference_device(device)
     checkpoint = read_checkpoint(path)
     return Classifier(checkpoint, device) if checkpoint is not None else None
 
@@ -124,7 +137,7 @@ class RoiDataset(torch.utils.data.Dataset):
 
 def train(config, dataset, output, checkpoint, check_cancel, progress):
     started = time.time()
-    device = resolve_device(config.get('device', 'cuda'))
+    device = resolve_device(gpu_selection.inference_device(config.get('device', 'cuda')))
     seed = config.get('seed', 0)
     random.seed(seed)
     np.random.seed(seed)
@@ -135,7 +148,7 @@ def train(config, dataset, output, checkpoint, check_cancel, progress):
     torch.backends.cudnn.deterministic = True
     names, size = dataset['class_names'], int(config.get('size', 256))
     model = build_model(len(checkpoint['class_names']))
-    model.load_state_dict(checkpoint['state_dict'], strict=True)
+    load_weights(model, checkpoint['state_dict'])
     # A new task always receives a fresh head, even if the number of classes matches.
     new_model = build_model(len(names))
     backbone = {k: v for k, v in model.state_dict().items() if not k.startswith('classifier.')}
@@ -204,7 +217,8 @@ def train(config, dataset, output, checkpoint, check_cancel, progress):
             break
     check_cancel()
     del model, new_model, optimizer
-    verified = load_adapter(selected, 'cpu')
+    # Structural checkpoint verification does not execute model inference.
+    verified = Classifier(read_checkpoint(selected), 'cpu')
     if list(verified.names.values()) != names:
         raise ValueError('分類產物類別驗證失敗')
     return {'status': 'completed', 'method': 'classifier', 'architecture': ARCHITECTURE,
