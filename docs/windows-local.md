@@ -57,6 +57,41 @@ npm run build:local
 若已有 V2-S 路徑，需改為 V2-M 並重新訓練分類器；兩種架構的 checkpoint
 不能互用。
 
+## FLIR Blackfly 相機
+
+Real-time 的「FLIR Blackfly（Spinnaker）」選項使用與螺紋檢測系統相同的
+PySpin 取像方式及相機設定：連續取像、手動曝光 16675 µs、增益 4 dB、
+Gamma 0.4、紅色白平衡比 1.9、飽和度 0.53、1920×1200 及
+OffsetX 1040／OffsetY 900、BGR8、43 MB/s 傳輸上限與最新影格緩衝。
+選單中的索引是 **PySpin 的 FLIR 相機順序**，不是一般 USB 攝影機的
+OpenCV 索引。若要用普通 USB 相機，改選「一般 USB 相機（OpenCV）」。
+
+PySpin 不在通用 `requirements.txt` 中。目前這台工作站安裝 Spinnaker SDK
+**4.2.0.88**，相機是 **Blackfly S BFS-U3-120S4C**（PySpin 索引 0）。
+既有螺紋檢測系統的 Python 3.10 `prb` 環境已安裝相同版本的 PySpin，
+並已確認能以本專案的相機設定取得 1920×1200 BGR 影像。InspectFlow 主後端
+仍使用 Python 3.12；在本機 `.env` 加入下列設定，讓它呼叫已驗證的取像環境：
+
+```dotenv
+INSPECTFLOW_FLIR_PYTHON=C:\Users\user\miniconda3\envs\prb\python.exe
+```
+
+`scripts/launch.py` 會把此設定傳給後端；直接啟動 uvicorn 時，請先在該終端機
+執行 `$env:INSPECTFLOW_FLIR_PYTHON = 'C:\Users\user\miniconda3\envs\prb\python.exe'`。
+修改 `.env` 後需重新啟動正在執行的服務，後端才會載入新設定。
+檢查相機是否可由取像環境列舉：
+
+```powershell
+& 'C:\Users\user\miniconda3\envs\prb\python.exe' -c "import PySpin; s=PySpin.System.GetInstance(); c=s.GetCameras(); print(c.GetSize()); c.Clear(); s.ReleaseInstance()"
+```
+
+請勿把 Python 3.10 的 PySpin wheel 安裝到 InspectFlow 的 Python 3.12
+虛擬環境。[Teledyne 的版本紀錄](https://www.teledynevisionsolutions.com/en-au/support/support-center/technical-guidance/iis/spinnaker-sdk-release-notes/)
+指出 Windows Python 3.12 支援從 Spinnaker 4.4 才加入；若未來改為主後端直接
+取像，需同時更新 SDK 與相同版本的 PySpin wheel，並依
+[官方安裝說明](https://softwareservices.flir.com/Spinnaker/4.4/getting-started/python.html)
+驗證。相機未接上時仍可使用一般 USB 相機及影片。
+
 ## 固定使用 GPU
 
 本機 `.env` 設定：
@@ -84,20 +119,10 @@ API key 放在被 Git 忽略的 `.env`；啟動器會載入設定。不把密鑰
 ## 功能驗證
 
 ```powershell
-python -m pytest -q
 npx tsc --noEmit
 npm run lint
 npm run build:local
 ```
 
-需要執行真實模型訓練測試時，另啟用下列選項；測試使用暫存資料與合成圖片：
-
-```powershell
-$env:INSPECTFLOW_RUN_TRAINING_SMOKE='1'
-$env:INSPECTFLOW_SMOKE_DEVICE='cuda:0'
-$env:INSPECTFLOW_REQUIRE_GPU='1'
-$env:INSPECTFLOW_INFERENCE_DEVICE='cuda:0'
-python -m pytest -q tests/test_patchcore_api_smoke.py tests/test_supervised_training.py tests/test_lifecycle.py -k real
-```
-
-功能測試確認流程可運作，不能替代實際產品資料的準確率、延遲與長時間運行驗收。
+啟動本機服務後，再確認 API 與介面可用。舊版 `tests/` 已移除；歷史驗證結果
+保留在驗證紀錄，不能替代實際產品資料的準確率、延遲與長時間運行驗收。

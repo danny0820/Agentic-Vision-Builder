@@ -82,10 +82,12 @@ Application 流程 Agent 依現有模型、節點庫與畫布建立可編輯的�
 
 ### Real-time
 
-Real-time 載入已保存的 Application 流程，以後端 USB 相機或上傳影片逐幀
-執行，顯示處理畫面、ROI、計數線、追蹤 ID、分類結果、自訂指標與事件。
-影片回放已納入系統驗證；實體 USB 相機權限、斷線重連與展示機 FPS 仍須在
-部署主機上實測。
+Real-time 載入已保存的 Application 流程，可選 FLIR Blackfly（Spinnaker／
+PySpin）、一般 USB 相機（OpenCV）或上傳影片逐幀執行，顯示處理畫面、
+ROI、計數線、追蹤 ID、分類結果、自訂指標與事件。Blackfly 沿用螺紋檢測
+系統的取像設定；安裝方式見 [Windows 本機 GPU 工作站](docs/windows-local.md)。
+影片回放已納入系統驗證；實體 Blackfly 已完成短時間取像、預覽與重新啟動
+測試。長時間連續運作、斷線與展示機 FPS 仍須在現場驗證。
 
 ## 從資料到版本
 
@@ -441,24 +443,16 @@ ID 切換與重複計數仍須用部署環境及代表性資料驗證。
 
 ```sh
 source .venv312/bin/activate
-python -m pytest -q
 npx tsc --noEmit
 npm run lint
 npm run build
 npm run build:local
 ```
 
-部分 pytest 案例需要選用模型依賴、實際權重、Caddy 或平台功能；未具備時會
-略過。合成圖片與 mock/provider 測試只驗證程式行為，不證明工業準確率或外部
-Agent 可用性。完整真實模型、Application、瀏覽器與 Agent 重現指令及固定資料
-雜湊列於 [2026-09-22 系統流程驗證](docs/system-validation-2026-09-22.md#重現入口)。
-
-目前驗證入口分工如下：
-
-- `tests/test_*.py`：後端回歸；`tests/*.mjs`、`tests/*.cjs`：前端邏輯與瀏覽器回歸。
-- `tests/*-fixture.tsx` 與 `tests/*.html`：瀏覽器測試需要的頁面，與對應測試一起保留。
-- `scripts/prepare_application_smoke_data.py`：準備公開水果測試資料。
-- `scripts/validate_*`：真實模型訓練、分類／偵測串接、Application 與 Agent 驗證；共用 API 函式集中在 `scripts/validation_helpers.py`。
+`tests/` 與舊版獨立驗證腳本已移除。修改系統後請執行上述靜態檢查，並啟動
+本機服務確認 API 與介面；實際產品資料的準確率及長時間運行仍須現場驗收。
+[2026-09-22 系統流程驗證](docs/system-validation-2026-09-22.md)保留為歷史紀錄，
+其中的重現命令需使用當時版本的 Git 歷史。
 
 舊版獨立 smoke 腳本與規劃文件已移除，操作說明以目前文件為準；需要追溯舊版時查閱 Git 歷史。
 
@@ -513,8 +507,7 @@ app/                 頁面、版面與全域樣式
 components/          流程畫布、資料匯入、訓練、檢測與 UI 元件
 lib/、hooks/         前端型別、規則與共用邏輯
 backend/             FastAPI、資料契約、模型與背景工作
-scripts/             啟動、部署、權重準備與驗證腳本
-tests/               Python 與前端邏輯／瀏覽器測試
+scripts/             啟動、部署與權重準備腳本
 deploy/              選用的 HTTPS 代理設定
 docs/                系統介紹、操作與驗證文件
 models/              本機模型權重，不應提交

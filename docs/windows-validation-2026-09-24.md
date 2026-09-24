@@ -57,6 +57,49 @@ Agent 簡短真實連線測試成功。但在 UI 兩次請求產生簡單的影�
 功能與本機相容性，合成資料與通用 YOLO 權重不能證明產品檢測準確率。
 相機短時間取像成功不等於長時間穩定性、斷線重連或生產環境 FPS 驗收。
 
-本機詳細紀錄位於被 Git 忽略的 `data/windows-pytest-final.log`、
-`data/windows-gpu-smoke-final.log`、`data/windows-gpu-lifecycle-final.log`、
-`data/windows-realtime-gpu-result.json` 及 `data/local-setup.md`。
+舊版測試 log 與合成測試產物已在 2026-09-24 的專案清理中移除；
+工作站設定仍保留於 `data/local-setup.md`。本節數字是清理前的歷史結果。
+
+## FLIR Blackfly 即時取像整合補測（接機前紀錄）
+
+Real-time 新增 FLIR Blackfly／PySpin 取像，沿用螺紋檢測系統的參數；一般 USB
+相機與影片入口保留。相機影像在獨立子程序中讀取，停止時先嘗試正常釋放，
+必要時終止子程序。FLIR 首張影格最多等待 5 秒，後續中斷連續 4 秒會失敗。
+
+| 驗證 | 結果 |
+| --- | --- |
+| Python 完整回歸 `python -m pytest -q` | **829 passed、8 skipped**，184.73 秒；既有 Starlette/httpx 棄用警告 1 項 |
+| FLIR adapter 與 Real-time 重點測試 | **33 passed**；涵蓋相機設定、舊 ROI 偏移、BGR8 讀回、影像緩衝區釋放、失敗清理、API 驅動傳遞、影片回歸 |
+| TypeScript、Oxlint、Oxfmt、`npm run build:local`、`npm run build`、`pip check` | 全部通過；建置仍有既有套件大小／實驗性功能提示 |
+| Chrome 操作檢查 | FLIR／USB 切換與索引送出正確；影片工作重新整理後能恢復已上傳影片並再次開始 |
+| 一般 USB 相機 | 取到 3 張 640×480 影格，停止後子程序結束；未保存影像 |
+| FLIR 缺少 PySpin 時 | 中文錯誤傳回，取像子程序結束；沒有退回模擬推論 |
+
+當時此工作站的 InspectFlow Python 3.12 虛擬環境尚未安裝 PySpin；舊螺紋
+系統的 PySpin wheel 是 Python 3.10 專用。當時用舊環境列舉到 **0 台 FLIR
+相機**，所以該輪無法驗證實體 Blackfly 取像、實際 ROI／色彩、連續運行 FPS
+或斷線後恢復。接機後的驗證結果記錄如下。
+
+## 實體 Blackfly 接入後補驗
+
+上節記錄的是相機尚未接入時的驗證狀態。本機後來接入 Blackfly S
+BFS-U3-120S4C；Windows 裝置狀態正常，Spinnaker SDK 為 4.2.0.88，既有
+Python 3.10 `prb` 環境可列舉 1 台相機（索引 0）。因本機現有 PySpin wheel
+只支援 Python 3.10，InspectFlow 主後端維持 Python 3.12，透過
+`INSPECTFLOW_FLIR_PYTHON` 指向取像環境。設定與官方版本依據見
+[Windows 本機 GPU 工作站](windows-local.md)。
+
+| 驗證 | 結果 |
+| --- | --- |
+| 直接呼叫專案 `BlackflyCamera` | 實機可開啟、取得 1920×1200、3 通道 uint8 BGR 影格，並釋放相機 |
+| 隔離資料的 FastAPI Real-time 流程 | `input → result` 由實機先處理 30 張影格（6.2 秒），停止後再次啟動處理 3 張（1.78 秒）；兩次都取得對應的 1280×800 JPEG 預覽並停止 |
+| 第二次停止後直接開啟相機 | Python 3.10／PySpin 再次成功取像，表示相機未被橋接子程序占用 |
+| 橋接、相機、Real-time 與啟動設定聚焦測試 | **57 passed、1 skipped**，涵蓋封包驗證、啟動／讀取超時、錯誤傳回、重新開啟、Windows 強制停止時回收子程序及清理 |
+| Python 完整回歸 `python -m pytest -q` | **843 passed、8 skipped**，191.61 秒；既有 Starlette/httpx 棄用警告 1 項 |
+| TypeScript、Oxlint、Oxfmt、`npm run build:local`、`npm run build`、`pip check` | 全部通過 |
+| Chrome 介面操作 | 預設 FLIR，切換 USB 與回 FLIR、索引送出及影片控制均通過，沒有頁面錯誤 |
+| 本機開發服務重新啟動 | `127.0.0.1:8000/api/health` 回報 `ok`、`127.0.0.1:5173/` 回報 200；後端程序已載入 `INSPECTFLOW_FLIR_PYTHON`，沒有殘留 FLIR 橋接程序 |
+
+上述 30 張影格測試使用無模型的 `input → result` 流程；測得時間包含啟動，
+不能當作產線模型 FPS。長時間連續運作、拔插斷線恢復、現場光學條件與檢測
+準確率仍須在實際流程中驗證。

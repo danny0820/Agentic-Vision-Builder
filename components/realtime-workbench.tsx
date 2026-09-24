@@ -80,6 +80,7 @@ function RealtimePanel({ project }: { project: Project | null }) {
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
   const [pipelineId, setPipelineId] = useState('');
   const [sourceKind, setSourceKind] = useState<'camera' | 'video'>('camera');
+  const [cameraDriver, setCameraDriver] = useState<'flir' | 'usb'>('flir');
   const [cameraIndex, setCameraIndex] = useState(0);
   const [video, setVideo] = useState<{ id: string; name: string } | null>(null);
   const [session, setSession] = useState<RealtimeSession | null>(null);
@@ -117,7 +118,13 @@ function RealtimePanel({ project }: { project: Project | null }) {
         undefined,
         controller.signal,
       ),
-    ]).then(([flows, sessions]) => {
+      api<{ id: string; name: string }[]>(
+        `/projects/${projectId}/realtime/videos`,
+        'GET',
+        undefined,
+        controller.signal,
+      ),
+    ]).then(([flows, sessions, videos]) => {
       if (controller.signal.aborted) return;
       if (flows.status === 'fulfilled') {
         setPipelines(flows.value);
@@ -130,9 +137,20 @@ function RealtimePanel({ project }: { project: Project | null }) {
         if (existing) {
           setSession(existing);
           setPipelineId(existing.pipeline_id);
+          setSourceKind(existing.source.kind);
+          if (existing.source.kind === 'camera') {
+            setCameraDriver(existing.source.driver ?? 'usb');
+            setCameraIndex(existing.source.index ?? 0);
+          }
+          if (existing.source.kind === 'video' && videos.status === 'fulfilled')
+            setVideo(
+              videos.value.find(
+                (item) => item.id === existing.source.video_id,
+              ) ?? null,
+            );
         }
       }
-      const failures = [flows, sessions].filter(
+      const failures = [flows, sessions, videos].filter(
         (result) => result.status === 'rejected',
       );
       if (failures.length)
@@ -259,7 +277,7 @@ function RealtimePanel({ project }: { project: Project | null }) {
           pipeline_id: pipelineId,
           source:
             sourceKind === 'camera'
-              ? { kind: 'camera', index: cameraIndex }
+              ? { kind: 'camera', driver: cameraDriver, index: cameraIndex }
               : { kind: 'video', video_id: video?.id },
         },
       );
@@ -356,21 +374,42 @@ function RealtimePanel({ project }: { project: Project | null }) {
                 setSourceKind(event.target.value as 'camera' | 'video')
               }
             >
-              <option value="camera">工作站 USB 相機</option>
+              <option value="camera">工作站相機</option>
               <option value="video">影片逐格回放</option>
             </select>
           </label>
           {sourceKind === 'camera' ? (
-            <label>
-              相機索引
-              <input
-                type="number"
-                min={0}
-                max={15}
-                value={cameraIndex}
-                onChange={(event) => setCameraIndex(Number(event.target.value))}
-              />
-            </label>
+            <>
+              <label>
+                相機驅動
+                <select
+                  value={cameraDriver}
+                  onChange={(event) =>
+                    setCameraDriver(event.target.value as 'flir' | 'usb')
+                  }
+                >
+                  <option value="flir">FLIR Blackfly（Spinnaker）</option>
+                  <option value="usb">一般 USB 相機（OpenCV）</option>
+                </select>
+              </label>
+              <label>
+                相機索引
+                <input
+                  type="number"
+                  min={0}
+                  max={32}
+                  value={cameraIndex}
+                  onChange={(event) =>
+                    setCameraIndex(Number(event.target.value))
+                  }
+                />
+              </label>
+              {cameraDriver === 'flir' && (
+                <span className="cf-hint">
+                  使用螺紋檢測系統的 Blackfly 取像設定；此工作站的相機索引為 0。
+                </span>
+              )}
+            </>
           ) : (
             <>
               <input

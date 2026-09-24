@@ -115,6 +115,12 @@ export type RealtimeSession = {
   id: string;
   project_id: string;
   pipeline_id: string;
+  source: {
+    kind: 'camera' | 'video';
+    index?: number;
+    driver?: 'usb' | 'flir';
+    video_id?: string;
+  };
   status: string;
   error?: string | null;
   run_epoch: string;

@@ -3,6 +3,7 @@ import copy
 import json
 import math
 import multiprocessing
+import os
 from pathlib import Path
 import queue
 import threading
@@ -10,6 +11,7 @@ import time
 from typing import Literal
 
 import cv2
+import psutil
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -45,8 +47,8 @@ def bounded_events(previous, incoming, omitted=0):
     return [entry[0] for entry in entries], omitted
 
 
-def _capture_worker(source, is_camera, channel, stop, captured, dropped):
-    """Own cv2 in a child: a stalled driver cannot retain the camera on Stop."""
+def _capture_worker(source, is_camera, channel, stop, captured, dropped, camera_driver='usb'):
+    """Own capture in a child: a stalled driver cannot retain the camera on Stop."""
     capture = None
 
     def send(item, latest=False):
@@ -66,16 +68,31 @@ def _capture_worker(source, is_camera, channel, stop, captured, dropped):
         return False
 
     try:
-        capture = cv2.VideoCapture(source)
-        if not capture.isOpened():
-            raise ValueError('無法開啟相機或影片，請確認裝置、權限與檔案格式')
-        if is_camera:
-            capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        is_flir = is_camera and camera_driver == 'flir'
+        if is_flir:
+            flir_python = os.getenv('INSPECTFLOW_FLIR_PYTHON', '').strip()
+            if flir_python:
+                from .flir_bridge import BridgeCamera
+                capture = BridgeCamera(source, flir_python)
+            else:
+                from .flir_camera import BlackflyCamera
+                capture = BlackflyCamera(source)
+            capture.open()
+        else:
+            capture = cv2.VideoCapture(source)
+            if not capture.isOpened():
+                raise ValueError('無法開啟相機或影片，請確認裝置、權限與檔案格式')
+            if is_camera:
+                capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         frame_id = 0
+        last_frame = time.monotonic()
         while not stop.is_set():
             success, frame = capture.read()
-            if not success:
+            if not success or frame is None:
                 if is_camera:
+                    if is_flir and time.monotonic() - last_frame < (5. if frame_id == 0 else 4.):
+                        stop.wait(.01)
+                        continue
                     raise ValueError('相機讀取失敗或裝置已中斷')
                 if frame_id == 0:
                     raise ValueError('影片沒有可解碼的影格')
@@ -84,6 +101,7 @@ def _capture_worker(source, is_camera, channel, stop, captured, dropped):
             if frame.shape[0] * frame.shape[1] > 16_000_000:
                 raise ValueError('影格超過 1600 萬像素限制')
             frame_id += 1
+            last_frame = time.monotonic()
             with captured.get_lock():
                 captured.value = frame_id
             if is_camera:
@@ -105,14 +123,16 @@ def _capture_worker(source, is_camera, channel, stop, captured, dropped):
 
 
 class CaptureReader:
-    def __init__(self, source, is_camera):
+    def __init__(self, source, is_camera, camera_driver='usb'):
+        self.camera_driver = camera_driver
         context = multiprocessing.get_context('spawn')
         self.channel = context.Queue(maxsize=1)
         self.stop = context.Event()
         self.captured = context.Value('q', 0)
         self.dropped = context.Value('q', 0)
         self.process = context.Process(target=_capture_worker,
-                                       args=(source, is_camera, self.channel, self.stop, self.captured, self.dropped),
+                                       args=(source, is_camera, self.channel, self.stop, self.captured, self.dropped,
+                                             camera_driver),
                                        daemon=True, name='inspectflow-camera')
         self.process.start()
         self.ended = False
@@ -148,14 +168,41 @@ class CaptureReader:
             if self.closed:
                 return
             self.closed = True
+            descendants = []
+            if self.camera_driver == 'flir' and self.process.is_alive():
+                try:
+                    descendants = psutil.Process(self.process.pid).children(
+                        recursive=True)
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
             self.stop.set()
-            self.process.join(timeout=1.)
+            self.process.join(timeout=2. if self.camera_driver == 'flir' else 1.)
             if self.process.is_alive():
+                if self.camera_driver == 'flir':
+                    try:
+                        for child in psutil.Process(self.process.pid).children(
+                                recursive=True):
+                            if child not in descendants:
+                                descendants.append(child)
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        pass
                 self.process.terminate()
                 self.process.join(timeout=1.)
             if self.process.is_alive():
                 self.process.kill()
                 self.process.join(timeout=1.)
+            for child in reversed(descendants):
+                try:
+                    child.terminate()
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+            _, alive = psutil.wait_procs(descendants, timeout=.5)
+            for child in alive:
+                try:
+                    child.kill()
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+            psutil.wait_procs(alive, timeout=.5)
             self.channel.cancel_join_thread()
             self.channel.close()
 
@@ -273,7 +320,8 @@ def _run(identifier, flow, source_path, stop):
         if stop.is_set():
             session['status'] = 'stopped'
             return
-        capture = CaptureReader(source_path, is_camera=session['source']['kind'] == 'camera')
+        capture = CaptureReader(source_path, is_camera=session['source']['kind'] == 'camera',
+                                camera_driver=session['source'].get('driver', 'usb'))
         with api.lock:
             runtime = _runtimes.get(identifier)
             if runtime is not None:
@@ -335,6 +383,7 @@ class Source(BaseModel):
     model_config = ConfigDict(extra='forbid')
     kind: Literal['camera', 'video']
     index: int = Field(default=0, ge=0, le=32)
+    driver: Literal['usb', 'flir'] | None = None
     video_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
