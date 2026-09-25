@@ -1,7 +1,7 @@
 'use client';
 /* eslint-disable next/no-img-element -- Local dataset and inference images retain original pixels. */
 import '../instrumentation-client';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -78,6 +78,7 @@ import NodeOutputAnchor from '@/components/node-output-anchor';
 import InspectionNode, {
   NodeExecutionContext,
 } from '@/components/inspection-node';
+import ExecutionEdge from '@/components/execution-edge';
 import TrainingPanel, {
   type TrainingPanelHandle,
 } from '@/components/training-panel';
@@ -112,6 +113,7 @@ import {
 } from '@/lib/inspection';
 import '@xyflow/react/dist/style.css';
 const nodeTypes = { inspection: InspectionNode };
+const edgeTypes = { execution: ExecutionEdge };
 type ModelStatus = {
   configured: boolean;
   loaded: boolean;
@@ -225,6 +227,46 @@ function Studio() {
   const workspaceKey = project
     ? `${project.id}:${project.method}:${project.mode}`
     : '';
+  // Anchor the animation to the requested target, not live node progress.
+  // A saved job or a different workspace must never look like a live run.
+  const executingNodeId =
+    project &&
+    job &&
+    running &&
+    job.method === project.method &&
+    job.project_id === project.id &&
+    (job.snapshot.mode === project.mode ||
+      (job.kind === 'calibration' && isTrain))
+      ? (flow.nodes.find((item) =>
+          job.target_id
+            ? item.id === job.target_id
+            : isTrain && job.kind === 'training'
+              ? trainingNodeAction(item.data.kind) === 'train'
+              : isTrain && job.kind === 'calibration'
+                ? trainingNodeAction(item.data.kind) === 'calibrate'
+                : false,
+        )?.id ?? null)
+      : null;
+  const executingEdgeIds = useMemo(() => {
+    const edgeIds = new Set<string>();
+    const visited = new Set<string>();
+    const pending = executingNodeId ? [executingNodeId] : [];
+
+    // Animate the upstream path while only the requested target is highlighted.
+    while (pending.length) {
+      const nodeId = pending.pop()!;
+      if (visited.has(nodeId)) continue;
+      visited.add(nodeId);
+
+      for (const edge of flow.edges) {
+        if (edge.target !== nodeId) continue;
+        edgeIds.add(edge.id);
+        pending.push(edge.source);
+      }
+    }
+
+    return edgeIds;
+  }, [executingNodeId, flow.edges]);
   const node = flow.nodes.find((n) => n.id === selected),
     outputNode = flow.nodes.find((n) => n.id === shown && n.id === selected);
   const version = versions.find(
@@ -999,35 +1041,89 @@ function Studio() {
           </form>
         </DialogContent>
       </Dialog>
-      <Tabs
-        value={tab}
-        onValueChange={(value) => {
-          setTab(value);
-          if (value === 'label') setLabelVisited(true);
-          if (value === 'agent') setAgentVisited(true);
-          if (value === 'realtime') setRealtimeVisited(true);
-        }}
-        className="lifecycle-navigation"
+      <div
+        className={
+          tab === 'flow' && flowEditor === 'application'
+            ? 'workspace-navigation compact-application-navigation'
+            : 'workspace-navigation'
+        }
       >
-        <TabsList aria-label="主要工作區">
-          <TabsTrigger value="flow">
-            <Workflow size={16} />
-            流程建置
-          </TabsTrigger>
-          <TabsTrigger value="label">
-            <Tags size={16} />
-            Label
-          </TabsTrigger>
-          <TabsTrigger value="agent">
-            <Sparkles size={16} />
-            Agent
-          </TabsTrigger>
-          <TabsTrigger value="realtime">
-            <ScanLine size={16} />
-            Real-time 檢測
-          </TabsTrigger>
-        </TabsList>
-      </Tabs>
+        <Tabs
+          value={tab}
+          onValueChange={(value) => {
+            setTab(value);
+            if (value === 'label') setLabelVisited(true);
+            if (value === 'agent') setAgentVisited(true);
+            if (value === 'realtime') setRealtimeVisited(true);
+          }}
+          className="lifecycle-navigation"
+        >
+          <TabsList aria-label="主要工作區">
+            <TabsTrigger value="flow">
+              <Workflow size={16} />
+              流程建置
+            </TabsTrigger>
+            <TabsTrigger value="label">
+              <Tags size={16} />
+              Label
+            </TabsTrigger>
+            <TabsTrigger value="agent">
+              <Sparkles size={16} />
+              Agent
+            </TabsTrigger>
+            <TabsTrigger value="realtime">
+              <ScanLine size={16} />
+              Real-time 檢測
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+        {project && tab === 'flow' && (
+          <div className="flow-controls">
+            {flowEditor !== 'application' && (
+              <div className="lifecycle-methods">
+                <WorkflowPresets
+                  selected={project.method}
+                  disabled={locked}
+                  onSelect={(method) => void action(() => loadPreset(method))}
+                />
+              </div>
+            )}
+            <section className="mode-bar" aria-label="流程模式">
+              <Tabs
+                value={
+                  flowEditor === 'application' ? 'application' : project.mode
+                }
+                onValueChange={(value) => {
+                  if (value === 'application') {
+                    setFlowEditor('application');
+                    setPipelineVisited(true);
+                  } else if (value === 'train' || value === 'inference') {
+                    setFlowEditor('models');
+                    if (value !== project.mode)
+                      void action(() => switchWorkspace(project.method, value));
+                  }
+                }}
+              >
+                <TabsList aria-label="流程模式">
+                  <TabsTrigger
+                    value="train"
+                    disabled={locked && project.mode !== 'train'}
+                  >
+                    訓練
+                  </TabsTrigger>
+                  <TabsTrigger
+                    value="inference"
+                    disabled={locked && project.mode !== 'inference'}
+                  >
+                    檢測
+                  </TabsTrigger>
+                  <TabsTrigger value="application">應用</TabsTrigger>
+                </TabsList>
+              </Tabs>
+            </section>
+          </div>
+        )}
+      </div>
       {labelVisited && (
         <div hidden={tab !== 'label'}>
           <LabelWorkbench />
@@ -1063,52 +1159,6 @@ function Studio() {
           />
         </div>
       )}
-      {project && tab === 'flow' && (
-        <div className="flow-controls">
-          {flowEditor !== 'application' && (
-            <div className="lifecycle-methods">
-              <WorkflowPresets
-                selected={project.method}
-                disabled={locked}
-                onSelect={(method) => void action(() => loadPreset(method))}
-              />
-            </div>
-          )}
-          <section className="mode-bar" aria-label="流程模式">
-            <Tabs
-              value={
-                flowEditor === 'application' ? 'application' : project.mode
-              }
-              onValueChange={(value) => {
-                if (value === 'application') {
-                  setFlowEditor('application');
-                  setPipelineVisited(true);
-                } else if (value === 'train' || value === 'inference') {
-                  setFlowEditor('models');
-                  if (value !== project.mode)
-                    void action(() => switchWorkspace(project.method, value));
-                }
-              }}
-            >
-              <TabsList aria-label="流程模式">
-                <TabsTrigger
-                  value="train"
-                  disabled={locked && project.mode !== 'train'}
-                >
-                  訓練
-                </TabsTrigger>
-                <TabsTrigger
-                  value="inference"
-                  disabled={locked && project.mode !== 'inference'}
-                >
-                  檢測
-                </TabsTrigger>
-                <TabsTrigger value="application">應用</TabsTrigger>
-              </TabsList>
-            </Tabs>
-          </section>
-        </div>
-      )}
       {project && pipelineVisited && (
         <div hidden={tab !== 'flow' || flowEditor !== 'application'}>
           <PipelineWorkbench
@@ -1119,10 +1169,6 @@ function Studio() {
             openCustomEditorSignal={customEditorSignal}
             applicationPlan={applicationPlan}
             onDraftChange={setApplicationDraft}
-            onOpenAgent={() => {
-              setAgentVisited(true);
-              setTab('agent');
-            }}
           />
         </div>
       )}
@@ -1440,6 +1486,8 @@ function Studio() {
                         },
                         shownNodeId: shown,
                         running: locked,
+                        executingNodeId,
+                        executingEdgeIds,
                         canRun: isTrain
                           ? !!project.images.length
                           : !!inference.images.length,
@@ -1456,9 +1504,11 @@ function Studio() {
                         }))}
                         edges={flow.edges.map((edge) => ({
                           ...edge,
+                          type: 'execution',
                           animated: false,
                         }))}
                         nodeTypes={nodeTypes}
+                        edgeTypes={edgeTypes}
                         onNodesChange={nodesChanged}
                         onEdgesChange={edgesChanged}
                         onConnect={(connection: Connection) =>
@@ -1748,7 +1798,6 @@ function Studio() {
                     )}
                     {isTrain && (
                       <TrainingPanel
-                        gpuOnly={health?.training?.gpu_only ?? false}
                         ref={trainingPanelRef}
                         key={`${project.id}:${project.method}`}
                         project={{ ...project, workflow: flow }}

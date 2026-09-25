@@ -960,6 +960,8 @@ select option,
   background: var(--ink);
 }
 .inspection-node.executable {
+  position: relative;
+  isolation: isolate;
   display: block;
   width: 220px;
   padding: 12px;
@@ -974,6 +976,78 @@ select option,
 .inspection-node.executable.selected {
   border-color: var(--champagne);
   box-shadow: 0 0 0 1px var(--champagne);
+}
+@property --node-execution-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+.inspection-node.executable[data-executing='true'] {
+  border-color: var(--primary);
+}
+.inspection-node[data-executing='true']::before,
+.inspection-node[data-executing='true']::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  padding: 2px;
+  border-radius: calc(var(--radius-panel) + 3px);
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--node-execution-angle),
+    transparent 0deg,
+    var(--primary) 55deg,
+    color-mix(in srgb, var(--primary) 65%, var(--foreground)) 85deg,
+    transparent 125deg,
+    transparent 180deg,
+    var(--primary) 235deg,
+    color-mix(in srgb, var(--primary) 65%, var(--foreground)) 265deg,
+    transparent 305deg
+  );
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  animation: node-execution-orbit 3s linear infinite;
+}
+.inspection-node[data-executing='true']::before {
+  z-index: 2;
+}
+.inspection-node[data-executing='true']::after {
+  z-index: -1;
+  filter: blur(7px);
+  opacity: 0.55;
+}
+@keyframes node-execution-orbit {
+  to {
+    --node-execution-angle: 360deg;
+  }
+}
+.react-flow__edge-path.execution-edge-active {
+  stroke: var(--primary);
+  stroke-width: 2;
+}
+.execution-edge-packet {
+  pointer-events: none;
+  filter: drop-shadow(0 0 4px var(--primary));
+}
+.execution-edge-halo {
+  fill: var(--primary);
+  opacity: 0.2;
+}
+.execution-edge-dot {
+  fill: color-mix(in srgb, var(--primary) 65%, var(--foreground));
+  stroke: var(--primary);
+  stroke-width: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .inspection-node[data-executing='true']::before,
+  .inspection-node[data-executing='true']::after {
+    animation: none;
+  }
+  .execution-edge-packet {
+    display: none;
+  }
 }
 .node-heading {
   display: flex;
@@ -2539,8 +2613,7 @@ details summary:hover {
   .calibration-review-grid.has-thresholds {
     grid-template-columns: minmax(0, 1fr) 180px;
   }
-  .calibration-controls .calibration-threshold,
-  .calibration-controls .calibration-min-area {
+  .calibration-controls .calibration-threshold {
     grid-template-columns: minmax(0, 1fr) 80px;
   }
 }
@@ -2611,8 +2684,7 @@ details summary:hover {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.calibration-threshold,
-.calibration-min-area {
+.calibration-threshold {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 100px;
   align-items: center;
@@ -2765,12 +2837,8 @@ details summary:hover {
   }
   .is-expanded .calibration-threshold-fields {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr);
     gap: 8px 16px;
-  }
-  .is-expanded .calibration-min-area {
-    grid-column: 1 / -1;
-    grid-template-columns: minmax(0, 1fr) 100px;
   }
 }
 @media (max-width: 760px) {
@@ -3162,6 +3230,18 @@ details summary:hover {
   justify-content: space-between;
   gap: 12px;
   margin: 12px 24px 16px;
+}
+.compact-application-navigation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin: 12px 24px;
+}
+.compact-application-navigation .lifecycle-navigation,
+.compact-application-navigation .flow-controls {
+  margin: 0;
 }
 .lifecycle-methods,
 .mode-bar {

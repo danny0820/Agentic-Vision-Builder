@@ -9,6 +9,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 PATCHCORE_FILENAME = 'wide_resnet50_2-95faca4d.pth'
 PATCHCORE_URL = f'https://download.pytorch.org/models/{PATCHCORE_FILENAME}'
+YOLO26M_SHA256 = '401cea9ab23ad19246ff7744859816bc599f350e93c9dd30367b6f0a0745d0b7'
 
 
 def configure(values):
@@ -58,7 +59,7 @@ def download(path, url, prefix=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--patchcore', action='store_true', help='Install WideResNet50-2 ImageNet V1 weights')
-    parser.add_argument('--supervised', action='store_true', help='Install EfficientNet V2-M and YOLO26n pretrained weights')
+    parser.add_argument('--supervised', action='store_true', help='Install EfficientNet V2-M and YOLO26m pretrained weights')
     parser.add_argument('--all', action='store_true', help='Install PatchCore and both supervised example weights')
     args = parser.parse_args()
     if not (args.patchcore or args.supervised or args.all):
@@ -83,11 +84,11 @@ def main():
         manifest[name] = {'source': url, 'sha256': digest, 'architecture': 'efficientnet_v2_m',
                           'weights': 'IMAGENET1K_V1', 'purpose': 'Pretrained classifier; fine-tune on reviewed classes'}
         config['CLASSIFIER_MODEL_PATH'] = path.as_posix()
-    examples = [('DETECTOR', 'yolo26n.pt')] if args.supervised or args.all else []
+    examples = [('DETECTOR', 'yolo26m.pt')] if args.supervised or args.all else []
     for kind, name in examples:
         path = directory / name
         url = f'https://github.com/ultralytics/assets/releases/download/v8.4.0/{name}'
-        digest = download(path, url)
+        digest = download(path, url, YOLO26M_SHA256)
         manifest[name] = {'source': url, 'sha256': digest,
                           'purpose': 'General image demonstration; not trained for industrial defects'}
         config[f'{kind}_MODEL_PATH'] = path.as_posix()

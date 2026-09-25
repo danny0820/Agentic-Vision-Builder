@@ -8,7 +8,7 @@ Agentic Vision Builder（程式內部名稱 InspectFlow AI）是一套在瀏覽�
 由本機或自管伺服器執行的視覺檢測工作站。它把資料匯入與標註、流程設計、
 模型訓練、校準、版本保存、批次推論及即時應用放在同一個系統中。目前支援
 PatchCore 異常檢測、EfficientNet V2-M 影像分類與 YOLO 物件偵測
-（預設初始權重為 YOLO26n）。
+（預設初始權重為 YOLO26m）。
 
 系統不會在模型缺失或格式錯誤時改用模擬結果。模型訓練與推論都在後端主機
 執行，正式匯入的圖片、標註、SQLite 紀錄、模型與輸出也保存在該主機磁碟。
@@ -67,6 +67,11 @@ Label 是獨立的標註工作區，可匯入圖片、資料夾或 ZIP，並分�
 
 ### Agent
 
+Application 畫布下方提供專用聊天框，可直接描述組合或修改需求。
+Agent 先釐清必要條件；有待確認問題時不生成流程。需求完整後，建議會套用到
+目前畫布草稿，可復原上次 Agent 修改，再手動保存流程版本。
+每次請求包含當前節點與連線；等待回覆時若手動修改畫布，舊建議不會自動覆蓋。
+
 Agent 提供資料準備、標註、訓練與檢測操作問答，也能根據自然語言與附加的
 參考圖片提出 Train／Inference 流程或 Application 節點組合。一般問答不會
 直接建立流程；建議會先顯示設計理由、節點用途與資料擴增評估，由使用者預覽
@@ -83,7 +88,7 @@ Application 流程 Agent 依現有模型、節點庫與畫布建立可編輯的�
 ### Real-time
 
 Real-time 載入已保存的 Application 流程，可選 FLIR Blackfly（Spinnaker／
-PySpin）、一般 USB 相機（OpenCV）或上傳影片逐幀執行，顯示處理畫面、
+PySpin）、一般 USB 相機（OpenCV）、上傳影片或本機影片路徑逐幀執行，顯示處理畫面、
 ROI、計數線、追蹤 ID、分類結果、自訂指標與事件。Blackfly 沿用螺紋檢測
 系統的取像設定；安裝方式見 [Windows 本機 GPU 工作站](docs/windows-local.md)。
 影片回放已納入系統驗證；實體 Blackfly 已完成短時間取像、預覽與重新啟動
@@ -221,11 +226,16 @@ flowchart LR
 預設監聽 `127.0.0.1:5173`。正式部署可使用 Caddy 提供 HTTPS，並把大型 API
 上傳直接代理到 FastAPI。
 
-監督式訓練在獨立子程序執行，並遵守 `CUDA_VISIBLE_DEVICES`。設定
-`INSPECTFLOW_REQUIRE_GPU=1` 時，所有本機視覺模型必須使用 CUDA，UI 與 API
-均拒絕 CPU，不會降級執行；預設固定使用 `cuda:0`，允許桌面程式共用顯示卡。
-未啟用此政策時，監督式訓練沿用空閒 GPU 排程：只選擇沒有計算程序且使用率
-為 0% 的卡，或由使用者明確選 CPU。這套工作管理不是跨程序 GPU 資源預約器。
+監督式訓練在獨立子程序執行，並遵守 `CUDA_VISIBLE_DEVICES`。所有本機視覺
+模型的訓練、驗證與推論，以及 PatchCore 特徵提取、Coreset 抽樣和最近鄰搜尋，
+一律使用 CUDA。UI、API 與直接執行的訓練子程序都拒絕 CPU／MPS，不依賴
+`INSPECTFLOW_REQUIRE_GPU` 開關；CUDA 不可用或顯存不足時明確報錯。
+預設使用第一張可見卡 `cuda:0`，也可明確設定 `cuda:N`；允許桌面程式共用
+顯示卡，這套工作管理不是跨程序 GPU 資源預約器。
+
+PatchCore 的 Batch size 控制每批特徵提取張數；Coreset 與最近鄰搜尋使用
+GPU 計算。檔案讀寫、OpenCV 影像前處理、資料擴增、結果序列化、應用追蹤與
+計數邏輯仍使用 CPU，詳見 [GPU 執行稽核](docs/gpu-execution-audit.md)。
 
 ## 快速開始
 
@@ -234,7 +244,7 @@ flowchart LR
 - Python 3.12；所有 Python 指令都在已啟用的虛擬環境中執行。
 - Node.js 22.13.0 以上與 npm。
 - 模型功能需要額外安裝 PyTorch／Torchvision；分類與偵測另需 Ultralytics。
-- CUDA 套件必須與主機驅動相容；沒有 GPU 也可依功能選 CPU。
+- 模型運算需要可用的 NVIDIA GPU，CUDA 套件必須與主機驅動相容；不支援 CPU 模型執行。
 - Linux 自訂 Python 節點另需 bubblewrap、系統 Python 3.12 與 libseccomp2。
 - Windows 自訂 Python 節點使用原生 LPAC AppContainer／Job 隔離，不需 WSL 或 Linux；詳見[執行環境](docs/custom-node-runner.md)。
 
@@ -277,7 +287,7 @@ python -m pip install -r requirements-supervised.txt
 python scripts/setup_models.py --all
 ```
 
-`setup_models.py` 需要網路，將 WideResNet50-2、EfficientNet V2-M 與 YOLO26n
+`setup_models.py` 需要網路，將 WideResNet50-2、EfficientNet V2-M 與 YOLO26m
 權重放入 `models/`，把來源與 SHA-256 寫入 `models/sources.json`，並在 `.env`
 缺少或值為空白時補上模型路徑。它會保留既有非空設定。PyTorch 來源的兩份權重
 另核對官方檔名中的 SHA-256 前綴；YOLO 權重會記錄下載後的完整 SHA-256，但
@@ -360,8 +370,8 @@ python -m pip install -r requirements-deploy.txt
 | `INSPECTFLOW_DATA`            | 執行資料根目錄；預設 `data/`                              |
 | `PATCHCORE_MODEL_PATH`        | 可信任的 WideResNet50-2 ImageNet state dict               |
 | `CLASSIFIER_MODEL_PATH`       | 可信任的 EfficientNet V2-M `.pth` 初始權重                |
-| `DETECTOR_MODEL_PATH`         | 可信任的 YOLO26n `.pt` 初始權重                           |
-| `INSPECTFLOW_REQUIRE_GPU`     | 設為 `1` 時所有本機視覺模型必須使用 GPU，拒絕 CPU        |
+| `DETECTOR_MODEL_PATH`         | 可信任的 YOLO26m `.pt` 初始權重                           |
+| `INSPECTFLOW_REQUIRE_GPU`     | 舊版相容設定；目前一律強制 CUDA，設為 `0` 也不允許 CPU  |
 | `INSPECTFLOW_INFERENCE_DEVICE` | 模型執行裝置；預設 `cuda:0`，CUDA 不可用會報錯            |
 | `CUDA_VISIBLE_DEVICES`        | 限制可見 GPU；固定 GPU 模式的 `cuda:0` 指第一張可見卡     |
 | `CUDA_DEVICE_ORDER`           | 選用的 CUDA 裝置排序，例如 `PCI_BUS_ID`                   |
@@ -433,9 +443,14 @@ bubblewrap／seccomp 隔離可用時執行；隔離失敗會回報錯誤，不�
 決策的盲測。完整失敗紀錄與資料來源保留在驗證文件中。
 
 仍未解決或未實測的項目包括：大量批次 trace 造成工作 JSON 成長與輪詢變慢；
-單張可見 GPU 在同一 API 程序完成 GPU 推論後，模型快取與 CUDA context 可能讓
-下一次 GPU 訓練回報沒有空閒 GPU；實體 USB 相機、產線遮擋／反光／速度、追蹤
+實體 USB 相機、產線遮擋／反光／速度、追蹤
 ID 切換與重複計數仍須用部署環境及代表性資料驗證。
+
+## 流程儲存與重複資料
+
+圖片、節點預覽與分數圖以內容雜湊共用儲存；各次工作的紀錄與預覽 URL 仍保留。
+訓練來源快照、資料集圖片與已完成的選定權重也避免重複占用空間。
+舊資料可在服務停止後離線合併，操作與備份注意事項見 [流程資料儲存](docs/storage.md)。
 
 ## 開發與驗證指令
 
@@ -475,11 +490,12 @@ npm run build:local
 後重啟服務。介面可啟動不代表模型功能已就緒；系統不會以模擬推論替代缺少的
 權重。
 
-### GPU 訓練回報沒有空閒 GPU
+### GPU 不可用或顯存不足
 
-系統只選擇沒有計算程序且使用率為 0% 的可見 GPU。用 `CUDA_VISIBLE_DEVICES`
-限制候選卡、停止占用程序，或改用 CPU。單 GPU 在同一 API 程序先推論再訓練
-仍有已知限制，必要時重啟服務以釋放程序內模型與 CUDA context。
+目前使用明確的可見 CUDA 裝置，不會因桌面程式或程序內模型快取而要求 GPU
+完全空閒。用 `CUDA_VISIBLE_DEVICES` 指定可見卡，確認 CUDA 版 PyTorch 與驅動
+可用；若顯存不足，降低 Batch size 或停止其他占用 GPU 的工作。程式不會
+自動改用 CPU。環境變數修改後需重新啟動服務。
 
 ### Agent 回報 502 或上游 503
 

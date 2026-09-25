@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+from itertools import islice
+from contextlib import contextmanager
 import json
 import math
 import os
@@ -89,8 +91,15 @@ def status() -> dict:
         message = '請安裝 requirements-model.txt；缺少：' + ', '.join(missing)
     else:
         message = 'WideResNet50-2 已載入。' if loaded else '已設定本機權重；建立記憶庫時檢查並載入。'
+    available = configured and not missing
+    if available:
+        try:
+            _cuda_device()
+        except (ImportError, RuntimeError, OSError, ValueError) as exc:
+            available = loaded = False
+            message = str(exc)
     return {'configured': configured, 'loaded': loaded, 'message': message,
-            'available': configured and not missing, 'backbone': 'wide_resnet50_2'}
+            'available': available, 'backbone': 'wide_resnet50_2'}
 
 
 def _config(config: dict) -> dict:
@@ -99,6 +108,7 @@ def _config(config: dict) -> dict:
     limit = result.get('max_vectors', MAX_VECTORS)
     seed = result.get('seed', 0)
     ratio = result.get('coreset_ratio', 0.1)
+    batch = result.get('batch', 8)
     if isinstance(size, bool) or int(size) != size or not 32 <= int(size) <= 512 or int(size) % 32:
         raise ValueError('PatchCore size 必須為 32–512 間的 32 倍數。')
     if isinstance(limit, bool) or int(limit) != limit or not 1 <= int(limit) <= MAX_VECTORS:
@@ -107,10 +117,30 @@ def _config(config: dict) -> dict:
         raise ValueError('PatchCore seed 必須為 0–4294967295 的整數。')
     if isinstance(ratio, bool) or not math.isfinite(float(ratio)) or not 0 < float(ratio) <= 1:
         raise ValueError('PatchCore coreset_ratio 必須大於 0 且不超過 1。')
+    if isinstance(batch, bool) or int(batch) != batch or not 1 <= int(batch) <= 256:
+        raise ValueError('PatchCore batch 必須介於 1 與 256。')
     return {**result, 'size': int(size), 'max_vectors': int(limit),
-            'seed': int(seed), 'coreset_ratio': float(ratio),
+            'seed': int(seed), 'coreset_ratio': float(ratio), 'batch': int(batch),
             'model_path': str(_model_path(result.get('model_path'))),
             'device': result.get('device', 'cuda:0')}
+
+
+def _cuda_device(device=None) -> str:
+    from .gpu_selection import inference_device
+    resolved = inference_device(device)
+    if not str(resolved).startswith('cuda:'):
+        raise NotReady('PatchCore 必須使用 CUDA GPU；不會改用 CPU。')
+    return resolved
+
+
+@contextmanager
+def _cuda_memory_guard(stage: str):
+    import torch
+    try:
+        yield
+    except torch.cuda.OutOfMemoryError as exc:
+        raise NotReady(f'PatchCore {stage} CUDA 顯存不足；請釋放 GPU 顯存或降低 '
+                       'batch／影像尺寸後重試；不會改用 CPU。') from exc
 
 
 def aggregate_features(layer2, layer3):
@@ -141,16 +171,7 @@ class _WideResNetExtractor:
             from torchvision.models import wide_resnet50_2
         except (ImportError, RuntimeError, OSError) as exc:
             raise NotReady('PatchCore 模型依賴無法載入，請安裝相容的 torch/torchvision。') from exc
-        from .gpu_selection import inference_device
-        device = inference_device(device)
-        if str(device).isdigit():
-            device = f'cuda:{device}'
-        if device not in ('cpu', 'cuda', 'mps') and not str(device).startswith('cuda:'):
-            raise ValueError('PatchCore device 僅支援 auto、cpu、mps、cuda 或 cuda:N。')
-        if str(device).startswith('cuda') and not torch.cuda.is_available():
-            raise NotReady('已指定 CUDA，但目前無可用 CUDA 裝置。')
-        if device == 'mps' and not torch.backends.mps.is_available():
-            raise NotReady('已指定 MPS，但目前無可用 MPS 裝置。')
+        device = _cuda_device(device)
         try:
             # weights=None is intentional: no internet access in inference.
             model = wide_resnet50_2(weights=None)
@@ -164,28 +185,39 @@ class _WideResNetExtractor:
         self.model, self.device = model, device
         self.path, self.signature = path, signature
 
-    def features(self, image: np.ndarray, size: int) -> tuple[np.ndarray, tuple[int, int]]:
+    def features_batch(self, images: list[np.ndarray], size: int):
+        """Prepare compatible uint8 pixels, then normalize and extract on CUDA."""
         import torch
-        if image.ndim != 3 or image.shape[2] != 3 or not image.size:
-            raise ValueError('PatchCore 輸入必須為非空 BGR 三通道影像。')
-        if image.dtype != np.uint8:
-            raise ValueError('PatchCore 輸入必須為 uint8 BGR 影像。')
-        rgb = cv2.cvtColor(cv2.resize(image, (size, size), interpolation=cv2.INTER_LINEAR),
-                           cv2.COLOR_BGR2RGB)
-        values = rgb.astype(np.float32) / 255.0
-        values = (values - np.array([0.485, 0.456, 0.406], np.float32)) / np.array(
-            [0.229, 0.224, 0.225], np.float32)
-        tensor = torch.from_numpy(values.transpose(2, 0, 1).copy()).unsqueeze(0).to(self.device)
-        with torch.inference_mode():
+        if not images:
+            raise ValueError('PatchCore 批次不可為空。')
+        pixels = []
+        for image in images:
+            if image.ndim != 3 or image.shape[2] != 3 or not image.size:
+                raise ValueError('PatchCore 輸入必須為非空 BGR 三通道影像。')
+            if image.dtype != np.uint8:
+                raise ValueError('PatchCore 輸入必須為 uint8 BGR 影像。')
+            # Preserve existing bank recipes: OpenCV rounds resized uint8 pixels.
+            pixels.append(cv2.cvtColor(cv2.resize(image, (size, size),
+                                                  interpolation=cv2.INTER_LINEAR),
+                                       cv2.COLOR_BGR2RGB))
+        with _cuda_memory_guard(f'特徵擷取（batch={len(images)}）'), torch.inference_mode():
+            tensor = torch.from_numpy(np.stack(pixels)).to(self.device)
+            tensor = tensor.permute(0, 3, 1, 2).contiguous().float().div_(255.0)
+            mean = tensor.new_tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1)
+            std = tensor.new_tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1)
+            tensor.sub_(mean).div_(std)
             model = self.model
             tensor = model.maxpool(model.relu(model.bn1(model.conv1(tensor))))
             tensor = model.layer1(tensor)
             layer2 = model.layer2(tensor)
             layer3 = model.layer3(layer2)
-            vectors = aggregate_features(layer2, layer3).cpu().numpy().astype(np.float32)
-        if not np.isfinite(vectors).all():
+            vectors = aggregate_features(layer2, layer3)
+        if not torch.isfinite(vectors).all().item():
             raise NotReady('PatchCore 骨幹輸出非有限數值，請檢查權重。')
         return vectors, (int(layer2.shape[-2]), int(layer2.shape[-1]))
+
+    def features(self, image: np.ndarray, size: int):
+        return self.features_batch([image], size)
 
 
 def _get_extractor(config: dict):
@@ -214,43 +246,58 @@ def verify_model(config: dict | None = None) -> dict:
             'model_signature': extractor.signature, 'device': extractor.device}
 
 
-def nearest_squared_l2(query: np.ndarray, bank: np.ndarray, *,
+def nearest_squared_l2(query, bank: np.ndarray, *,
                        query_chunk: int = 256, bank_chunk: int = CHUNK_SIZE,
-                       cancelled: Cancellation | None = None) -> tuple[np.ndarray, np.ndarray]:
-    """Exact exhaustive 1-NN with O(query_chunk * bank_chunk) distance storage.
+                       cancelled: Cancellation | None = None,
+                       device=None) -> tuple[np.ndarray, np.ndarray]:
+    """CUDA exhaustive 1-NN with bounded distance storage and float64 products.
 
-    Float64 dot products avoid severe cancellation for close float32 embeddings.
-    Ties select the earliest bank index, independent of chunk boundaries.
+    Float64 avoids cancellation for close embeddings; ties retain the first index.
+    Host arrays and memory maps are only transferred/serialized, never searched.
     """
+    import torch
+    device = _cuda_device(device)
     if query.ndim != 2 or bank.ndim != 2 or query.shape[1] != bank.shape[1] or not len(bank):
         raise ValueError('最近鄰輸入必須為相同維度的矩陣，且記憶庫不可為空。')
     if query_chunk < 1 or bank_chunk < 1:
         raise ValueError('搜尋分塊大小必須大於 0。')
     scores = np.empty(len(query), dtype=np.float32)
     indices = np.empty(len(query), dtype=np.int64)
-    for start in range(0, len(query), query_chunk):
-        _check_cancelled(cancelled)
-        queries = np.asarray(query[start:start + query_chunk], dtype=np.float64)
-        if not np.isfinite(queries).all():
-            raise ValueError('最近鄰特徵不可含 NaN 或 Infinity。')
-        minima = np.full(len(queries), np.inf)
-        matches = np.zeros(len(queries), dtype=np.int64)
-        query_norm = np.einsum('ij,ij->i', queries, queries)[:, None]
-        for offset in range(0, len(bank), bank_chunk):
-            _check_cancelled(cancelled)
-            reference = np.asarray(bank[offset:offset + bank_chunk], dtype=np.float64)
-            if not np.isfinite(reference).all():
+    with _cuda_memory_guard('最近鄰搜尋'), torch.inference_mode():
+        # The persisted bank is capped at 50k x 1024 (~391 MiB in float64).
+        # Keep it resident when affordable; otherwise stream bounded bank chunks.
+        free, _ = torch.cuda.mem_get_info(device)
+        resident = None
+        if bank.nbytes * (8 / bank.dtype.itemsize) < free * 0.3:
+            resident = torch.tensor(np.asarray(bank), device=device, dtype=torch.float64)
+            if not torch.isfinite(resident).all().item():
                 raise ValueError('記憶庫特徵不可含 NaN 或 Infinity。')
-            distances = query_norm + np.einsum('ij,ij->i', reference, reference)[None, :]
-            distances -= 2 * (queries @ reference.T)
-            np.maximum(distances, 0, out=distances)
-            winners = np.argmin(distances, axis=1)
-            values = distances[np.arange(len(queries)), winners]
-            replace = values < minima
-            minima[replace] = values[replace]
-            matches[replace] = offset + winners[replace]
-        scores[start:start + len(queries)] = minima
-        indices[start:start + len(queries)] = matches
+        for start in range(0, len(query), query_chunk):
+            _check_cancelled(cancelled)
+            source = query[start:start + query_chunk]
+            queries = (source.to(device=device, dtype=torch.float64)
+                       if isinstance(source, torch.Tensor) else
+                       torch.tensor(np.asarray(source), device=device, dtype=torch.float64))
+            if not torch.isfinite(queries).all().item():
+                raise ValueError('最近鄰特徵不可含 NaN 或 Infinity。')
+            minima = torch.full((len(queries),), float('inf'), device=device, dtype=torch.float64)
+            matches = torch.zeros(len(queries), device=device, dtype=torch.int64)
+            query_norm = (queries * queries).sum(dim=1, keepdim=True)
+            for offset in range(0, len(bank), bank_chunk):
+                _check_cancelled(cancelled)
+                reference = (resident[offset:offset + bank_chunk] if resident is not None else
+                             torch.tensor(np.asarray(bank[offset:offset + bank_chunk]),
+                                          device=device, dtype=torch.float64))
+                if resident is None and not torch.isfinite(reference).all().item():
+                    raise ValueError('記憶庫特徵不可含 NaN 或 Infinity。')
+                distances = query_norm + (reference * reference).sum(dim=1).unsqueeze(0)
+                distances.addmm_(queries, reference.T, beta=1, alpha=-2).clamp_min_(0)
+                values, winners = distances.min(dim=1)
+                replace = values < minima
+                minima = torch.where(replace, values, minima)
+                matches = torch.where(replace, winners + offset, matches)
+            scores[start:start + len(queries)] = minima.float().cpu().numpy()
+            indices[start:start + len(queries)] = matches.cpu().numpy()
     if not np.isfinite(scores).all():
         raise ValueError('PatchCore 距離超出有限 float32 範圍。')
     return scores, indices
@@ -259,70 +306,90 @@ def nearest_squared_l2(query: np.ndarray, bank: np.ndarray, *,
 def approximate_greedy_coreset(features: np.ndarray, count: int, *, seed: int = 0,
                                 directory: Path | None = None,
                                 progress: Progress | None = None,
-                                cancelled: Cancellation | None = None) -> np.ndarray:
-    """Seeded random projection, 10-anchor initialization and farthest-first selection.
+                                cancelled: Cancellation | None = None,
+                                device=None) -> np.ndarray:
+    """CUDA projection, 10-anchor initialization and exact farthest-first updates.
 
-    Returns indices into the ORIGINAL vectors. Projected vectors only guide subset
-    selection and are never used for anomaly scoring. Disk-backed projection and
-    chunked updates keep memory independent of the original feature matrix size.
+    Original vectors stay disk-backed. The small projected matrix and distances
+    remain on CUDA throughout selection. NumPy's seeded RNG preserves the existing
+    projection/anchor recipe; it does not perform feature or distance calculations.
     """
+    import torch
+    device = _cuda_device(device)
     if features.ndim != 2 or not 1 <= count <= len(features):
         raise ValueError('Coreset 數量必須介於 1 與原始特徵數量。')
+    _check_cancelled(cancelled)
     if count == len(features):
-        _check_cancelled(cancelled)
         _notify(progress, 'coreset', count, count, '保留全部正常特徵')
-        return np.arange(count, dtype=np.int64)
-    with tempfile.TemporaryDirectory(prefix='projection-', dir=directory) as temporary:
-        projected_path = Path(temporary) / 'projected.npy'
-        dimensions = min(128, features.shape[1])
-        projected = np.lib.format.open_memmap(projected_path, mode='w+', dtype=np.float32,
-                                              shape=(len(features), dimensions))
-        try:
-            rng = np.random.default_rng(seed)
-            scale = 1 / math.sqrt(features.shape[1])
-            mapper = None if dimensions == features.shape[1] else rng.uniform(
-                -scale, scale, (features.shape[1], dimensions)).astype(np.float32)
-            _notify(progress, 'projection', 0, len(features), '投影正常特徵以進行代表性抽樣')
-            for start in range(0, len(features), CHUNK_SIZE):
+        selected = torch.arange(count, device=device, dtype=torch.int64).cpu().numpy()
+        _check_cancelled(cancelled)
+        return selected
+    dimensions = min(128, features.shape[1])
+    free, _ = torch.cuda.mem_get_info(device)
+    # Resident projection, norms/minima and bounded double-precision workspace.
+    needed = (len(features) * (dimensions * 8 + 32)
+              + CHUNK_SIZE * (features.shape[1] * 8 + dimensions * 16))
+    if needed > free * 0.8:
+        raise NotReady('Coreset 所需 CUDA 顯存不足；請釋放 GPU 顯存或減少訓練資料／尺寸後重試。')
+    rng = np.random.default_rng(seed)
+    scale = 1 / math.sqrt(features.shape[1])
+    # Double accumulation then float32 storage preserves the original projected
+    # vector precision without depending on global TF32/matmul settings.
+    with _cuda_memory_guard('代表性特徵選取'), torch.inference_mode():
+        mapper = None if dimensions == features.shape[1] else torch.tensor(
+            rng.uniform(-scale, scale, (features.shape[1], dimensions)).astype(np.float32),
+            device=device, dtype=torch.float64)
+        projected = torch.empty((len(features), dimensions), device=device, dtype=torch.float64)
+        _notify(progress, 'projection', 0, len(features), '在 GPU 投影正常特徵以進行代表性抽樣')
+        for start in range(0, len(features), CHUNK_SIZE):
+            _check_cancelled(cancelled)
+            block = torch.tensor(np.asarray(features[start:start + CHUNK_SIZE]),
+                                 device=device, dtype=torch.float64)
+            if not torch.isfinite(block).all().item():
+                raise ValueError('Coreset 特徵不可含 NaN 或 Infinity。')
+            projected[start:start + len(block)] = (block if mapper is None else
+                                                   (block @ mapper).float().double())
+            _notify(progress, 'projection', start + len(block), len(features), '在 GPU 投影正常特徵')
+        anchor_ids = torch.tensor(rng.choice(len(features), min(10, len(features)), replace=False),
+                                  device=device, dtype=torch.int64)
+        anchors = projected[anchor_ids]
+        norms = torch.empty(len(features), device=device, dtype=torch.float64)
+        minima = torch.empty(len(features), device=device, dtype=torch.float64)
+        _notify(progress, 'coreset_init', 0, len(features), '在 GPU 初始化抽樣距離')
+        for start in range(0, len(features), CHUNK_SIZE):
+            _check_cancelled(cancelled)
+            block = projected[start:start + CHUNK_SIZE]
+            norms[start:start + len(block)] = (block * block).sum(dim=1)
+            distances = norms[start:start + len(block)].unsqueeze(1) + (anchors * anchors).sum(1)
+            distances.addmm_(block, anchors.T, beta=1, alpha=-2).clamp_min_(0).sqrt_()
+            minima[start:start + len(block)] = distances.mean(dim=1).square()
+            _notify(progress, 'coreset_init', start + len(block), len(features), '在 GPU 初始化抽樣距離')
+        selected = torch.empty(count, device=device, dtype=torch.int64)
+        poll_interval = min(64, max(1, count // 100))
+        stream = torch.cuda.current_stream(device)
+        # Squared distances have the same farthest-first ordering. No N x N matrix,
+        # per-vector host loop or per-iteration device-to-host transfer is needed.
+        for iteration in range(count):
+            if iteration % poll_interval == 0:
+                # The cancellation callback reads persistent job state. Poll at
+                # bounded GPU-work intervals instead of issuing one DB read per
+                # selected vector, and drain queued work before checking it.
+                stream.synchronize()
                 _check_cancelled(cancelled)
-                block = np.asarray(features[start:start + CHUNK_SIZE])
-                projected[start:start + len(block)] = block if mapper is None else block @ mapper
-                _notify(progress, 'projection', start+len(block), len(features), '投影正常特徵')
-            projected.flush()
-            anchors = np.asarray(projected[rng.choice(len(features), min(10, len(features)),
-                                                     replace=False)], dtype=np.float64)
-            minima = np.empty(len(features), dtype=np.float64)
-            _notify(progress, 'coreset_init', 0, len(features), '初始化抽樣距離')
-            for start in range(0, len(features), CHUNK_SIZE):
-                _check_cancelled(cancelled)
-                block = np.asarray(projected[start:start + CHUNK_SIZE], dtype=np.float64)
-                # Only up to ten anchors, never an N x N distance matrix.
-                distances = np.zeros((len(block), len(anchors)), dtype=np.float64)
-                for index, anchor in enumerate(anchors):
-                    delta = block - anchor
-                    distances[:, index] = np.sqrt(np.einsum('ij,ij->i', delta, delta))
-                minima[start:start + len(block)] = distances.mean(axis=1)
-                _notify(progress, 'coreset_init', start+len(block), len(features), '初始化抽樣距離')
-            selected = np.empty(count, dtype=np.int64)
-            for iteration in range(count):
-                _check_cancelled(cancelled)
-                winner = int(np.argmax(minima))
-                selected[iteration] = winner
-                anchor = np.asarray(projected[winner], dtype=np.float64)
-                for start in range(0, len(features), CHUNK_SIZE):
-                    _check_cancelled(cancelled)
-                    block = np.asarray(projected[start:start + CHUNK_SIZE], dtype=np.float64)
-                    delta = block - anchor
-                    distances = np.sqrt(np.einsum('ij,ij->i', delta, delta))
-                    np.minimum(minima[start:start + len(block)], distances,
-                               out=minima[start:start + len(block)])
-                # Exclude selected indices even when all input vectors are equal.
-                minima[winner] = -np.inf
-                if iteration % max(1, count // 100) == 0 or iteration + 1 == count:
-                    _notify(progress, 'coreset', iteration + 1, count, '選取代表性正常特徵')
-            return selected
-        finally:
-            projected._mmap.close()
+            winner = torch.argmax(minima)
+            selected[iteration] = winner
+            anchor = projected.index_select(0, winner.reshape(1)).squeeze(0)
+            distances = torch.mv(projected, anchor).mul_(-2).add_(norms).add_((anchor * anchor).sum())
+            distances.clamp_min_(0)
+            torch.minimum(minima, distances, out=minima)
+            minima.scatter_(0, winner.reshape(1), -float('inf'))
+            if iteration % max(1, count // 100) == 0 or iteration + 1 == count:
+                # Bound the queued GPU work so cancellation and progress are real.
+                stream.synchronize()
+                _notify(progress, 'coreset', iteration + 1, count, '在 GPU 選取代表性正常特徵')
+        result = selected.cpu().numpy()
+        _check_cancelled(cancelled)
+        return result
 
 
 def _close_memmap(array) -> None:
@@ -334,6 +401,7 @@ def fit(images: Iterable[np.ndarray], directory: Path, config: dict,
         progress: Progress | None = None,
         cancelled: Cancellation | None = None) -> dict:
     """Build a new immutable bank from already aligned/cropped uint8 BGR images."""
+    import torch
     config = _config(config)
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -353,11 +421,18 @@ def fit(images: Iterable[np.ndarray], directory: Path, config: dict,
         raw_path = staging / 'embeddings.bin'
         image_count, vector_count, grid = 0, 0, None
         with raw_path.open('wb') as raw:
-            for image in images:
+            source = iter(images)
+            while batch_images := list(islice(source, config['batch'])):
                 _check_cancelled(cancelled)
-                vectors, current_grid = extractor.features(image, config['size'])
+                try:
+                    device_vectors, current_grid = extractor.features_batch(batch_images, config['size'])
+                    vectors = device_vectors.cpu().numpy()
+                    del device_vectors
+                except torch.cuda.OutOfMemoryError as exc:
+                    raise NotReady(f'PatchCore CUDA 顯存不足（batch={len(batch_images)}）；'
+                                   '請降低 batch 或影像尺寸後重試；不會改用 CPU。') from exc
                 if (vectors.ndim != 2 or vectors.shape[1] != EMBEDDING_DIM
-                        or len(vectors) != current_grid[0] * current_grid[1]
+                        or len(vectors) != len(batch_images) * current_grid[0] * current_grid[1]
                         or not np.isfinite(vectors).all()):
                     raise ValueError('PatchCore 特徵維度或數值不正確。')
                 if grid is not None and current_grid != grid:
@@ -376,7 +451,7 @@ def fit(images: Iterable[np.ndarray], directory: Path, config: dict,
                 if shutil.disk_usage(staging).free < needed + 16 * 1024 ** 2:
                     raise ValueError('建庫磁碟空間不足。')
                 np.asarray(vectors, dtype=np.float32).tofile(raw)
-                image_count += 1
+                image_count += len(batch_images)
                 _notify(progress, 'features', image_count, image_total, '擷取正常樣本特徵')
         if image_count == 0:
             raise ValueError('請先選取正常訓練圖片，再建立記憶庫。')
@@ -387,7 +462,7 @@ def fit(images: Iterable[np.ndarray], directory: Path, config: dict,
             count = max(1, int(vector_count * config['coreset_ratio']))
             selected = approximate_greedy_coreset(raw_vectors, count, seed=config['seed'],
                                                  directory=staging, progress=progress,
-                                                 cancelled=cancelled)
+                                                 cancelled=cancelled, device=extractor.device)
             bank_path = staging / 'memory_bank.npy'
             _notify(progress, 'save_bank', 0, count, '保存 Memory Bank 與來源索引')
             bank = np.lib.format.open_memmap(bank_path, mode='w+', dtype=np.float32,
@@ -405,7 +480,7 @@ def fit(images: Iterable[np.ndarray], directory: Path, config: dict,
             if model_signature(config['model_path']) != extractor.signature:
                 raise NotReady('建庫期間模型權重內容變更；此次產物未保存。')
             metadata = {key: config[key] for key in ('size', 'model_path', 'coreset_ratio',
-                                                    'max_vectors', 'seed', 'device')}
+                                                    'max_vectors', 'seed', 'device', 'batch')}
             metadata.update({
                 'schema_version': 1, 'algorithm': ALGORITHM, 'score_method': SCORE_METHOD,
                 'model_signature': extractor.signature, 'image_count': image_count,
@@ -473,18 +548,29 @@ def validate_bank(directory: Path, config: dict | None = None) -> dict:
 
 
 def score_map(patch_scores: np.ndarray, grid: tuple[int, int], size: int,
-              original_shape: tuple[int, int]) -> np.ndarray:
-    """Bilinear upsample, sigma=4 at model scale, then restore original ROI."""
-    matrix = np.asarray(patch_scores, dtype=np.float32).reshape(grid)
-    matrix = cv2.resize(matrix, (size, size), interpolation=cv2.INTER_LINEAR)
-    # scipy's default gaussian_filter sigma=4 uses radius=16 and reflect borders.
-    matrix = cv2.GaussianBlur(matrix, (33, 33), sigmaX=4, sigmaY=4,
-                              borderType=cv2.BORDER_REFLECT)
-    height, width = original_shape
-    return cv2.resize(matrix, (width, height), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+              original_shape: tuple[int, int], *, device=None) -> np.ndarray:
+    """CUDA bilinear upsample and sigma=4 Gaussian with symmetric edge pixels."""
+    import torch
+    import torch.nn.functional as functional
+    device = _cuda_device(device)
+    with _cuda_memory_guard('異常熱圖'), torch.inference_mode():
+        matrix = torch.tensor(np.asarray(patch_scores), device=device, dtype=torch.float32).reshape(1, 1, *grid)
+        matrix = functional.interpolate(matrix, (size, size), mode='bilinear', align_corners=False)
+        coordinates = torch.arange(-16, 17, device=device, dtype=torch.float32)
+        kernel = torch.exp(-coordinates.square() / 32)
+        kernel.div_(kernel.sum())
+        # torch's reflect padding excludes the edge pixel; OpenCV BORDER_REFLECT
+        # includes it. Explicit mirrored indices preserve the saved map recipe.
+        indices = torch.arange(-16, size + 16, device=device).remainder(2 * size)
+        indices = torch.where(indices < size, indices, 2 * size - 1 - indices)
+        matrix = functional.conv2d(matrix.index_select(3, indices), kernel.view(1, 1, 1, 33))
+        matrix = functional.conv2d(matrix.index_select(2, indices), kernel.view(1, 1, 33, 1))
+        matrix = functional.interpolate(matrix, original_shape, mode='bilinear', align_corners=False)
+        return matrix[0, 0].cpu().numpy()
 
 
 def predict(image: np.ndarray, directory: Path, config: dict) -> tuple[np.ndarray, float]:
+    import torch
     metadata = validate_bank(directory, config)
     extractor = _get_extractor({**metadata, **config})
     vectors, grid = extractor.features(image, metadata['size'])
@@ -492,9 +578,9 @@ def predict(image: np.ndarray, directory: Path, config: dict) -> tuple[np.ndarra
         raise NotReady('待測特徵網格與記憶庫不符。')
     bank = np.load(Path(directory) / 'memory_bank.npy', allow_pickle=False, mmap_mode='r')
     try:
-        distances, _ = nearest_squared_l2(vectors, bank)
+        distances, _ = nearest_squared_l2(vectors, bank, device=extractor.device)
     finally:
         _close_memmap(bank)
     # This raw maximum decides image quality; smoothing cannot turn NG into OK.
-    image_score = float(distances.max())
-    return score_map(distances, grid, metadata['size'], image.shape[:2]), image_score
+    image_score = torch.tensor(distances, device=extractor.device).max().item()
+    return score_map(distances, grid, metadata['size'], image.shape[:2], device=extractor.device), image_score

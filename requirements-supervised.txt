@@ -1,6 +1,7 @@
 # Optional local classification/detection training, validation and inference.
 # Only trusted local .pt/.pth weights are accepted; weights are not bundled/downloaded.
-ultralytics>=8.4,<9
+# Verified TaskAlignedAssigner OOM recovery stays on GPU.
+ultralytics>=8.4.161,<9
 # Match the base OpenCV build and provide Ultralytics' lazy Pillow decoder.
 opencv-python==4.13.0.92
 pi-heif==1.4.0

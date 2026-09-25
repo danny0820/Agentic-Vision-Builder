@@ -52,7 +52,6 @@ export type TrainingPanelHandle = {
 };
 
 type Props = {
-  gpuOnly?: boolean;
   ref?: Ref<TrainingPanelHandle>;
   selectedKind: Kind | null;
   previewNodeId?: string | null;
@@ -491,8 +490,6 @@ export default function TrainingPanel({ ref, ...props }: Props) {
               confidence={confidence}
               onConfidence={setConfidence}
               onThreshold={setThreshold}
-              onPixelThreshold={setPixelThreshold}
-              onMinArea={setMinArea}
               onClose={() => props.onPreviewClose?.()}
             />
           </NodeOutputAnchor>
@@ -624,21 +621,14 @@ export default function TrainingPanel({ ref, ...props }: Props) {
                     disabled={locked}
                     label="訓練運算裝置"
                     onChange={(v) => update('device', v)}
-                    options={
-                      props.gpuOnly
-                        ? [
-                            {
-                              value: config.device.startsWith('cuda:')
-                                ? config.device
-                                : 'cuda',
-                              label: 'GPU（此工作站固定使用）',
-                            },
-                          ]
-                        : [
-                            { value: 'cpu', label: 'CPU' },
-                            { value: 'cuda', label: 'GPU（自動選擇空閒卡）' },
-                          ]
-                    }
+                    options={[
+                      {
+                        value: config.device.startsWith('cuda:')
+                          ? config.device
+                          : 'cuda',
+                        label: 'GPU（此工作站固定使用）',
+                      },
+                    ]}
                   />
                 </label>
               </>
@@ -675,6 +665,19 @@ export default function TrainingPanel({ ref, ...props }: Props) {
                 </label>
               </>
             )}
+            {showFeatureSettings && (
+              <label>
+                Batch size
+                <input
+                  type="number"
+                  min="1"
+                  max="256"
+                  value={config.batch}
+                  disabled={locked}
+                  onChange={(e) => update('batch', Number(e.target.value))}
+                />
+              </label>
+            )}
             {supervisedTraining && (
               <>
                 <label>
@@ -686,17 +689,6 @@ export default function TrainingPanel({ ref, ...props }: Props) {
                     value={config.epochs}
                     disabled={locked}
                     onChange={(e) => update('epochs', Number(e.target.value))}
-                  />
-                </label>
-                <label>
-                  Batch size
-                  <input
-                    type="number"
-                    min="1"
-                    max="256"
-                    value={config.batch}
-                    disabled={locked}
-                    onChange={(e) => update('batch', Number(e.target.value))}
                   />
                 </label>
                 <label>

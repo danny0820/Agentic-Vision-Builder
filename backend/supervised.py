@@ -5,8 +5,6 @@ import os
 from pathlib import Path
 import threading
 
-import cv2
-
 from .training_data import resize_roi
 from . import gpu_selection
 
@@ -53,7 +51,7 @@ def load_model(kind, model_path=None, device=None):
                     from .efficientnet import load_adapter
                     model = load_adapter(value, device)
                 if model is None:
-                    model = YOLO(value)
+                    model = YOLO(value).to(device)
             except Exception as exc:
                 raise NotReady(f'無法載入本機模型：{exc}') from exc
             if model.task != ('detect' if kind == 'detector' else 'classify'):
@@ -78,9 +76,40 @@ def status(kind, model_path=None, device=None):
     return {
         'configured': configured, 'loaded': loaded, 'classes': classes,
         'model': path.name if configured else '',
-        'demo': path.name in ('yolo11n.pt', 'yolo11n-cls.pt', 'yolo26n.pt', 'efficientnet_v2_m-dc08266a.pth'),
+        'demo': path.name in ('yolo11n.pt', 'yolo11n-cls.pt', 'yolo26n.pt', 'yolo26m.pt', 'efficientnet_v2_m-dc08266a.pth'),
         'message': device_error or ('已驗證可載入' if loaded else ('已設定；請驗證模型' if configured else f'尚未設定 {key}')),
     }
+
+
+def _require_model_device(model, device):
+    """Validate cached models without moving shared objects between devices."""
+    import torch
+    from .vision import NotReady
+
+    expected = torch.device(device)
+
+    def check_module(module):
+        if not isinstance(module, torch.nn.Module) or any(
+                tensor.device != expected
+                for tensors in (module.parameters(), module.buffers())
+                for tensor in tensors):
+            raise NotReady(f'快取模型未位於指定 GPU {device}，請重新載入模型')
+
+    declared = getattr(model, 'device', None)
+    if declared is not None and torch.device(declared) != expected:
+        raise NotReady(f'快取模型的執行裝置與指定 GPU {device} 不符，請重新載入模型')
+    check_module(getattr(model, 'model', None))
+    predictor = getattr(model, 'predictor', None)
+    if predictor is not None:
+        if getattr(predictor, 'device', None) is None or torch.device(predictor.device) != expected:
+            raise NotReady(f'快取推論器未位於指定 GPU {device}，請重新載入模型')
+        backend = getattr(predictor, 'model', None)
+        backend_device = getattr(backend, 'device', None)
+        if backend_device is not None and torch.device(backend_device) != expected:
+            raise NotReady(f'快取推論後端未位於指定 GPU {device}，請重新載入模型')
+        # AutoBackend delegates to a PyTorch model in current Ultralytics;
+        # older releases registered that same model as a child module.
+        check_module(getattr(backend, 'model', backend))
 
 
 def predict(kind, image, size, model_path=None, device=None, iou=.7, *, loaded_model=None):
@@ -99,26 +128,33 @@ def predict(kind, image, size, model_path=None, device=None, iou=.7, *, loaded_m
         model = loaded_model
     if kind == 'classifier' and hasattr(model, 'classify'):
         with MODEL_LOCK:
+            _require_model_device(model, device)
             return model.classify(image, size)
     height, width = image.shape[:2]
     prepared = resize_roi(image, size)
-    source = prepared
-    if kind == 'classifier' and model_path is not None:
-        # Tensor input bypasses Ultralytics' RandomResizedCrop/CenterCrop and
-        # checkpoint-specific transforms. It matches exported full-ROI training.
-        import torch
-        rgb = cv2.cvtColor(prepared, cv2.COLOR_BGR2RGB)
-        source = torch.from_numpy(rgb.transpose(2, 0, 1).copy()).float().div_(255).unsqueeze(0)
     options = {'iou': iou} if kind == 'detector' else {}
     with MODEL_LOCK:  # Ultralytics reuses mutable predictor state.
+        _require_model_device(model, device)
+        source = prepared
+        if kind == 'detector' or model_path is not None:
+            # Tensor input preserves the full resized ROI and moves floating-point
+            # preprocessing onto CUDA. For versioned classifiers it also bypasses
+            # Ultralytics' RandomResizedCrop/CenterCrop, matching dataset export.
+            import torch
+            source = torch.from_numpy(prepared.transpose(2, 0, 1).copy()).to(device)
+            source = source.flip(0).float().div_(255).unsqueeze(0)
         result = model.predict(source=source, imgsz=size, conf=.001, verbose=False, save=False, device=device, **options)[0]
     if kind == 'classifier':
         if result.probs is None:
             raise NotReady('分類模型未回傳類別機率')
+        if result.probs.data.device.type != 'cuda':
+            raise NotReady('分類推論未在 CUDA GPU 執行')
         probs = result.probs.data.cpu().numpy()
         return {'classes': [{'name': str(result.names[i]), 'confidence': float(p)} for i, p in enumerate(probs)]}
     if result.boxes is None:
         raise NotReady('偵測模型未回傳方框資料')
+    if result.boxes.data.device.type != 'cuda':
+        raise NotReady('偵測推論未在 CUDA GPU 執行')
     detections = []
     for box in result.boxes:
         x1, y1, x2, y2 = (float(v) for v in box.xyxy[0].cpu().numpy())

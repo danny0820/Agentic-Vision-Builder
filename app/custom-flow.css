@@ -172,7 +172,10 @@
 }
 .cf-builder {
   display: grid;
-  grid-template-columns: 210px minmax(280px, 1fr) 270px;
+  grid-template-columns:
+    minmax(180px, min(var(--pane-left, 210px), calc((100% - 280px) / 2)))
+    minmax(280px, 1fr)
+    minmax(240px, min(var(--pane-right, 270px), calc((100% - 280px) / 2)));
   border: var(--cf-border);
   border-radius: 8px;
   overflow: hidden;
@@ -180,21 +183,43 @@
 }
 .cf-library,
 .cf-inspector {
-  padding: 15px;
+  position: relative;
+  min-width: 0;
   background: var(--card);
   max-height: 780px;
+}
+.cf-pane-body {
+  height: 100%;
+  max-height: inherit;
+  padding: 15px;
   overflow: auto;
 }
 .cf-library {
+  --pane-min-width: 180px;
   border-right: var(--cf-border);
 }
 .cf-inspector {
+  --pane-min-width: 240px;
   border-left: var(--cf-border);
+}
+.cf-builder .panel-resize-handle {
+  width: 10px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.cf-builder .resize-left {
+  right: 0;
+}
+.cf-builder .resize-right {
+  left: 0;
 }
 .cf-library h3:not(:first-child) {
   margin-top: 24px;
 }
-.cf-library > button {
+.cf-library .cf-pane-body > button {
   width: 100%;
   margin: 0 0 7px;
   align-items: flex-start;
@@ -648,13 +673,18 @@
 }
 @media (max-width: 1250px) {
   .cf-builder {
-    grid-template-columns: 180px minmax(240px, 1fr);
+    grid-template-columns:
+      minmax(180px, min(var(--pane-left, 180px), calc(100% - 280px)))
+      minmax(280px, 1fr);
   }
   .cf-inspector {
     grid-column: 1 / -1;
     border-left: 0;
     border-top: var(--cf-border);
     max-height: none;
+  }
+  .cf-inspector > .panel-resize-handle {
+    display: none;
   }
   .cf-inspector .cf-fields {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -679,8 +709,11 @@
   .cf-builder {
     grid-template-columns: 145px minmax(200px, 1fr);
   }
-  .cf-library {
+  .cf-library .cf-pane-body {
     padding: 10px;
+  }
+  .cf-builder .panel-resize-handle {
+    display: none;
   }
   .cf-editor {
     padding: 12px;
@@ -688,4 +721,51 @@
   .cf-workbench .cf-inline-label {
     flex-wrap: wrap;
   }
+}
+
+.cf-application-chat {
+  margin-top: 10px;
+  padding: 10px;
+  border: var(--cf-border);
+  border-radius: 8px;
+  background: var(--card);
+}
+.cf-application-chat-log {
+  max-height: 360px;
+  overflow-y: auto;
+  margin: 0 0 10px;
+  padding: 4px;
+  overscroll-behavior: contain;
+}
+.cf-application-chat > form:not(.agent-questions) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+.cf-application-chat textarea {
+  width: 100%;
+  min-height: 38px;
+  max-height: 160px;
+  resize: vertical;
+}
+.cf-application {
+  padding-top: 0;
+}
+.cf-application-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+  margin-bottom: 12px;
+}
+.cf-application-toolbar h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.cf-application-toolbar .cf-inline-label {
+  white-space: nowrap;
+}
+.cf-application-toolbar > .cf-row {
+  min-width: 0;
 }

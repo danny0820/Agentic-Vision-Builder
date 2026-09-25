@@ -1318,3 +1318,35 @@
 .agent-workbench .agent-composer-tools {
   gap: 6px;
 }
+
+/* Compact application composer shares the Agent conversation effects. */
+.cf-application-chat.agent-workbench.agent-chat-shell {
+  display: block;
+  height: auto;
+  min-height: 0;
+  margin: 10px 0 0;
+  padding: 12px;
+  border-radius: 14px;
+  overflow: visible;
+}
+.cf-application-chat .agent-composer-field textarea {
+  min-height: 54px;
+  border-radius: 12px;
+}
+.cf-application-chat .agent-chat-message ul {
+  padding-left: 20px;
+  list-style: disc;
+}
+.cf-application-chat .agent-chat-message p {
+  margin: 0;
+}
+
+.cf-application-chat.agent-chat-shell .agent-questions {
+  margin: 0 0 12px;
+  max-width: none;
+}
+.cf-application-chat .agent-question-option input[type='radio'] {
+  width: 16px;
+  min-width: 16px;
+  padding: 0;
+}

@@ -248,6 +248,23 @@ class ChatReply(StrictRecipe):
     application_recipe: ApplicationRecipe | None = None
     questions: list[ClarifyingQuestion] = Field(default_factory=list, max_length=3)
 
+    @model_validator(mode='before')
+    @classmethod
+    def clarification_first(cls, value):
+        if not isinstance(value, dict):
+            return value
+        questions = list(value.get('questions') or [])
+        recipe = value.get('recipe')
+        if isinstance(recipe, dict):
+            questions.extend(recipe.get('questions') or [])
+        if questions:
+            # Never validate/build a speculative graph while requirements are open.
+            unique = {q.get('id'): q for q in questions if isinstance(q, dict)}
+            return {**value, 'recipe': None, 'application_recipe': None,
+                    'questions': list(unique.values())[:3],
+                    'message': '我需要先確認以下需求，確認清楚後再生成流程。'}
+        return value
+
     @field_validator('message')
     @classmethod
     def readable(cls, value):
@@ -437,9 +454,11 @@ def chat_system_prompt():
 你現在是可以問答、追問及建立流程的聊天助手。以下聊天規則優先於上述流程輸出規則。
 只輸出符合 ChatReply schema 的 JSON。message 是直接顯示的自然語言回答，使用簡潔段落，必要時用簡單條列，不輸出 HTML 或 Markdown 表格。
 對概念、操作、標註、訓練、檢測、資料擴增等問題，直接回答；不要為了回答問題而建立或重建流程，recipe 留 null。
-只有對方明確請你建立、調整流程，或正在回答流程確認問題且足以更新建議時，才填入 recipe。
+只有對方明確請你建立、調整流程，而且已蒐集清楚必要需求、沒有待確認問題時，才填入 recipe 或 application_recipe。
 不清楚意圖時先在 message 說明，並用 questions 提出具體問題；不要假裝已完成操作。
-一般問答可用 questions 追問。若回覆包含 recipe，問題只放 recipe.questions；兩處不可同時設定。
+只要還有待確認事項，只輸出 message 與 questions，recipe 和 application_recipe 必須同時為 null。
+不得一邊提問一邊生成流程，也不得自行猜測尚未確認的需求。確認目的、輸入、判定／計數規則與預期輸出後再生成；已有明確答案不要重複追問。
+所有追問統一放 questions；生成流程時 questions 與 recipe.questions 必須是空陣列。
 不要只回覆「請選擇方法」；能回答的部分先回答。不知道的狀態直接說無法確認，請對方提供資訊。
 你能看到本段對話文字、先前驗證過的建議，以及當次參考圖片；不能讀取伺服器檔案、目前專案實際執行狀態或先前圖片原檔。
 conversation 的 assistant 是你先前的回答；description 和 answers 是對方的訊息。沿用已確認的條件，修正對方指出的錯誤。
@@ -466,7 +485,6 @@ def decode_chat(text, requested_method):
     if reply.recipe is not None:
         if requested_method != 'auto' and reply.recipe.method != requested_method:
             raise ValueError('method does not match the requested method')
-        flows_for(reply.recipe)
     return reply
 
 
@@ -635,6 +653,16 @@ def register(app, api):
             try:
                 chat_reply = decode_chat(reply.get('text'), method) if chatting else None
                 recipe = chat_reply.recipe if chatting else decode_recipe(reply.get('text'), method)
+                if chatting and recipe is not None:
+                    pending_questions = plan_questions(recipe, {a['question_id'] for turn in conversation
+                        for a in turn.get('answers', [])} | {a.question_id for a in parsed_answers})
+                    if pending_questions:
+                        chat_reply.questions = [ClarifyingQuestion.model_validate(q) for q in pending_questions]
+                        chat_reply.message = '我需要先確認以下需求，確認清楚後再生成流程。'
+                        chat_reply.recipe = None
+                        recipe = None
+                if chatting and recipe is not None:
+                    flows_for(recipe)
                 application_recipe = chat_reply.application_recipe if chatting else None
                 application_plan = await run_in_threadpool(validated_plan, api, application_recipe, application) if application_recipe else None
                 break
@@ -690,6 +718,8 @@ def register(app, api):
     @router.post('/plans/{plan_id}/apply')
     def apply_plan(plan_id: str, body: ApplyPlan):
         saved = saved_plan(plan_id)
+        if saved['plan'].get('questions'):
+            raise HTTPException(422, '請先回答待確認問題，取得需求完整的新流程後再套用')
         recipe = Recipe.model_validate(saved['recipe'])
         flows = flows_for(recipe)
         with api.lock:

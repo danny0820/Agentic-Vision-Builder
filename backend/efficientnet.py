@@ -30,22 +30,26 @@ def load_weights(model, state_dict):
 
 
 def resolve_device(value):
-    value = str(value)
-    if value in ('cuda', '0'):
-        value = 'cuda:0'
-    if value != 'cpu' and not (value.startswith('cuda:') and value[5:].isdigit()):
-        raise ValueError('分類模型僅支援 CPU 或單一 CUDA GPU')
-    if value.startswith('cuda') and not torch.cuda.is_available():
-        raise ValueError('已指定 CUDA，但目前無可用 CUDA 裝置；不會自動改用 CPU')
-    if value.startswith('cuda:') and int(value[5:]) >= torch.cuda.device_count():
-        raise ValueError('指定的 CUDA GPU 對目前程序不可見')
-    return torch.device(value)
+    device = torch.device(gpu_selection.inference_device(value))
+    if device.type != 'cuda':
+        raise ValueError('分類模型限定 CUDA GPU 執行；不會改用 CPU')
+    return device
 
 
-def image_tensor(image, size):
-    rgb = cv2.cvtColor(resize_roi(image, size), cv2.COLOR_BGR2RGB)
-    tensor = torch.from_numpy(rgb.transpose(2, 0, 1).copy()).float().div_(255)
-    return (tensor - torch.tensor([.485, .456, .406])[:, None, None]) / torch.tensor([.229, .224, .225])[:, None, None]
+def normalize_batch(images, device):
+    """Transfer decoded BGR bytes before RGB conversion and normalization."""
+    tensor = images.to(resolve_device(device), non_blocking=True).flip(1).float().div_(255)
+    mean = tensor.new_tensor([.485, .456, .406])[None, :, None, None]
+    std = tensor.new_tensor([.229, .224, .225])[None, :, None, None]
+    return (tensor - mean) / std
+
+
+def image_tensor(image, size, device=None):
+    # Preserve the checkpoint's OpenCV uint8 resizing contract. All floating
+    # tensor preprocessing runs on the same CUDA device as the model.
+    image = resize_roi(image, size)
+    tensor = torch.from_numpy(image.transpose(2, 0, 1).copy()).unsqueeze(0)
+    return normalize_batch(tensor, resolve_device(device))[0]
 
 
 def read_checkpoint(path):
@@ -107,8 +111,12 @@ class Classifier:
         if self.size is not None and self.size != size:
             raise ValueError('輸入尺寸與分類 checkpoint 不符，請使用保存的訓練尺寸')
         gpu_selection.inference_device(str(self.device))
+        if any(tensor.device != self.device
+               for tensors in (self.model.parameters(), self.model.buffers())
+               for tensor in tensors):
+            raise ValueError('分類模型未位於指定 CUDA GPU，請重新載入模型')
         with torch.inference_mode():
-            probs = self.model(image_tensor(image, size).unsqueeze(0).to(self.device)).softmax(1)[0].cpu().tolist()
+            probs = self.model(image_tensor(image, size, self.device).unsqueeze(0)).softmax(1)[0].cpu().tolist()
         return {'classes': [{'name': self.names[i], 'confidence': p} for i, p in enumerate(probs)]}
 
 
@@ -132,7 +140,8 @@ class RoiDataset(torch.utils.data.Dataset):
     def __getitem__(self, index):
         path, label = self.samples[index]
         image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
-        return image_tensor(image, self.size), label
+        image = resize_roi(image, self.size)
+        return torch.from_numpy(image.transpose(2, 0, 1).copy()), label
 
 
 def train(config, dataset, output, checkpoint, check_cancel, progress):
@@ -162,7 +171,7 @@ def train(config, dataset, output, checkpoint, check_cancel, progress):
     batch = int(config.get('batch', 8))
     loaders = {split: torch.utils.data.DataLoader(
         RoiDataset(dataset['directory'], split, names, size), batch_size=batch,
-        shuffle=split == 'train', num_workers=0, drop_last=False)
+        shuffle=split == 'train', num_workers=0, drop_last=False, pin_memory=True)
         for split in ('train', 'val')}
     epochs, patience = int(config.get('epochs', 50)), int(config.get('patience', 10))
     best_score, selected_epoch, best_metrics = -math.inf, None, {}
@@ -182,7 +191,8 @@ def train(config, dataset, output, checkpoint, check_cancel, progress):
                         layer.eval()
             else:
                 model.train()
-            images, targets = images.to(device), targets.to(device)
+            images = normalize_batch(images, device)
+            targets = targets.to(device, non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
             loss = loss_fn(model(images), targets)
             if not torch.isfinite(loss):
@@ -197,7 +207,8 @@ def train(config, dataset, output, checkpoint, check_cancel, progress):
         with torch.inference_mode():
             for images, targets in loaders['val']:
                 check_cancel()
-                images, targets = images.to(device), targets.to(device)
+                images = normalize_batch(images, device)
+                targets = targets.to(device, non_blocking=True)
                 logits = model(images)
                 loss = loss_fn(logits, targets)
                 if not torch.isfinite(loss):
@@ -217,8 +228,7 @@ def train(config, dataset, output, checkpoint, check_cancel, progress):
             break
     check_cancel()
     del model, new_model, optimizer
-    # Structural checkpoint verification does not execute model inference.
-    verified = Classifier(read_checkpoint(selected), 'cpu')
+    verified = Classifier(read_checkpoint(selected), device)
     if list(verified.names.values()) != names:
         raise ValueError('分類產物類別驗證失敗')
     return {'status': 'completed', 'method': 'classifier', 'architecture': ARCHITECTURE,

@@ -27,6 +27,7 @@ _frames = {}
 MAX_HISTORY = 30
 MAX_VIDEO_BYTES = 512 * 1024 * 1024
 MAX_EVENT_HISTORY_BYTES = 256 * 1024
+VIDEO_EXTENSIONS = {'.mp4', '.avi', '.mov', '.mkv', '.webm'}
 
 
 def bounded_events(previous, incoming, omitted=0):
@@ -393,6 +394,39 @@ class StartRequest(BaseModel):
     source: Source
 
 
+class LocalVideoRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    path: str = Field(min_length=1, max_length=4096)
+
+
+def _local_video_path(raw_path):
+    path = Path(raw_path)
+    if not path.is_absolute() or path.anchor.startswith('\\\\'):
+        raise ValueError('請提供此電腦上的絕對影片路徑，不支援網路路徑或網址')
+    try:
+        path = path.resolve(strict=True)
+        if path.anchor.startswith('\\\\') or not path.is_file():
+            raise ValueError('請提供此電腦上的影片檔案，不支援網路路徑')
+        if path.suffix.lower() not in VIDEO_EXTENSIONS:
+            raise ValueError('支援 MP4、AVI、MOV、MKV 與 WebM 影片')
+        if path.stat().st_size == 0:
+            raise ValueError('影片檔案不可為空')
+    except (OSError, RuntimeError) as exc:
+        raise ValueError('找不到影片或無法讀取，請確認本機路徑與檔案權限') from exc
+    return path
+
+
+def _public_video(video):
+    return {**{key: value for key, value in video.items() if key != 'filename'},
+            'source': video.get('source', 'upload')}
+
+
+def _uploaded_video_usage(rows):
+    videos = [json.loads(row['body']) for row in rows]
+    uploads = [video for video in videos if video.get('source', 'upload') == 'upload']
+    return len(uploads), sum(video.get('size', 0) for video in uploads)
+
+
 @router.post('/api/projects/{pid}/realtime')
 def start_session(pid, body: StartRequest):
     with api.lock:
@@ -404,9 +438,12 @@ def start_session(pid, body: StartRequest):
             with api.db() as connection:
                 row = connection.execute('SELECT body FROM realtime_videos WHERE id=? AND project_id=?', (source.get('video_id'), pid)).fetchone()
             if row is None:
-                raise HTTPException(404, '請先上傳此專案的影片')
+                raise HTTPException(404, '請先加入此專案的影片')
             video = json.loads(row['body'])
-            source_path = str(api.project_dir(pid) / 'realtime-videos' / video['filename'])
+            if video.get('source') == 'local':
+                source_path = str(_local_video_path(video['path']))
+            else:
+                source_path = str(api.project_dir(pid) / 'realtime-videos' / video['filename'])
         else:
             source_path = source['index']
         identifier = api.uid()
@@ -473,13 +510,14 @@ def frame_image(identifier, frame_id: int):
 async def upload_video(pid, file: UploadFile = File(...)):
     api.load_project(pid)
     extension = Path(file.filename or '').suffix.lower()
-    if extension not in {'.mp4', '.avi', '.mov', '.mkv', '.webm'}:
+    if extension not in VIDEO_EXTENSIONS:
         raise ValueError('支援 MP4、AVI、MOV、MKV 與 WebM 影片')
     directory = api.project_dir(pid) / 'realtime-videos'
     directory.mkdir(exist_ok=True)
     with api.db() as connection:
         rows = connection.execute('SELECT body FROM realtime_videos WHERE project_id=?', (pid,)).fetchall()
-    if len(rows) >= 20 or sum(json.loads(row['body']).get('size', 0) for row in rows) >= 2 * 1024**3:
+    uploaded_count, uploaded_size = _uploaded_video_usage(rows)
+    if uploaded_count >= 20 or uploaded_size >= 2 * 1024**3:
         raise ValueError('此專案影片已達 20 段或 2 GiB 上限，請先移除不用的影片')
     identifier = api.uid()
     path = directory / f'{identifier}{extension}'
@@ -493,14 +531,15 @@ async def upload_video(pid, file: UploadFile = File(...)):
                 target.write(chunk)
         if size == 0:
             raise ValueError('影片檔案不可為空')
-        value = {'id': identifier, 'name': Path(file.filename or '').name[:200], 'filename': path.name,
+        value = {'id': identifier, 'name': Path(file.filename or '').name[:200], 'filename': path.name, 'source': 'upload',
                  'size': size, 'created_at': time.time()}
         with api.db() as connection:
             rows = connection.execute('SELECT body FROM realtime_videos WHERE project_id=?', (pid,)).fetchall()
-            if len(rows) >= 20 or sum(json.loads(row['body']).get('size', 0) for row in rows) + size > 2 * 1024**3:
+            uploaded_count, uploaded_size = _uploaded_video_usage(rows)
+            if uploaded_count >= 20 or uploaded_size + size > 2 * 1024**3:
                 raise ValueError('此專案影片將超過 20 段或 2 GiB 上限，請先移除不用的影片')
             connection.execute('INSERT INTO realtime_videos VALUES(?,?,?)', (identifier, pid, json.dumps(value, ensure_ascii=False)))
-        return {key: val for key, val in value.items() if key != 'filename'}
+        return _public_video(value)
     except Exception:
         path.unlink(missing_ok=True)
         raise
@@ -508,12 +547,33 @@ async def upload_video(pid, file: UploadFile = File(...)):
         await file.close()
 
 
+@router.post('/api/projects/{pid}/realtime/videos/local')
+def add_local_video(pid, body: LocalVideoRequest):
+    api.load_project(pid)
+    path = _local_video_path(body.path)
+    capture = cv2.VideoCapture(str(path))
+    try:
+        if not capture.isOpened():
+            raise ValueError('無法開啟影片，請確認檔案格式與讀取權限')
+        success, frame = capture.read()
+        if not success or frame is None:
+            raise ValueError('影片沒有可解碼的影格')
+    finally:
+        capture.release()
+    value = {'id': api.uid(), 'name': path.name[:200], 'path': str(path),
+             'source': 'local', 'size': path.stat().st_size, 'created_at': time.time()}
+    with api.db() as connection:
+        connection.execute('INSERT INTO realtime_videos VALUES(?,?,?)',
+                           (value['id'], pid, json.dumps(value, ensure_ascii=False)))
+    return _public_video(value)
+
+
 @router.get('/api/projects/{pid}/realtime/videos')
 def list_videos(pid):
     api.load_project(pid)
     with api.db() as connection:
         rows = connection.execute('SELECT body FROM realtime_videos WHERE project_id=? ORDER BY rowid DESC', (pid,)).fetchall()
-    return [{key: val for key, val in json.loads(row['body']).items() if key != 'filename'} for row in rows]
+    return [_public_video(json.loads(row['body'])) for row in rows]
 
 
 @router.delete('/api/projects/{pid}/realtime/videos/{identifier}')
@@ -525,6 +585,8 @@ def delete_video(pid, identifier):
             row = connection.execute('SELECT body FROM realtime_videos WHERE id=? AND project_id=?', (identifier, pid)).fetchone()
             if row is None:
                 raise HTTPException(404, '找不到此專案的影片')
-            (api.project_dir(pid) / 'realtime-videos' / json.loads(row['body'])['filename']).unlink(missing_ok=True)
+            video = json.loads(row['body'])
+            if video.get('source', 'upload') == 'upload':
+                (api.project_dir(pid) / 'realtime-videos' / video['filename']).unlink(missing_ok=True)
             connection.execute('DELETE FROM realtime_videos WHERE id=? AND project_id=?', (identifier, pid))
         return {'deleted': True}

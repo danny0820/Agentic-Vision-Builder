@@ -29,6 +29,13 @@ const statusLabel: Record<string, string> = {
   failed: '執行失敗',
 };
 
+type RealtimeVideo = {
+  id: string;
+  name: string;
+  source?: 'local' | 'upload';
+  path?: string;
+};
+
 function MetricValues({ values }: { values: Record<string, unknown> }) {
   const items = Object.entries(values).flatMap(([node, value]) =>
     value && typeof value === 'object' && !Array.isArray(value)
@@ -82,7 +89,9 @@ function RealtimePanel({ project }: { project: Project | null }) {
   const [sourceKind, setSourceKind] = useState<'camera' | 'video'>('camera');
   const [cameraDriver, setCameraDriver] = useState<'flir' | 'usb'>('flir');
   const [cameraIndex, setCameraIndex] = useState(0);
-  const [video, setVideo] = useState<{ id: string; name: string } | null>(null);
+  const [videos, setVideos] = useState<RealtimeVideo[]>([]);
+  const [video, setVideo] = useState<RealtimeVideo | null>(null);
+  const [localVideoPath, setLocalVideoPath] = useState('');
   const [session, setSession] = useState<RealtimeSession | null>(null);
   const [display, setDisplay] = useState<{
     url: string;
@@ -90,9 +99,9 @@ function RealtimePanel({ project }: { project: Project | null }) {
     receivedAt: number;
   } | null>(null);
   const imageUrl = useRef<string | null>(null);
-  const [busy, setBusy] = useState<'load' | 'start' | 'stop' | 'upload' | null>(
-    null,
-  );
+  const [busy, setBusy] = useState<
+    'load' | 'start' | 'stop' | 'upload' | 'link' | null
+  >(null);
   const [error, setError] = useState('');
   const [now, setNow] = useState(0);
   const uploadRef = useRef<HTMLInputElement>(null);
@@ -118,17 +127,26 @@ function RealtimePanel({ project }: { project: Project | null }) {
         undefined,
         controller.signal,
       ),
-      api<{ id: string; name: string }[]>(
+      api<RealtimeVideo[]>(
         `/projects/${projectId}/realtime/videos`,
         'GET',
         undefined,
         controller.signal,
       ),
-    ]).then(([flows, sessions, videos]) => {
+    ]).then(([flows, sessions, savedVideos]) => {
       if (controller.signal.aborted) return;
       if (flows.status === 'fulfilled') {
         setPipelines(flows.value);
         setPipelineId(flows.value[0]?.id ?? '');
+      }
+      if (savedVideos.status === 'fulfilled') {
+        setVideos((items) => [
+          ...items,
+          ...savedVideos.value.filter(
+            (video) => !items.some((item) => item.id === video.id),
+          ),
+        ]);
+        setVideo((current) => current ?? savedVideos.value[0] ?? null);
       }
       if (sessions.status === 'fulfilled') {
         const existing = sessions.value.find(
@@ -142,15 +160,18 @@ function RealtimePanel({ project }: { project: Project | null }) {
             setCameraDriver(existing.source.driver ?? 'usb');
             setCameraIndex(existing.source.index ?? 0);
           }
-          if (existing.source.kind === 'video' && videos.status === 'fulfilled')
+          if (
+            existing.source.kind === 'video' &&
+            savedVideos.status === 'fulfilled'
+          )
             setVideo(
-              videos.value.find(
+              savedVideos.value.find(
                 (item) => item.id === existing.source.video_id,
               ) ?? null,
             );
         }
       }
-      const failures = [flows, sessions, videos].filter(
+      const failures = [flows, sessions, savedVideos].filter(
         (result) => result.status === 'rejected',
       );
       if (failures.length)
@@ -250,18 +271,44 @@ function RealtimePanel({ project }: { project: Project | null }) {
     try {
       const form = new FormData();
       form.append('file', file);
-      setVideo(
-        await api<{ id: string; name: string }>(
-          `/projects/${project.id}/realtime/videos`,
-          'POST',
-          form,
-        ),
+      const uploaded = await api<RealtimeVideo>(
+        `/projects/${project.id}/realtime/videos`,
+        'POST',
+        form,
       );
+      setVideos((items) => [
+        uploaded,
+        ...items.filter((item) => item.id !== uploaded.id),
+      ]);
+      setVideo(uploaded);
     } catch (reason) {
       setError(errorText(reason));
     } finally {
       setBusy(null);
       if (uploadRef.current) uploadRef.current.value = '';
+    }
+  }
+
+  async function linkLocalVideo() {
+    if (!project || !localVideoPath.trim()) return;
+    setBusy('link');
+    setError('');
+    try {
+      const linked = await api<RealtimeVideo>(
+        `/projects/${project.id}/realtime/videos/local`,
+        'POST',
+        { path: localVideoPath.trim() },
+      );
+      setVideos((items) => [
+        linked,
+        ...items.filter((item) => item.id !== linked.id),
+      ]);
+      setVideo(linked);
+      setLocalVideoPath('');
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -429,7 +476,46 @@ function RealtimePanel({ project }: { project: Project | null }) {
               >
                 <Upload size={14} /> 上傳影片
               </StudioButton>
-              <span className="cf-hint">{video?.name ?? '尚未選擇影片'}</span>
+              <label>
+                本機影片路徑
+                <input
+                  type="text"
+                  value={localVideoPath}
+                  onChange={(event) => setLocalVideoPath(event.target.value)}
+                  placeholder="C:\Users\user\Desktop\test\video.avi"
+                />
+              </label>
+              <StudioButton
+                type="button"
+                onClick={() => void linkLocalVideo()}
+                busy={busy === 'link'}
+                disabled={!localVideoPath.trim()}
+              >
+                使用本機影片
+              </StudioButton>
+              <label>
+                可用影片
+                <select
+                  value={video?.id ?? ''}
+                  onChange={(event) =>
+                    setVideo(
+                      videos.find((item) => item.id === event.target.value) ??
+                        null,
+                    )
+                  }
+                >
+                  <option value="">請選擇影片</option>
+                  {videos.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.source === 'local' ? '本機 · ' : ''}
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <span className="cf-hint">
+                本機路徑直接讀取原檔，不受瀏覽器上傳的 512 MiB 單檔限制。
+              </span>
             </>
           )}
         </fieldset>
@@ -450,11 +536,13 @@ function RealtimePanel({ project }: { project: Project | null }) {
           </StudioButton>
           <StudioButton
             type="button"
+            className="danger-quiet"
             onClick={() => void stop()}
             busy={busy === 'stop'}
-            disabled={!active || busy !== null}
+            disabled={!active || session?.status === 'stopping' || busy !== null}
           >
-            <Square size={15} /> 停止
+            <Square size={15} />
+            {session?.status === 'stopping' ? '停止中' : '停止檢測'}
           </StudioButton>
         </div>
       </div>

@@ -298,7 +298,10 @@ def add_image(pid,name,image,legacy_metadata=None,preserve_calibration=False):
             if c.execute('SELECT id FROM images WHERE project_id=? AND sha=? AND removed=0',(pid,sha)).fetchone():
                 raise ValueError('同一張圖片已存在；避免重複資料混入不同切分')
         iid = uid()
-        (project_dir(pid)/f'{iid}.png').write_bytes(content)
+        from .storage import ContentStore
+        directory = project_dir(pid)
+        store = ContentStore(directory)
+        store.materialize(store.put_bytes(content),directory/f'{iid}.png')
         with db() as c:
             # Retain the legacy column for existing databases; workflows never read it.
             c.execute('INSERT INTO images VALUES(?,?,?,?,?,?,?,0)',(iid,pid,name,sha,image.shape[1],image.shape[0],'{}'))

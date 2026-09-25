@@ -12,6 +12,8 @@ export const NodeExecutionContext = createContext<{
   show: (id: string) => void;
   shownNodeId: string | null;
   running: boolean;
+  executingNodeId: string | null;
+  executingEdgeIds: ReadonlySet<string>;
   canRun: boolean;
   canRunReference: boolean;
   mode: 'train' | 'inference';
@@ -20,6 +22,8 @@ export const NodeExecutionContext = createContext<{
   show: () => {},
   shownNodeId: null,
   running: false,
+  executingNodeId: null,
+  executingEdgeIds: new Set(),
   canRun: false,
   canRunReference: false,
   mode: 'inference',
@@ -31,6 +35,7 @@ export default function InspectionNode({
 }: NodeProps<InspectNode>) {
   const context = useContext(NodeExecutionContext);
   const descriptionId = useId();
+  const executing = context.executingNodeId === id;
   const trainingAction =
     context.mode === 'train' ? trainingNodeAction(data.kind) : null;
   const runLabel =
@@ -47,6 +52,8 @@ export default function InspectionNode({
     <NodeHelp kind={data.kind}>
       <div
         className={`inspection-node executable ${selected ? 'selected' : ''}`}
+        data-executing={executing}
+        aria-busy={executing}
       >
         {!['input', 'reference', 'train_input'].includes(data.kind) &&
           !(data.kind === 'memory_bank' && context.mode === 'inference') && (

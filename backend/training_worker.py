@@ -48,9 +48,10 @@ def validate_request(request):
     if method not in ('classifier', 'detector'):
         raise ValueError('不支援的監督式訓練方法')
     config = request.get('config') or {}
-    if os.getenv('INSPECTFLOW_REQUIRE_GPU') == '1':
-        from .gpu_selection import inference_device
-        config['device'] = inference_device(config.get('device', 'cuda'))
+    from .gpu_selection import inference_device
+    config['device'] = inference_device(config.get('device', 'cuda'))
+    if not config['device'].startswith('cuda:'):
+        raise ValueError('模型訓練限定 CUDA GPU 執行；不會改用 CPU')
     yolo_augmentation_options(method, config.get('augmentations', []))
     path = Path(config.get('model_path') or '')
     if not path.is_file() or path.suffix.lower() not in ('.pt', '.pth'):
@@ -68,9 +69,6 @@ def validate_request(request):
     learning_rate = float(config.get('learning_rate', 0.001))
     if not math.isfinite(learning_rate) or not 0 < learning_rate <= 1:
         raise ValueError('learning_rate 必須大於 0 且不超過 1')
-    device = str(config.get('device', 'cuda'))
-    if device not in ('cpu', 'cuda', 'cuda:0', '0'):
-        raise ValueError('第一版訓練只支援 CPU 或單一 CUDA GPU 0')
     dataset = request.get('dataset') or {}
     if dataset.get('method') != method or dataset.get('preprocessing') != PREPROCESSING:
         raise ValueError('訓練資料方法／前處理契約不符，請重新準備資料')
@@ -130,7 +128,12 @@ def run_training(request):
         os.environ['YOLO_OFFLINE'] = 'true'
         os.environ['YOLO_AUTOINSTALL'] = 'false'
         os.environ['YOLO_CONFIG_DIR'] = str(output / 'ultralytics_config')
-        from ultralytics import YOLO
+        from ultralytics import YOLO, __version__ as ultralytics_version
+        from packaging.version import Version
+        # Older task assigners can recover CUDA OOM by computing targets on
+        # CPU. Require the locally verified GPU-only recovery implementation.
+        if method == 'detector' and Version(ultralytics_version) < Version('8.4.161'):
+            raise ValueError('GPU 偵測訓練需要 Ultralytics 8.4.161 以上版本，避免舊版在顯存不足時改用 CPU')
         from ultralytics.cfg import DEFAULT_CFG_DICT
         from ultralytics.data import ClassificationDataset
         from ultralytics.models.yolo.classify import ClassificationTrainer, ClassificationValidator
@@ -228,6 +231,9 @@ def run_training(request):
         checkpoint = output / 'selected.pt'
 
         def on_epoch_start(trainer):
+            if trainer.device.type != 'cuda' or any(
+                    parameter.device.type != 'cuda' for parameter in trainer.model.parameters()):
+                raise RuntimeError('模型訓練未在 CUDA GPU 執行；已停止工作，不會改用 CPU')
             progress('training', trainer.epoch)
 
         def on_model_save(trainer):

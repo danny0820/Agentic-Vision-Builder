@@ -151,8 +151,6 @@ type Props = {
   confidence: number;
   onConfidence: (value: number) => void;
   onThreshold: (value: number) => void;
-  onPixelThreshold: (value: number) => void;
-  onMinArea: (value: number) => void;
   onClose: () => void;
 };
 
@@ -384,38 +382,16 @@ export default function CalibrationPreview(props: Props) {
             />
             <div className="calibration-threshold-fields">
               <ThresholdControl
-                label="整圖異常門檻"
+                label="異常判定門檻"
                 value={threshold}
                 maximum={maximum}
                 disabled={props.disabled || !ready}
                 onChange={props.onThreshold}
               />
-              <ThresholdControl
-                label="區域異常門檻"
-                value={pixelThreshold}
-                maximum={maximum}
-                disabled={props.disabled || !ready}
-                onChange={props.onPixelThreshold}
-              />
-              <label className="calibration-min-area">
-                顯示最小面積（px）
-                <input
-                  type="number"
-                  min="1"
-                  step="1"
-                  value={minArea}
-                  disabled={props.disabled || !ready}
-                  onChange={(event) => {
-                    const value = event.target.valueAsNumber;
-                    if (Number.isInteger(value) && value >= 1)
-                      props.onMinArea(value);
-                  }}
-                />
-              </label>
             </div>
             <p className="muted calibration-hint">
               {ready
-                ? '整圖門檻決定 OK／NG；區域門檻控制定位。分數可超過 1，調整後請保存規則。'
+                ? '異常分數超過門檻即判定為 NG，否則為 OK。分數可超過 1，調整後請保存規則。'
                 : '執行校準集後即可拖拉門檻。'}
             </p>
           </div>

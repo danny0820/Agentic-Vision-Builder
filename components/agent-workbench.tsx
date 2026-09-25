@@ -541,11 +541,16 @@ export default function AgentWorkbench({
           questions: next.questions,
         },
       ]);
-      if (next.plan) {
+      if (next.questions.length) {
+        setPlan(null);
+        setApplicationPlan(null);
+        setPreviewOpen(false);
+        setApplicationPreviewOpen(false);
+      } else if (next.plan) {
         setPlan(next.plan);
         setName(next.plan.project_name);
       }
-      if (next.application_plan) {
+      if (!next.questions.length && next.application_plan) {
         setApplicationPlan(next.application_plan);
         setReplaceApplication(false);
       }

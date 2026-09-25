@@ -153,6 +153,7 @@ export type Result = {
   overlay?: string;
   heat?: string;
   crop?: string;
+  files?: Partial<Record<'crop' | 'overlay' | 'heat' | 'score', string>>;
   ms?: number;
   regions?: { x: number; y: number; w: number; h: number; area: number }[];
   offset?: number[];
@@ -165,6 +166,7 @@ export type Result = {
   }[];
 };
 export type Job = {
+  project_id: string;
   gpu?: { index: number; uuid: string; name: string };
   calibration?: Project['calibration'];
   current_node_id?: string | null;
@@ -188,6 +190,7 @@ export type Job = {
   target_id?: string | null;
   node_outputs?: NodeOutput[];
   sources?: { id: string; name: string }[];
+  source_files?: Record<string, string>;
   id: string;
   status: string;
   split: string;
@@ -205,6 +208,7 @@ export type NodeOutput = {
   kind: Kind;
   image_id: string;
   url?: string;
+  storage_key?: string;
   ms: number;
   shape: number[];
   output_type: string;

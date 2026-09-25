@@ -39,6 +39,12 @@ import {
   type PipelineNode,
 } from '@/lib/custom-flow';
 import StudioButton from '@/components/studio-button';
+import ApplicationChat, {
+  applicationContext,
+} from '@/components/application-chat';
+import ResizableWorkspace, {
+  PanelResizeHandle,
+} from '@/components/resizable-workspace';
 import CustomNodeEditor from '@/components/custom-node-editor';
 import LineParameterEditor from '@/components/line-parameter-editor';
 import DetectionRoiEditor from '@/components/detection-roi-editor';
@@ -53,7 +59,6 @@ type PipelineWorkbenchProps = {
   openCustomEditorSignal?: number;
   applicationPlan?: AgentApplicationPlan | null;
   onDraftChange?: (draft: ApplicationDraft) => void;
-  onOpenAgent?: () => void;
 };
 
 function PipelineNodeView({ data, selected }: NodeProps<PipelineNode>) {
@@ -157,7 +162,6 @@ function PipelineCanvas({
   openCustomEditorSignal = 0,
   applicationPlan,
   onDraftChange,
-  onOpenAgent,
 }: PipelineWorkbenchProps) {
   const [nodes, setNodes] = useState<PipelineNode[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
@@ -180,6 +184,10 @@ function PipelineCanvas({
   const [busy, setBusy] = useState<'save' | 'preview' | 'load' | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [agentUndo, setAgentUndo] = useState<{
+    draft: ApplicationDraft;
+    applied: string;
+  } | null>(null);
   const [showValidation, setShowValidation] = useState(false);
   const selected = nodes.find((node) => node.id === selectedId);
   const definition = definitions.find(
@@ -516,26 +524,13 @@ function PipelineCanvas({
     : [];
 
   return (
-    <section className="cf-workbench" aria-label="自由組合檢測流程">
-      <header className="cf-toolbar">
-        <div>
-          <h2>Application 應用流程</h2>
-          <p>
-            從節點庫加入功能，再拖曳接點連線。也可以描述需求，讓 Agent
-            建立節點與流程。
-          </p>
-        </div>
+    <section
+      className="cf-workbench cf-application"
+      aria-label="自由組合檢測流程"
+    >
+      <header className="cf-toolbar cf-application-toolbar">
+        <h2>應用流程</h2>
         <div className="cf-row cf-wrap">
-          {onOpenAgent && (
-            <StudioButton
-              type="button"
-              className="secondary"
-              disabled={locked}
-              onClick={onOpenAgent}
-            >
-              <Bot size={15} /> 請 Agent 組合應用流程
-            </StudioButton>
-          )}
           <label className="cf-inline-label">
             流程名稱
             <input
@@ -597,6 +592,33 @@ function PipelineCanvas({
                 : '空白畫布，自行加入節點'}
           </span>
         </div>
+        {agentUndo &&
+          agentUndo.applied ===
+            applicationContext({
+              project_id: project.id,
+              name,
+              nodes,
+              edges,
+            }) && (
+            <StudioButton
+              type="button"
+              disabled={locked}
+              onClick={() => {
+                setNodes(agentUndo.draft.nodes);
+                setEdges(agentUndo.draft.edges);
+                setName(agentUndo.draft.name);
+                setSelectedId(null);
+                setLoadedId('');
+                setDirty(true);
+                setPreview(null);
+                pendingFit.current = true;
+                setAgentUndo(null);
+                setNotice('已復原上次 Agent 修改，請檢查後保存流程版本。');
+              }}
+            >
+              復原上次 Agent 修改
+            </StudioButton>
+          )}
       </header>
       {error && (
         <p className="cf-error" role="alert">
@@ -614,75 +636,79 @@ function PipelineCanvas({
           </ul>
         </div>
       )}
-      <div className="cf-builder">
+      <ResizableWorkspace className="cf-builder">
         <aside className="cf-library" aria-label="檢測節點庫">
-          <button
-            type="button"
-            disabled={locked}
-            onClick={() => void refreshLibrary()}
-          >
-            更新節點與模型清單
-          </button>
-          <h3>內建節點</h3>
-          {builtinKinds.map((kind) => (
+          <PanelResizeHandle side="left" label="應用節點庫" />
+          <div className="cf-pane-body">
             <button
               type="button"
-              key={kind}
               disabled={locked}
-              onClick={() => addNode(kind)}
-              title={pipelineDescriptions[kind]}
+              onClick={() => void refreshLibrary()}
             >
-              <Plus size={14} />
-              <span>
-                {pipelineLabels[kind]}
-                <small>{pipelineDescriptions[kind]}</small>
-              </span>
+              更新節點與模型清單
             </button>
-          ))}
-          <h3>自訂節點</h3>
-          <button
-            type="button"
-            className="cf-create-node"
-            disabled={locked}
-            onClick={() => openEditor()}
-          >
-            <Code2 size={16} />
-            <span>
-              新增自訂節點<small>描述需求，讓 Agent 建立功能</small>
-            </span>
-          </button>
-          {definitions
-            .filter(
-              (item, index, all) =>
-                all.findIndex(
-                  (other) =>
-                    other.id === item.id && other.version === item.version,
-                ) === index,
-            )
-            .map((item) => (
+            <h3>內建節點</h3>
+            {builtinKinds.map((kind) => (
               <button
                 type="button"
-                key={`${item.id}-${item.version}`}
+                key={kind}
                 disabled={locked}
-                onClick={() => addNode('custom_logic', item)}
+                onClick={() => addNode(kind)}
+                title={pipelineDescriptions[kind]}
               >
                 <Plus size={14} />
                 <span>
-                  {item.name}
-                  <small>
-                    v{item.version} · {item.description}
-                  </small>
+                  {pipelineLabels[kind]}
+                  <small>{pipelineDescriptions[kind]}</small>
                 </span>
               </button>
             ))}
-          {!definitions.length && (
-            <p className="cf-hint">
-              建立的功能會出現在這裡，可重複加入流程使用。
-            </p>
-          )}
+            <h3>自訂節點</h3>
+            <button
+              type="button"
+              className="cf-create-node"
+              disabled={locked}
+              onClick={() => openEditor()}
+            >
+              <Code2 size={16} />
+              <span>
+                新增自訂節點<small>描述需求，讓 Agent 建立功能</small>
+              </span>
+            </button>
+            {definitions
+              .filter(
+                (item, index, all) =>
+                  all.findIndex(
+                    (other) =>
+                      other.id === item.id && other.version === item.version,
+                  ) === index,
+              )
+              .map((item) => (
+                <button
+                  type="button"
+                  key={`${item.id}-${item.version}`}
+                  disabled={locked}
+                  onClick={() => addNode('custom_logic', item)}
+                >
+                  <Plus size={14} />
+                  <span>
+                    {item.name}
+                    <small>
+                      v{item.version} · {item.description}
+                    </small>
+                  </span>
+                </button>
+              ))}
+            {!definitions.length && (
+              <p className="cf-hint">
+                建立的功能會出現在這裡，可重複加入流程使用。
+              </p>
+            )}
+          </div>
         </aside>
         <div className="cf-canvas" aria-label="檢測流程連線畫布">
           <ReactFlow<PipelineNode>
+            proOptions={{ hideAttribution: true }}
             nodes={nodes}
             edges={edges}
             nodeTypes={nodeTypes}
@@ -729,260 +755,297 @@ function PipelineCanvas({
           )}
         </div>
         <aside className="cf-inspector" aria-label="節點設定">
-          {!selected ? (
-            <>
-              <h3>節點設定</h3>
-              <p className="cf-hint">
-                點選畫布節點，調整設定或讓 Agent 修改功能。
-              </p>
-            </>
-          ) : (
-            <>
-              <h3>{definition?.name ?? pipelineLabels[selected.data.kind]}</h3>
-              <p className="cf-hint">
-                {definition?.description ??
-                  pipelineDescriptions[selected.data.kind]}
-              </p>
-              <fieldset disabled={locked} className="cf-fields">
-                <label>
-                  顯示名稱
-                  <input
-                    value={selected.data.label ?? ''}
-                    onChange={(event) =>
-                      patchSelected({ label: event.target.value })
-                    }
-                  />
-                </label>
-                {['detector', 'classifier'].includes(selected.data.kind) && (
+          <PanelResizeHandle side="right" label="應用節點設定" />
+          <div className="cf-pane-body">
+            {!selected ? (
+              <>
+                <h3>節點設定</h3>
+                <p className="cf-hint">
+                  點選畫布節點，調整設定或讓 Agent 修改功能。
+                </p>
+              </>
+            ) : (
+              <>
+                <h3>
+                  {definition?.name ?? pipelineLabels[selected.data.kind]}
+                </h3>
+                <p className="cf-hint">
+                  {definition?.description ??
+                    pipelineDescriptions[selected.data.kind]}
+                </p>
+                <fieldset disabled={locked} className="cf-fields">
                   <label>
-                    綁定模型
-                    <select
-                      value={selected.data.artifact_id ?? ''}
+                    顯示名稱
+                    <input
+                      value={selected.data.label ?? ''}
                       onChange={(event) =>
-                        patchSelected({ artifact_id: event.target.value })
+                        patchSelected({ label: event.target.value })
                       }
-                    >
-                      <option value="">選擇已訓練／匯入的模型</option>
-                      {artifacts
-                        .filter(
-                          (artifact) => artifact.method === selected.data.kind,
-                        )
-                        .map((artifact) => (
-                          <option
-                            key={artifact.id}
-                            value={artifact.id}
-                            disabled={artifact.status !== 'ready'}
-                          >
-                            {typeof artifact.metadata.name === 'string'
-                              ? artifact.metadata.name
-                              : artifact.id.slice(0, 10)}
-                            {artifact.status !== 'ready' ? '（不可用）' : ''}
-                          </option>
-                        ))}
-                    </select>
-                    <small>
-                      每個模型節點獨立綁定。使用現有訓練／匯入功能準備模型。
-                    </small>
+                    />
                   </label>
-                )}
-                {selected.data.kind === 'custom_logic' && (
+                  {['detector', 'classifier'].includes(selected.data.kind) && (
+                    <label>
+                      綁定模型
+                      <select
+                        value={selected.data.artifact_id ?? ''}
+                        onChange={(event) =>
+                          patchSelected({ artifact_id: event.target.value })
+                        }
+                      >
+                        <option value="">選擇已訓練／匯入的模型</option>
+                        {artifacts
+                          .filter(
+                            (artifact) =>
+                              artifact.method === selected.data.kind,
+                          )
+                          .map((artifact) => (
+                            <option
+                              key={artifact.id}
+                              value={artifact.id}
+                              disabled={artifact.status !== 'ready'}
+                            >
+                              {typeof artifact.metadata.name === 'string'
+                                ? artifact.metadata.name
+                                : artifact.id.slice(0, 10)}
+                              {artifact.status !== 'ready' ? '（不可用）' : ''}
+                            </option>
+                          ))}
+                      </select>
+                      <small>
+                        每個模型節點獨立綁定。使用現有訓練／匯入功能準備模型。
+                      </small>
+                    </label>
+                  )}
+                  {selected.data.kind === 'custom_logic' && (
+                    <button
+                      type="button"
+                      onClick={() => void editSelectedDefinition()}
+                    >
+                      <Bot size={14} /> 讓 Agent 修改功能
+                    </button>
+                  )}
+                  {classificationRules && (
+                    <ClassificationRuleFields
+                      params={{
+                        ...schemaDefaults({ properties: fields }),
+                        ...selected.data.params,
+                      }}
+                      classNames={classNames}
+                      onChange={(params) => patchSelected({ params })}
+                    />
+                  )}
+                  {Object.entries(fields)
+                    .filter(
+                      ([key]) =>
+                        !classificationRules ||
+                        !['routes', 'thresholds', 'default_threshold'].includes(
+                          key,
+                        ),
+                    )
+                    .map(([key, schema]) => {
+                      const value = selected.data.params[key] ?? schema.default;
+                      const change = (next: unknown) =>
+                        patchSelected({
+                          params: { ...selected.data.params, [key]: next },
+                        });
+                      return (
+                        <div className="cf-param" key={`${selected.id}-${key}`}>
+                          <label>
+                            {schema.title ?? key}
+                            {schema.description && (
+                              <small>{schema.description}</small>
+                            )}
+                          </label>
+                          {selected.data.kind === 'detection_roi' &&
+                          key === 'roi' ? (
+                            <DetectionRoiEditor
+                              value={
+                                isDetectionRoi(value)
+                                  ? value
+                                  : { x: 0, y: 0, w: 1, h: 1 }
+                              }
+                              onChange={change}
+                              image={referenceImage}
+                              disabled={locked}
+                            />
+                          ) : schema.type === 'line' ||
+                            schema.format === 'line' ? (
+                            <LineParameterEditor
+                              value={
+                                isLine(value)
+                                  ? value
+                                  : { x1: 0.2, y1: 0.5, x2: 0.8, y2: 0.5 }
+                              }
+                              onChange={change}
+                              image={referenceImage}
+                              roi={upstreamDetectionRoi(
+                                nodes,
+                                edges,
+                                selected.id,
+                              )}
+                              directional={Boolean(fields.direction)}
+                              disabled={locked}
+                            />
+                          ) : schema.enum ? (
+                            <select
+                              aria-label={schema.title ?? key}
+                              value={
+                                ['string', 'number', 'boolean'].includes(
+                                  typeof value,
+                                )
+                                  ? String(value as string | number | boolean)
+                                  : ''
+                              }
+                              onChange={(event) =>
+                                change(
+                                  schema.enum?.find(
+                                    (item) =>
+                                      String(item) === event.target.value,
+                                  ),
+                                )
+                              }
+                            >
+                              <option value="">請選擇</option>
+                              {schema.enum.map((item) => (
+                                <option key={String(item)} value={String(item)}>
+                                  {String(item)}
+                                </option>
+                              ))}
+                            </select>
+                          ) : schema.type === 'boolean' ? (
+                            <input
+                              aria-label={schema.title ?? key}
+                              type="checkbox"
+                              checked={Boolean(value)}
+                              onChange={(event) => change(event.target.checked)}
+                            />
+                          ) : ['number', 'integer'].includes(
+                              schema.type ?? '',
+                            ) ? (
+                            <input
+                              aria-label={schema.title ?? key}
+                              type="number"
+                              min={schema.minimum}
+                              max={schema.maximum}
+                              step={schema.type === 'integer' ? 1 : 'any'}
+                              value={typeof value === 'number' ? value : ''}
+                              onChange={(event) =>
+                                change(
+                                  event.target.value === ''
+                                    ? null
+                                    : Number(event.target.value),
+                                )
+                              }
+                            />
+                          ) : schema.type === 'object' ||
+                            schema.type === 'array' ? (
+                            <StructuredParameterField
+                              key={`${selected.id}-${key}-${selected.data.definition_version}`}
+                              value={value}
+                              schema={schema}
+                              label={schema.title ?? key}
+                              onChange={change}
+                            />
+                          ) : (
+                            <input
+                              aria-label={schema.title ?? key}
+                              value={typeof value === 'string' ? value : ''}
+                              onChange={(event) => change(event.target.value)}
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
                   <button
                     type="button"
-                    onClick={() => void editSelectedDefinition()}
-                  >
-                    <Bot size={14} /> 讓 Agent 修改功能
-                  </button>
-                )}
-                {classificationRules && (
-                  <ClassificationRuleFields
-                    params={{
-                      ...schemaDefaults({ properties: fields }),
-                      ...selected.data.params,
+                    className="cf-danger"
+                    onClick={() => {
+                      setNodes((current) =>
+                        current.filter((node) => node.id !== selected.id),
+                      );
+                      setEdges((current) =>
+                        current.filter(
+                          (edge) =>
+                            edge.source !== selected.id &&
+                            edge.target !== selected.id,
+                        ),
+                      );
+                      setSelectedId(null);
+                      setDirty(true);
                     }}
-                    classNames={classNames}
-                    onChange={(params) => patchSelected({ params })}
-                  />
-                )}
-                {Object.entries(fields)
-                  .filter(
-                    ([key]) =>
-                      !classificationRules ||
-                      !['routes', 'thresholds', 'default_threshold'].includes(
-                        key,
-                      ),
-                  )
-                  .map(([key, schema]) => {
-                    const value = selected.data.params[key] ?? schema.default;
-                    const change = (next: unknown) =>
-                      patchSelected({
-                        params: { ...selected.data.params, [key]: next },
-                      });
-                    return (
-                      <div className="cf-param" key={`${selected.id}-${key}`}>
-                        <label>
-                          {schema.title ?? key}
-                          {schema.description && (
-                            <small>{schema.description}</small>
-                          )}
-                        </label>
-                        {selected.data.kind === 'detection_roi' &&
-                        key === 'roi' ? (
-                          <DetectionRoiEditor
-                            value={
-                              isDetectionRoi(value)
-                                ? value
-                                : { x: 0, y: 0, w: 1, h: 1 }
-                            }
-                            onChange={change}
-                            image={referenceImage}
-                            disabled={locked}
-                          />
-                        ) : schema.type === 'line' ||
-                          schema.format === 'line' ? (
-                          <LineParameterEditor
-                            value={
-                              isLine(value)
-                                ? value
-                                : { x1: 0.2, y1: 0.5, x2: 0.8, y2: 0.5 }
-                            }
-                            onChange={change}
-                            image={referenceImage}
-                            roi={upstreamDetectionRoi(
-                              nodes,
-                              edges,
-                              selected.id,
-                            )}
-                            directional={Boolean(fields.direction)}
-                            disabled={locked}
-                          />
-                        ) : schema.enum ? (
-                          <select
-                            aria-label={schema.title ?? key}
-                            value={
-                              ['string', 'number', 'boolean'].includes(
-                                typeof value,
-                              )
-                                ? String(value as string | number | boolean)
-                                : ''
-                            }
-                            onChange={(event) =>
-                              change(
-                                schema.enum?.find(
-                                  (item) => String(item) === event.target.value,
-                                ),
-                              )
-                            }
-                          >
-                            <option value="">請選擇</option>
-                            {schema.enum.map((item) => (
-                              <option key={String(item)} value={String(item)}>
-                                {String(item)}
-                              </option>
-                            ))}
-                          </select>
-                        ) : schema.type === 'boolean' ? (
-                          <input
-                            aria-label={schema.title ?? key}
-                            type="checkbox"
-                            checked={Boolean(value)}
-                            onChange={(event) => change(event.target.checked)}
-                          />
-                        ) : ['number', 'integer'].includes(
-                            schema.type ?? '',
-                          ) ? (
-                          <input
-                            aria-label={schema.title ?? key}
-                            type="number"
-                            min={schema.minimum}
-                            max={schema.maximum}
-                            step={schema.type === 'integer' ? 1 : 'any'}
-                            value={typeof value === 'number' ? value : ''}
-                            onChange={(event) =>
-                              change(
-                                event.target.value === ''
-                                  ? null
-                                  : Number(event.target.value),
-                              )
-                            }
-                          />
-                        ) : schema.type === 'object' ||
-                          schema.type === 'array' ? (
-                          <StructuredParameterField
-                            key={`${selected.id}-${key}-${selected.data.definition_version}`}
-                            value={value}
-                            schema={schema}
-                            label={schema.title ?? key}
-                            onChange={change}
-                          />
-                        ) : (
-                          <input
-                            aria-label={schema.title ?? key}
-                            value={typeof value === 'string' ? value : ''}
-                            onChange={(event) => change(event.target.value)}
-                          />
-                        )}
-                      </div>
-                    );
-                  })}
-                <button
-                  type="button"
-                  className="cf-danger"
-                  onClick={() => {
-                    setNodes((current) =>
-                      current.filter((node) => node.id !== selected.id),
-                    );
-                    setEdges((current) =>
-                      current.filter(
-                        (edge) =>
-                          edge.source !== selected.id &&
-                          edge.target !== selected.id,
-                      ),
-                    );
-                    setSelectedId(null);
-                    setDirty(true);
-                  }}
+                  >
+                    <Trash2 size={14} /> 刪除此節點
+                  </button>
+                </fieldset>
+              </>
+            )}
+            <div className="cf-preview-controls">
+              <h3>參考影像／單張試跑</h3>
+              <label>
+                專案影像
+                <select
+                  value={imageId}
+                  onChange={(event) => setImageId(event.target.value)}
                 >
-                  <Trash2 size={14} /> 刪除此節點
-                </button>
-              </fieldset>
-            </>
-          )}
-          <div className="cf-preview-controls">
-            <h3>參考影像／單張試跑</h3>
-            <label>
-              專案影像
-              <select
-                value={imageId}
-                onChange={(event) => setImageId(event.target.value)}
+                  <option value="">選擇影像</option>
+                  {project.images.map((image) => (
+                    <option key={image.id} value={image.id}>
+                      {image.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <StudioButton
+                type="button"
+                onClick={() => void runPreview()}
+                busy={busy === 'preview'}
+                disabled={locked || !loadedId || dirty || !imageId}
               >
-                <option value="">選擇影像</option>
-                {project.images.map((image) => (
-                  <option key={image.id} value={image.id}>
-                    {image.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <StudioButton
-              type="button"
-              onClick={() => void runPreview()}
-              busy={busy === 'preview'}
-              disabled={locked || !loadedId || dirty || !imageId}
-            >
-              <Play size={14} /> 試跑已保存版本
-            </StudioButton>
-            {dirty && (
-              <small className="cf-hint">先保存目前修改，再試跑。</small>
-            )}
-            {preview && (
-              <details>
-                <summary>試跑資料（進階）</summary>
-                <pre>{json(preview)}</pre>
-              </details>
-            )}
+                <Play size={14} /> 試跑已保存版本
+              </StudioButton>
+              {dirty && (
+                <small className="cf-hint">先保存目前修改，再試跑。</small>
+              )}
+              {preview && (
+                <details>
+                  <summary>試跑資料（進階）</summary>
+                  <pre>{json(preview)}</pre>
+                </details>
+              )}
+            </div>
           </div>
         </aside>
-      </div>
+      </ResizableWorkspace>
+      <ApplicationChat
+        key={project.id}
+        draft={{ project_id: project.id, name, nodes, edges }}
+        disabled={locked}
+        onApply={(plan, expected) => {
+          if (
+            locked ||
+            plan.project_id !== project.id ||
+            expected !==
+              applicationContext({ project_id: project.id, name, nodes, edges })
+          )
+            return false;
+          pendingFit.current = true;
+          setAgentUndo({
+            draft: { project_id: project.id, name, nodes, edges },
+            applied: applicationContext(plan),
+          });
+          setNodes(plan.nodes.map((node) => ({ ...node, type: 'pipeline' })));
+          setEdges(plan.edges);
+          setName(plan.name);
+          setLoadedId('');
+          setSelectedId(null);
+          setDirty(true);
+          setPreview(null);
+          setShowValidation(!plan.ready);
+          setError('');
+          setNotice('Agent 已更新畫布草稿，請檢查後保存流程版本。');
+          return true;
+        }}
+      />
       {showEditor && (
         <CustomNodeEditor
           key={editorKey}

@@ -51,7 +51,7 @@ def _box(value):
             'x': x, 'y': y, 'w': min(w, 1 - x), 'h': min(h, 1 - y)}
 
 
-def prepare_dataset(method, samples, directory: Path, config):
+def prepare_dataset(method, samples, directory: Path, config, *, store=None):
     """Validate and copy prepared ROI images, with normalized ROI boxes.
 
     Input records: image_path (or path), split, target, optional id/group_id.
@@ -149,10 +149,13 @@ def prepare_dataset(method, samples, directory: Path, config):
                 for b in boxes
             ), encoding='utf-8')
         target.parent.mkdir(parents=True, exist_ok=True)
-        success, encoded = cv2.imencode('.png', image)
-        if not success:
-            raise ValueError('訓練 ROI 影像無法保存')
-        encoded.tofile(target)
+        if store is not None:
+            store.materialize(store.put_image(image), target)
+        else:
+            success, encoded = cv2.imencode('.png', image)
+            if not success:
+                raise ValueError('訓練 ROI 影像無法保存')
+            encoded.tofile(target)
 
     # Materialize all original samples first so a generated image cannot
     # duplicate any validation image, even one that appears later in the input.

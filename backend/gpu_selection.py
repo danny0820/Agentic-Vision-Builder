@@ -8,20 +8,21 @@ import sys
 
 
 def inference_device(device=None):
-    """Resolve model execution explicitly; never fall back from CUDA to CPU."""
+    """Require CUDA for every model entrypoint, regardless of launcher flags."""
     value = str(device if device is not None else
                 os.getenv('INSPECTFLOW_INFERENCE_DEVICE', 'cuda:0')).strip()
     if value in ('auto', 'cuda'):
         value = 'cuda:0'
     elif value.isdigit():
         value = f'cuda:{value}'
-    if os.getenv('INSPECTFLOW_REQUIRE_GPU') == '1' and not value.startswith('cuda:'):
+    if not value.startswith('cuda:'):
         raise ValueError('此工作站限定 GPU 執行模型，請選擇 CUDA；不會改用 CPU。')
-    if value in ('cpu', 'mps'):
-        return value
     if not value.startswith('cuda:') or not value[5:].isdigit():
-        raise ValueError('模型執行裝置必須為 cpu、mps 或 cuda:N。')
-    import torch
+        raise ValueError('模型執行裝置必須為 cuda:N。')
+    try:
+        import torch
+    except (ImportError, OSError) as exc:
+        raise ValueError('CUDA 版 PyTorch 無法載入，請檢查模型環境；不會改用 CPU。') from exc
     if not torch.cuda.is_available():
         raise ValueError('CUDA GPU 不可用，請檢查 NVIDIA 驅動與 CUDA 版 PyTorch；不會改用 CPU。')
     if int(value[5:]) >= torch.cuda.device_count():
@@ -103,7 +104,7 @@ def _idle_gpus():
 def select_idle_gpu():
     cards = _idle_gpus()
     if not cards:
-        raise ValueError('目前沒有空閒 GPU（需無計算程序且使用率為 0%），請稍後重試或手動選擇 CPU。')
+        raise ValueError('目前沒有空閒 GPU（需無計算程序且使用率為 0%），請稍後重試；不會改用 CPU。')
     return cards[0]
 
 

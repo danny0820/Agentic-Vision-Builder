@@ -52,7 +52,7 @@ python scripts/setup_models.py --all
 npm run build:local
 ```
 
-`setup_models.py` 下載官方 WideResNet50-2、EfficientNet V2-M 與 YOLO26n
+`setup_models.py` 下載官方 WideResNet50-2、EfficientNet V2-M 與 YOLO26m
 初始權重，記錄來源及 SHA-256，並補上 `.env` 中空白的模型路徑。
 若已有 V2-S 路徑，需改為 V2-M 並重新訓練分類器；兩種架構的 checkpoint
 不能互用。
@@ -101,13 +101,16 @@ INSPECTFLOW_REQUIRE_GPU=1
 INSPECTFLOW_INFERENCE_DEVICE=cuda:0
 ```
 
-這項設定涵蓋本機視覺模型訓練、校準、批次與 Real-time 推論。UI 只提供 GPU，
-API 和訓練子程序也會拒絕 CPU 設定；CUDA 不可用會報錯，不會自動改用 CPU。
+目前本機視覺模型訓練、校準、批次與 Real-time 推論一律要求 CUDA，
+不再依賴 `INSPECTFLOW_REQUIRE_GPU` 開關。UI 只提供 GPU，API 和訓練子程序
+也會拒絕 CPU 設定；CUDA 不可用會報錯，不會自動改用 CPU。
 固定 GPU 模式允許桌面程式共用顯示卡，不要求 GPU 使用率恰好為 0%。
 可用 `CUDA_VISIBLE_DEVICES` 限制裝置；`cuda:0` 是程序可見的第一張卡。
 
-圖片解碼、資料整理、自訂節點邏輯與網頁服務仍由 CPU 執行；GPU 限定適用於
-視覺神經網路的模型計算。若顯存不足，降低 batch size 或輸入尺寸後重試。
+GPU 限定包含模型計算，以及 PatchCore 特徵提取、Coreset 抽樣與最近鄰搜尋。
+圖片解碼、OpenCV 前處理、資料擴增、追蹤／計數、自訂節點邏輯與網頁服務
+仍由 CPU 執行。完整邊界見 [GPU 執行稽核](gpu-execution-audit.md)。若顯存不足，
+降低 batch size 或輸入尺寸後重試；修改尺寸需重新建庫與校準。
 
 ```powershell
 python -c "import torch; print(torch.__version__); print(torch.cuda.is_available()); print(torch.cuda.get_device_name(0))"

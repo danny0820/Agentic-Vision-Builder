@@ -20,6 +20,7 @@ from .contracts import (AUGMENTATION_KINDS, IMAGE_PROCESSING_KINDS, Project, Tra
                         template, validate_flow, digest, fingerprint)
 from .vision import NotReady, prepare_image, run_image, render, apply_quality
 from .flow_data import selected_images, external_training_samples
+from .storage import ContentStore, link_immutable
 
 router = APIRouter()
 api = None
@@ -202,8 +203,7 @@ def capture_node(job,directory,iid,node,preview,trace):
     index = len(job['node_outputs'])
     output = {**trace,'image_id':iid}
     if preview is not None:
-        if not cv2.imwrite(str(directory/f'node_{index}.png'),preview):
-            raise ValueError('無法保存節點輸出圖片，請檢查磁碟空間')
+        output['storage_key'] = ContentStore(directory.parent).put_image(preview)
         output['url'] = f'/api/jobs/{job["id"]}/nodes/{index}'
     job['node_outputs'].append(output)
     job.setdefault('node_states',{})[node.id] = 'completed'
@@ -215,7 +215,7 @@ def health():
     from .patchcore import status as patch_status
     from .supervised import status
     return {'status':'ok','patchcore':patch_status(),'classifier':status('classifier'),'detector':status('detector'),
-            'agent':{'mode':'ollama' if os.getenv('OLLAMA_MODEL') else 'rules','message':'本機 Ollama 流程助手' if os.getenv('OLLAMA_MODEL') else '本機規則式流程助手'},'training':{'available':True,'concurrency':1,'gpu_only':os.getenv('INSPECTFLOW_REQUIRE_GPU')=='1'}}
+            'agent':{'mode':'ollama' if os.getenv('OLLAMA_MODEL') else 'rules','message':'本機 Ollama 流程助手' if os.getenv('OLLAMA_MODEL') else '本機規則式流程助手'},'training':{'available':True,'concurrency':1,'gpu_only':True}}
 
 
 @router.post('/api/models/{kind}/verify')
@@ -257,18 +257,11 @@ def start_training(pid,body:TrainRequest):
         config['augmentations'] = [n.data.model_dump() for n in order if n.data.kind in AUGMENTATION_KINDS]
         config['model_path'] = str(Path(path).resolve())
         config['model_signature'] = sha(path)
-        if os.getenv('INSPECTFLOW_REQUIRE_GPU') == '1':
-            from .gpu_selection import inference_device
-            # This single-GPU workstation pins the visible card explicitly.
-            # Desktop graphics contexts must not prevent model execution.
-            config['device'] = inference_device(config['device'])
-        elif config['device']=='auto':
-            import torch
-            config['device'] = ('cuda' if torch.cuda.is_available() else
-                                'mps' if body.method == 'patchcore' and torch.backends.mps.is_available() else 'cpu')
-        if body.method!='patchcore':
-            if config['device'] not in ('cpu','cuda','cuda:0','0'):
-                raise ValueError('分類／偵測訓練目前支援 CPU 或 CUDA GPU 0')
+        from .gpu_selection import inference_device
+        # Resolve before queuing: direct API calls obey the same GPU-only policy.
+        # Explicit visible-device ordinals also avoid treating our model cache as
+        # a foreign workload on a single-GPU workstation.
+        config['device'] = inference_device(config['device'])
         all_images = api.list_images(pid)
         if body.method == 'patchcore':
             samples = selected_images(project, all_images, 'train')
@@ -291,9 +284,6 @@ def start_training(pid,body:TrainRequest):
         for split in ('train','validation'):
             no_leakage([i for i in samples if i.get('split')==split], [i for i in samples if i.get('split')!=split])
         no_leakage(golden_sources,samples)
-        if config['device'] == 'cuda':
-            from .gpu_selection import select_idle_gpu
-            select_idle_gpu()  # Fail before queueing; recheck after data preparation.
         recipe = inference_recipe(project,body.method,config)
         project.training = TrainingConfig.model_validate(config)
         for node in project.workflow.nodes:
@@ -341,19 +331,19 @@ def execute_training(jid,samples):
         check_sources(pid,job['sources'])
         if cancelled():
             raise InterruptedError('已取消')
-        source_dir = directory/'sources'
-        source_dir.mkdir(exist_ok=True)
+        store = ContentStore(directory.parent)
+        source_files = {}
         for src in job['sources']:
             source_path = Path(src['external_path']) if src.get('external_path') else api.project_dir(pid)/f'{src["id"]}.png'
-            shutil.copyfile(source_path,source_dir/f'{src["id"]}.png')
-            if sha(source_dir/f'{src["id"]}.png')!=src['sha']:
-                raise ValueError('來源在快照期間變更')
-        golden = cv2.imread(str(source_dir/f'{project.golden_id}.png')) if project.golden_id else None
+            source_files[src['id']] = store.put_file(source_path,expected_sha=src['sha'])
+        job['source_files'] = source_files
+        api.put_job(job)
+        golden = cv2.imread(str(store.path(source_files[project.golden_id]))) if project.golden_id else None
         def prepared_images():
             for src in samples:
                 if cancelled():
                     raise InterruptedError('已取消')
-                img = cv2.imread(str(source_dir/f'{src["id"]}.png'))
+                img = cv2.imread(str(store.path(source_files[src['id']])))
                 job.update(current_image_id=src['id'],current_image_name=src['name'])
                 prepared = prepare_image(training_project,img,golden,
                     on_node=lambda node,preview,trace:capture_node(job,directory,src['id'],node,preview,trace),
@@ -364,16 +354,9 @@ def execute_training(jid,samples):
                 yield src,prepared
         if job['method']=='patchcore':
             from .patchcore import fit
-            if job['config']['device'] == 'cuda':
-                from .gpu_selection import select_idle_gpu, local_cuda_device
-                job['gpu'] = select_idle_gpu()
-                job['config']['device'] = local_cuda_device(job['gpu'])
-                api.put_job(job)
             metadata = fit((image for _,(image,_) in prepared_images()),artifact_dir,job['config'],progress,cancelled)
         else:
             from .training_data import prepare_dataset
-            processed = directory/'processed'
-            processed.mkdir(exist_ok=True)
             dataset_samples = []
             for src,(image,offset) in prepared_images():
                 ann = copy.deepcopy(src.get('target',{}))
@@ -389,15 +372,10 @@ def execute_training(jid,samples):
                             raise ValueError(f'{src["name"]} 的物件框跨越 ROI 邊界，請調整 ROI 或外部資料集的框座標')
                         boxes.append({'x':max(0,x)/w,'y':max(0,y)/h,'w':(min(w,x2)-max(0,x))/w,'h':(min(h,y2)-max(0,y))/h,'label':box['label']})
                     ann['boxes'] = boxes
-                path = processed/f'{src["id"]}.png'
-                cv2.imwrite(str(path),image)
+                path = store.path(store.put_image(image))
                 dataset_samples.append({'image_path':str(path),'split':src['split'],'target':ann})
-            dataset = prepare_dataset(job['method'],dataset_samples,directory/'dataset',job['config'])
-            from .gpu_selection import select_idle_gpu, worker_environment
-            if job['config']['device'] == 'cuda':
-                job['gpu'] = select_idle_gpu()
-                job['config']['device'] = '0'
-                api.put_job(job)
+            dataset = prepare_dataset(job['method'],dataset_samples,directory/'dataset',job['config'],store=store)
+            from .gpu_selection import worker_environment
             output = directory/'worker'
             request = {'method':job['method'],'dataset':dataset,'config':job['config'],'output_dir':str(output),
                        'gpu':job.get('gpu'),
@@ -445,7 +423,8 @@ def execute_training(jid,samples):
             metadata = json.loads(result_path.read_text(encoding='utf-8'))
             if metadata.get('status')!='completed':
                 raise ValueError(metadata.get('error','訓練未完成'))
-            shutil.copyfile(metadata['checkpoint_path'],artifact_dir/'model.pt')
+            # The worker has exited; its selected checkpoint is now immutable.
+            link_immutable(metadata['checkpoint_path'],artifact_dir/'model.pt')
             metadata['checkpoint_sha256'] = sha(artifact_dir/'model.pt')
             metadata['checkpoint_path'] = str(artifact_dir/'model.pt')
             metadata['dataset'] = dataset
@@ -672,6 +651,7 @@ def execute_inference(jid):
     project = Project.model_validate(job['snapshot'])
     directory = api.project_dir(pid)/jid
     directory.mkdir(exist_ok=True)
+    store = ContentStore(directory.parent)
     job.update(status='running',stage='inference',started_at=time.time())
     api.put_job(job)
     try:
@@ -702,7 +682,7 @@ def execute_inference(jid):
                 score,cropped,meta = run_image(project,golden,image,target_id=job.get('target_id'),on_node=capture,model_resource=resource,
                                              on_node_start=lambda node:begin_node(job,node))
                 if score is not None:
-                    np.save(directory/f'{iid}.npy',score,allow_pickle=False)
+                    result.setdefault('files',{})['score'] = store.put_array(score)
                 overlay = meta.pop('overlay_image')
                 value = meta.pop('output')
                 value.setdefault('decision','UNSCORED')
@@ -710,7 +690,7 @@ def execute_inference(jid):
                 heat_max = (resource or {}).get('heat_max',max(project.pixel_threshold*2,1.))
                 heat = cv2.applyColorMap((np.clip(score/heat_max,0,1)*255).astype(np.uint8),cv2.COLORMAP_TURBO) if score is not None else overlay
                 for name,array in [('crop',cropped),('overlay',overlay),('heat',heat)]:
-                    cv2.imwrite(str(directory/f'{iid}_{name}.png'),array)
+                    result.setdefault('files',{})[name] = store.put_image(array)
                     result[name] = f'/api/jobs/{jid}/images/{iid}/{name}'
             except Exception as exc:
                 result.update(decision='UNKNOWN',error=str(exc)[:800])
@@ -755,7 +735,7 @@ def evaluated(job,rules):
         result = copy.deepcopy(item)
         if not result.get('error'):
             if job['method']=='patchcore':
-                score = np.load(api.project_dir(pid)/job['id']/f'{item["image_id"]}.npy',allow_pickle=False)
+                score = np.load(result_file(job,item,'score'),allow_pickle=False)
                 from .vision import decision
                 regions = decision(score,rules.pixel_threshold,rules.min_area)[0]
                 result.update(regions,decision='NG' if item['image_score']>rules.threshold else 'OK')
@@ -934,7 +914,20 @@ def node_output(jid,index:int):
         raise HTTPException(404,'此節點尚無輸出')
     if not job['node_outputs'][index].get('url'):
         raise HTTPException(404,'此節點輸出為資料，請查看節點產物資訊')
-    return FileResponse(api.project_dir(job['project_id'])/jid/f'node_{index}.png',media_type='image/png')
+    directory = api.project_dir(job['project_id'])
+    key = job['node_outputs'][index].get('storage_key')
+    path = ContentStore(directory).path(key) if key else directory/jid/f'node_{index}.png'
+    return FileResponse(path,media_type='image/png')
+
+
+def result_file(job,item,view):
+    """Read shared content for new jobs and the original layout for old jobs."""
+    directory = api.project_dir(job['project_id'])
+    key = item.get('files',{}).get(view)
+    if key:
+        return ContentStore(directory).path(key)
+    name = f'{item["image_id"]}.npy' if view=='score' else f'{item["image_id"]}_{view}.png'
+    return directory/job['id']/name
 
 
 def calibration_heat_max(job):
@@ -950,13 +943,13 @@ def calibration_heat_max(job):
 @router.get('/api/jobs/{jid}/images/{iid}/{view}')
 def output_image(jid,iid,view:Literal['crop','overlay','heat']):
     job = api.get_job(jid)
-    if not any(r['image_id']==iid and not r.get('error') for r in job['results']):
+    item = next((r for r in job['results'] if r['image_id']==iid and not r.get('error')),None)
+    if item is None:
         raise HTTPException(404,'無此結果影像')
     if view=='overlay' and job['method']=='patchcore':
         # Recompose saved results too: older overlay files contain painted boxes.
-        directory = api.project_dir(job['project_id'])/jid
-        crop = cv2.imread(str(directory/f'{iid}_crop.png'))
-        heat = cv2.imread(str(directory/f'{iid}_heat.png'))
+        crop = cv2.imread(str(result_file(job,item,'crop')))
+        heat = cv2.imread(str(result_file(job,item,'heat')))
         if crop is None or heat is None or crop.shape != heat.shape:
             raise HTTPException(404,'無可用的結果疊圖')
         overlay = cv2.addWeighted(crop,.6,heat,.4,0)
@@ -964,12 +957,12 @@ def output_image(jid,iid,view:Literal['crop','overlay','heat']):
     if view=='heat' and job['method']=='patchcore' and job['kind']=='calibration':
         # Uncalibrated default thresholds can saturate every pixel. Render from
         # saved scores so old batches also use the same scale as their preview.
-        score = np.load(api.project_dir(job['project_id'])/jid/f'{iid}.npy',allow_pickle=False)
+        score = np.load(result_file(job,item,'score'),allow_pickle=False)
         if not np.isfinite(score).all():
             raise ValueError('差異圖包含無效數值')
         heat = cv2.applyColorMap((np.clip(score/calibration_heat_max(job),0,1)*255).astype(np.uint8),cv2.COLORMAP_TURBO)
         return Response(cv2.imencode('.png',heat)[1].tobytes(),media_type='image/png',headers={'Cache-Control':'no-store'})
-    return FileResponse(api.project_dir(job['project_id'])/jid/f'{iid}_{view}.png',media_type='image/png')
+    return FileResponse(result_file(job,item,view),media_type='image/png')
 
 
 @router.get('/api/jobs/{jid}/preview/{iid}')
@@ -982,9 +975,8 @@ def calibrated_preview(jid,iid,threshold:float,min_area:int,pixel_threshold:floa
     if item is None:
         raise HTTPException(404,'無可預覽結果')
     check_sources(job['project_id'],job['sources'])
-    directory = api.project_dir(job['project_id'])/jid
-    score = np.load(directory/f'{iid}.npy',allow_pickle=False)
-    _,overlay,_ = render(score,cv2.imread(str(directory/f'{iid}_crop.png')),rules.pixel_threshold,min_area,item['image_score'],threshold,
+    score = np.load(result_file(job,item,'score'),allow_pickle=False)
+    _,overlay,_ = render(score,cv2.imread(str(result_file(job,item,'crop'))),rules.pixel_threshold,min_area,item['image_score'],threshold,
                          calibration_heat_max(job), draw_regions=False)
     return Response(cv2.imencode('.png',overlay)[1].tobytes(),media_type='image/png',headers={'Cache-Control':'no-store'})
 
