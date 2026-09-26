@@ -624,12 +624,6 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
           title={selectedKind === 'coreset' ? '抽樣設定' : '訓練設定'}
         >
           {trainingIssue && <p className="notice">{trainingIssue}</p>}
-          {props.guided && (
-            <p className="muted">
-              使用目前流程的訓練設定與本機
-              GPU。開始後可在工作台查看進度；需要時再展開進階設定。
-            </p>
-          )}
           <CollapsibleSection title="進階訓練設定" defaultOpen={!props.guided}>
             {showFeatureSettings && (
               <label>
@@ -894,14 +888,7 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
           </StudioButton>
           {report && (
             <div className="calibration-readout">
-              <p>
-                已完成 {report.results.length} 張校準檢測。
-                {project.method === 'patchcore'
-                  ? '請確認分數、熱圖及判定後保存規則。'
-                  : noQuality
-                    ? '請調整信心、確認辨識結果後保存設定。'
-                    : '請確認辨識結果與品質判定後保存規則。'}
-              </p>
+              <p>已完成 {report.results.length} 張校準檢測。</p>
               {project.method === 'patchcore' &&
                 scoreGroups.some((group) => group.count > 0) &&
                 scoreGroups.map((group) => (
@@ -984,11 +971,8 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
               onChange={(e) => setVersionName(e.target.value)}
             />
           </label>
-          <p className="muted">保存後固定模型、ROI、前處理與判定規則。</p>
           {artifact?.imported && !calibrated && (
-            <p className="muted">
-              外部模型需先執行校準集並保存規則，才可發布版本。
-            </p>
+            <p className="muted">需先保存校準規則</p>
           )}
           <StudioButton
             className="primary full"

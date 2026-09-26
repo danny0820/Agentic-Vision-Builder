@@ -300,6 +300,22 @@ python scripts/setup_models.py --all
 
 ### 3. 啟動開發環境
 
+Windows 請使用對應的啟用指令；提示字元已顯示 `(.venv312)` 時不需再次啟用：
+
+```bat
+REM Windows CMD
+.venv312\Scripts\activate.bat
+python scripts\launch.py --no-browser
+```
+
+```powershell
+# Windows PowerShell
+.\.venv312\Scripts\Activate.ps1
+python scripts/launch.py --no-browser
+```
+
+Linux／macOS：
+
 ```sh
 source .venv312/bin/activate
 python scripts/launch.py --no-browser
@@ -321,6 +337,37 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```sh
 npm run dev
 ```
+
+#### 關閉與重啟開發環境
+
+由 `python scripts/launch.py --no-browser` 啟動時，在該終端按 `Ctrl+C`，
+啟動器會停止它建立的前後端程序；再執行相同指令即可重啟。
+若分別執行 Uvicorn 與 `npm run dev`，在**兩個**終端各按一次 `Ctrl+C`，
+確認 8000、5173 連接埠已釋放後，再執行 `python scripts/launch.py --no-browser`。
+
+Windows 上若終端已關閉，但分開啟動的程序仍占用連接埠，可在 PowerShell 先查 PID
+與命令列，確認它們確實是**本專案**的 Uvicorn 與 Vinext，再停止對應的程序樹：
+
+```powershell
+Get-NetTCPConnection -State Listen -LocalPort 8000,5173 |
+  Select-Object LocalPort,OwningProcess
+Get-CimInstance Win32_Process |
+  Where-Object { $_.ProcessId -in (Get-NetTCPConnection -State Listen -LocalPort 8000,5173).OwningProcess } |
+  Select-Object ProcessId,ParentProcessId,CommandLine
+
+# 確認命令列後，輸入本專案後端（或其 Python 轉接父程序）與前端 PID。
+$apiProcessId = [int](Read-Host '後端 PID')
+$webProcessId = [int](Read-Host '前端 PID')
+taskkill /PID $apiProcessId /T /F
+taskkill /PID $webProcessId /T /F
+python scripts/launch.py --no-browser
+```
+
+Windows 虛擬環境的 Python 可能由轉接程序啟動；若後端的連接埠 PID
+不是 `.venv312\Scripts\python.exe`，先查其 `ParentProcessId` 並確認父程序
+的命令列，再以父程序 PID 執行 `taskkill /T`。`scripts/service.py`
+只管理它啟動的**正式模式**，不能用來關閉這些獨立的開發程序；
+因此開發服務仍在運行時，`service.py status` 也可能顯示 `running: false`。
 
 ## 正式部署與服務管理
 
@@ -352,6 +399,19 @@ python -m pip install -r requirements-deploy.txt
 ./scripts/service.sh status
 ./scripts/service.sh logs
 ```
+
+Windows 正式模式使用同一支 Python 管理腳本（先執行 `npm run build:local`）：
+
+```bat
+.venv312\Scripts\python.exe scripts\service.py start
+.venv312\Scripts\python.exe scripts\service.py status
+.venv312\Scripts\python.exe scripts\service.py stop
+.venv312\Scripts\python.exe scripts\service.py restart
+.venv312\Scripts\python.exe scripts\service.py logs
+```
+
+`stop`／`restart` 只適用於由 `service.py start` 啟動的正式服務；
+從開發模式切換前，先依上節停止占用 8000 與 5173 的程序。
 
 有 queued／running 工作或 starting／running／stopping 的 Real-time session 時，
 `stop`、`restart` 與 `deploy` 會拒絕中斷。只有確定要終止工作時才加 `--force`。

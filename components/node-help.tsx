@@ -22,6 +22,35 @@ export function NodeDescription({ kind }: { kind: Kind }) {
   );
 }
 
+// Same help card as NodeHelp for nodes outside the inspection contract table,
+// such as Application pipeline and custom nodes.
+export function HelpTip({
+  title,
+  description,
+  children,
+  className,
+}: {
+  title: string;
+  description?: string;
+  children: ReactElement;
+  className?: string;
+}) {
+  if (!description) return children;
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<div />} className={className} delay={450}>
+        {children}
+      </TooltipTrigger>
+      <TooltipContent side="right" sideOffset={12} className="node-help-popup">
+        <strong>{title}</strong>
+        <div className="node-description">
+          <p>{description}</p>
+        </div>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 export default function NodeHelp({
   kind,
   children,

@@ -17,15 +17,13 @@ export type AgentPhase =
   | 'saving_application'
   | null;
 
-const requestLabels: Record<Exclude<AgentPhase, null>, [string, string]> = {
-  loading_config: ['讀取 Agent 設定', '確認服務與模型設定。'],
-  preparing_context: ['準備專案脈絡', '保存目前設定，準備這次對話的專案資料。'],
-  requesting: [
-    '分析需求與規劃回覆',
-    '正在等候 Agent 回覆。模型工作的進度另列於下方。',
-  ],
-  applying_plan: ['套用流程建議', '正在建立或更新專案流程。'],
-  saving_application: ['保存應用版本', '正在驗證並保存已確認的應用流程。'],
+// Status labels stay short; details are reserved for real data such as errors.
+const requestLabels: Record<Exclude<AgentPhase, null>, string> = {
+  loading_config: '連線中',
+  preparing_context: '整理專案資料',
+  requesting: '思考中',
+  applying_plan: '套用流程中',
+  saving_application: '保存應用中',
 };
 
 export function agentActivity({
@@ -43,15 +41,18 @@ export function agentActivity({
   hasPlan?: boolean;
   completed?: string;
 }): Activity {
-  if (phase) {
-    const [label, detail] = requestLabels[phase];
-    return { scope: 'Agent', phase, label, detail, tone: 'working' };
-  }
+  if (phase)
+    return {
+      scope: 'Agent',
+      phase,
+      label: requestLabels[phase],
+      tone: 'working',
+    };
   if (error)
     return {
       scope: 'Agent',
       phase: 'error',
-      label: '本次操作未完成',
+      label: '操作未完成',
       detail: error,
       tone: 'error',
     };
@@ -59,8 +60,7 @@ export function agentActivity({
     return {
       scope: 'Agent',
       phase: 'unavailable',
-      label: '服務尚未就緒',
-      detail: '可先依專案引導準備資料；Agent 需要可用的服務設定。',
+      label: '未連線',
       tone: 'warning',
     };
   if (completed)
@@ -68,30 +68,26 @@ export function agentActivity({
       scope: 'Agent',
       phase: 'completed',
       label: completed,
-      detail: '可繼續對話或依引導進行下一步。',
       tone: 'success',
     };
   if (awaitingInput)
     return {
       scope: 'Agent',
       phase: 'awaiting_input',
-      label: '等待你補充需求',
-      detail: '請回覆對話中的問題，再繼續規劃。',
+      label: '等你回答',
       tone: 'idle',
     };
   if (hasPlan)
     return {
       scope: 'Agent',
       phase: 'awaiting_review',
-      label: '建議已備妥，等待確認',
-      detail: '確認建議內容後，可套用流程或保存應用。',
+      label: '建議待確認',
       tone: 'idle',
     };
   return {
     scope: 'Agent',
     phase: 'ready',
-    label: '等待下一步需求',
-    detail: '可描述需求，或針對目前執行結果提問。',
+    label: '就緒',
     tone: 'idle',
   };
 }
@@ -136,15 +132,13 @@ export function jobActivity(job: Job): Activity {
       scope: '模型工作',
       phase: 'cancelling',
       label: `正在取消${kind}`,
-      detail: '已送出取消要求，等待工作安全停止。',
       tone: 'working',
     };
   if (job.status === 'queued')
     return {
       scope: '模型工作',
       phase: 'queued',
-      label: `${kind}工作排隊中`,
-      detail: '工作已提交，等待開始執行。',
+      label: `${kind}排隊中`,
       tone: 'working',
     };
   if (active)
@@ -155,7 +149,7 @@ export function jobActivity(job: Job): Activity {
         job.kind === 'training'
           ? trainingStages[job.stage || ''] || '模型訓練執行中'
           : `${kind}執行中`,
-      detail: detail || '等待下一筆實際進度回報。',
+      detail: detail || undefined,
       tone: 'working',
     };
   if (job.status === 'completed') {
@@ -165,9 +159,7 @@ export function jobActivity(job: Job): Activity {
       scope: '模型工作',
       phase: 'completed',
       label: `${kind}已完成`,
-      detail: failedImages
-        ? `${failedImages} 張圖片處理失敗，請查看工作結果。`
-        : '可查看結果，再進行下一步。',
+      detail: failedImages ? `${failedImages} 張圖片處理失敗` : undefined,
       tone: failedImages ? 'warning' : 'success',
     };
   }
@@ -176,14 +168,13 @@ export function jobActivity(job: Job): Activity {
       scope: '模型工作',
       phase: 'cancelled',
       label: `${kind}已取消`,
-      detail: '請查看工作紀錄，確認後可重新開始。',
       tone: 'warning',
     };
   return {
     scope: '模型工作',
     phase: job.status,
     label: `${kind}未完成`,
-    detail: job.error || '請查看工作紀錄中的原因。',
+    detail: job.error || undefined,
     tone: 'error',
   };
 }
@@ -202,14 +193,9 @@ export function realtimeActivity(session: RealtimeSession): Activity {
   const [label, tone] = phases[session.status] ?? ['等待檢測狀態', 'idle'];
   const detail =
     session.error ||
-    (session.status === 'stopping'
-      ? '已送出停止要求，等待目前工作結束。'
-      : Number.isFinite(session.processed_frames) &&
-          session.processed_frames > 0
-        ? `最新回報：已處理 ${session.processed_frames} 張影格。`
-        : ['stopped', 'completed', 'failed'].includes(session.status)
-          ? '尚未產生已完成的影格。'
-          : '等待第一張已完成的影格結果。');
+    (Number.isFinite(session.processed_frames) && session.processed_frames > 0
+      ? `已處理 ${session.processed_frames} 幀`
+      : undefined);
   return {
     scope: '影片／即時檢測',
     phase: session.status,

@@ -88,10 +88,7 @@ export default function ApplicationParameterFields({
               className={`cf-param${roiField || lineField ? ' cf-param-spatial' : complexField ? ' cf-param-complex' : ''}`}
               key={`${node.id}-${key}`}
             >
-              <label>
-                {schema.title ?? key}
-                {schema.description && <small>{schema.description}</small>}
-              </label>
+              <label title={schema.description}>{schema.title ?? key}</label>
               {roiField ? (
                 <DetectionRoiEditor
                   value={

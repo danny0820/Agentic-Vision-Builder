@@ -5,7 +5,6 @@ import { Maximize2 } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
@@ -53,9 +52,6 @@ export default function ApplicationNodeOperationDialog(props: Props) {
         <DialogTitle>
           {node.data.label || pipelineLabels[node.data.kind]} 操作
         </DialogTitle>
-        <DialogDescription>
-          在此調整節點參數。套用後，請儲存流程以保留變更。
-        </DialogDescription>
         {open && (
           <OperationForm
             {...props}
@@ -143,7 +139,6 @@ function OperationForm({
                       </option>
                     ))}
                   </select>
-                  <small>請選擇與檢測畫面相同視角的影像。</small>
                 </label>
                 <ApplicationParameterFields
                   node={node}

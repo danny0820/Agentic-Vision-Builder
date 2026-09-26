@@ -109,7 +109,6 @@ export default function StructuredParameterField({
                   </button>
                 )}
               </div>
-              {child.description && <small>{child.description}</small>}
               <StructuredParameterField
                 schema={child}
                 value={entries[key] ?? child.default}

@@ -33,48 +33,17 @@
     box-shadow var(--motion-standard) var(--ease-out),
     filter var(--motion-fast);
 }
+/* The main action is an amber-tinted control, the same family as selected
+   states, so it leads without overpowering the surrounding interface. */
 .primary {
-  color: var(--primary-foreground);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--amber-bright) 70%, var(--amber-fill)),
-    var(--amber-fill) 58%,
-    color-mix(in srgb, var(--amber-fill) 88%, var(--amber-deep))
-  );
-  border-color: color-mix(in srgb, var(--amber-deep) 55%, var(--amber-fill));
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.38),
-    0 1px 2px rgb(0 0 0 / 0.28),
-    0 10px 22px -12px var(--glow);
-}
-/* A single light sweep across the primary action on hover. */
-.primary::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  pointer-events: none;
-  background: linear-gradient(
-      105deg,
-      transparent 38%,
-      rgb(255 255 255 / 0.42) 50%,
-      transparent 62%
-    )
-    160% 0 / 250% 100% no-repeat;
-  opacity: 0;
+  color: var(--champagne);
+  background: color-mix(in srgb, var(--champagne) 13%, var(--surface-control));
+  border-color: color-mix(in srgb, var(--champagne) 40%, transparent);
+  box-shadow: var(--shadow-hairline);
 }
 .primary:not(:disabled):hover {
-  transform: translateY(-1px);
-  filter: brightness(1.04) saturate(1.05);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.45),
-    0 2px 4px rgb(0 0 0 / 0.25),
-    0 16px 30px -12px var(--glow);
-}
-.primary:not(:disabled):hover::after {
-  opacity: 1;
-  animation: sheen 900ms var(--ease-out) both;
+  background: color-mix(in srgb, var(--champagne) 19%, var(--surface-control));
+  border-color: color-mix(in srgb, var(--champagne) 62%, transparent);
 }
 .secondary,
 .node-actions button,
@@ -164,13 +133,9 @@
   filter: none;
 }
 .primary.is-loading:disabled {
-  color: var(--primary-foreground);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--amber-bright) 70%, var(--amber-fill)),
-    var(--amber-fill)
-  );
-  border-color: color-mix(in srgb, var(--amber-deep) 55%, var(--amber-fill));
+  color: var(--champagne);
+  background: color-mix(in srgb, var(--champagne) 13%, var(--surface-control));
+  border-color: color-mix(in srgb, var(--champagne) 40%, transparent);
   opacity: 0.85;
 }
 .button-spinner {

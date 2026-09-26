@@ -104,11 +104,6 @@ export default function TrainingJsonInput({
           {error}
         </p>
       )}
-      <small>
-        JSON 須包含 samples、image_path、target 與 train／validation 分組。
-        相對路徑以 JSON 所在資料夾為根目錄，請一併選取該圖片資料夾；
-        可先選圖片資料夾或 JSON，選好後按「上傳訓練資料集」。
-      </small>
     </div>
   );
 }

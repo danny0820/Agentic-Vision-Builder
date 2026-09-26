@@ -52,11 +52,11 @@ export default function InspectionVersionManager({
         <DialogTitle>
           {pending ? '刪除此檢測版本？' : '管理檢測版本'}
         </DialogTitle>
-        <DialogDescription>
-          {pending
-            ? `「${pending.name}」刪除後將無法再選用。歷史檢測結果與訓練產物會保留。`
-            : '管理目前檢測方法的已保存版本。'}
-        </DialogDescription>
+        {pending && (
+          <DialogDescription>
+            {`「${pending.name}」刪除後將無法再選用。`}
+          </DialogDescription>
+        )}
         {error && (
           <p role="alert" className="notice error">
             {error}
@@ -64,9 +64,7 @@ export default function InspectionVersionManager({
         )}
         {pending ? (
           <>
-            {pending.id === activeId && (
-              <p>此版本目前使用中，刪除後請重新選擇檢測版本。</p>
-            )}
+            {pending.id === activeId && <p>此版本目前使用中。</p>}
             <div className="toolbar">
               <StudioButton
                 className="secondary"

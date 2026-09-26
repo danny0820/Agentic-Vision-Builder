@@ -297,12 +297,8 @@ export default function LabelBoxEditor({
           )}
         </div>
       </div>
-      {detection && (
-        <p className="label-canvas-hint">
-          {classes.length
-            ? '空白處拖曳新增框；拖曳框內或框旁文字移動，選取後拖曳四角或四邊控制點調整大小。Esc 取消本次拖曳，完成後按「保存」。'
-            : '先在右側新增物件類別。'}
-        </p>
+      {detection && !classes.length && (
+        <p className="label-canvas-hint">請先新增物件類別</p>
       )}
     </div>
   );

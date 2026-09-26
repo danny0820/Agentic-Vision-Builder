@@ -42,6 +42,7 @@ import {
   type PipelineNode,
 } from '@/lib/custom-flow';
 import StudioButton from '@/components/studio-button';
+import { HelpTip } from '@/components/node-help';
 import ApplicationChat, {
   applicationContext,
 } from '@/components/application-chat';
@@ -67,24 +68,32 @@ type PipelineWorkbenchProps = {
 };
 
 function PipelineNodeView({ data, selected }: NodeProps<PipelineNode>) {
+  const title = data.label ?? pipelineLabels[data.kind];
   return (
-    <div
-      className={`cf-node ${selected ? 'selected' : ''} ${data.kind === 'custom_logic' ? 'custom' : ''}`}
+    <HelpTip
+      title={title}
+      description={
+        data.kind === 'custom_logic'
+          ? undefined
+          : pipelineDescriptions[data.kind]
+      }
     >
-      {data.kind !== 'input' && (
-        <Handle type="target" position={Position.Left} />
-      )}
-      <small>{data.kind === 'custom_logic' ? '自訂功能' : '內建節點'}</small>
-      <strong>{data.label ?? pipelineLabels[data.kind]}</strong>
-      <span>
-        {data.kind === 'custom_logic'
-          ? `版本 ${data.definition_version ?? '—'}`
-          : pipelineDescriptions[data.kind]}
-      </span>
-      {data.kind !== 'result' && (
-        <Handle type="source" position={Position.Right} />
-      )}
-    </div>
+      <div
+        className={`cf-node ${selected ? 'selected' : ''} ${data.kind === 'custom_logic' ? 'custom' : ''}`}
+      >
+        {data.kind !== 'input' && (
+          <Handle type="target" position={Position.Left} />
+        )}
+        <small>{data.kind === 'custom_logic' ? '自訂功能' : '內建節點'}</small>
+        <strong>{title}</strong>
+        {data.kind === 'custom_logic' && (
+          <span>版本 {data.definition_version ?? '—'}</span>
+        )}
+        {data.kind !== 'result' && (
+          <Handle type="source" position={Position.Right} />
+        )}
+      </div>
+    </HelpTip>
   );
 }
 const nodeTypes = { pipeline: PipelineNodeView };
@@ -758,15 +767,10 @@ function PipelineCanvas({
           >
             <Trash2 size={15} /> 刪除流程
           </StudioButton>
-          <span className="cf-hint">
-            {dirty
-              ? '有未保存的修改'
-              : selectedPipelineId && selectedPipelineId !== loadedId
-                ? '所選版本尚未載入，請按修改流程'
-                : loadedId
-                  ? '已保存版本'
-                  : '空白畫布，自行加入節點'}
-          </span>
+          {(dirty ||
+            (selectedPipelineId && selectedPipelineId !== loadedId)) && (
+            <span className="cf-hint">{dirty ? '尚未保存' : '尚未載入'}</span>
+          )}
         </div>
         {agentUndo &&
           agentUndo.applied ===
@@ -825,19 +829,22 @@ function PipelineCanvas({
             </button>
             <h3>內建節點</h3>
             {builtinKinds.map((kind) => (
-              <button
-                type="button"
+              <HelpTip
                 key={kind}
-                disabled={locked}
-                onClick={() => addNode(kind)}
-                title={pipelineDescriptions[kind]}
+                title={pipelineLabels[kind]}
+                description={pipelineDescriptions[kind]}
+                className="cf-library-help"
               >
-                <Plus size={14} />
-                <span>
-                  {pipelineLabels[kind]}
-                  <small>{pipelineDescriptions[kind]}</small>
-                </span>
-              </button>
+                <button
+                  type="button"
+                  className="cf-library-item"
+                  disabled={locked}
+                  onClick={() => addNode(kind)}
+                >
+                  <Plus size={14} />
+                  <span>{pipelineLabels[kind]}</span>
+                </button>
+              </HelpTip>
             ))}
             <h3>自訂節點</h3>
             <button
@@ -847,9 +854,7 @@ function PipelineCanvas({
               onClick={() => openEditor()}
             >
               <Code2 size={16} />
-              <span>
-                新增自訂節點<small>描述需求，讓 Agent 建立功能</small>
-              </span>
+              <span>新增自訂節點</span>
             </button>
             {definitions
               .filter(
@@ -860,26 +865,24 @@ function PipelineCanvas({
                   ) === index,
               )
               .map((item) => (
-                <button
-                  type="button"
+                <HelpTip
                   key={`${item.id}-${item.version}`}
-                  disabled={locked}
-                  onClick={() => addNode('custom_logic', item)}
+                  title={`${item.name} · v${item.version}`}
+                  description={item.description}
+                  className="cf-library-help"
                 >
-                  <Plus size={14} />
-                  <span>
-                    {item.name}
-                    <small>
-                      v{item.version} · {item.description}
-                    </small>
-                  </span>
-                </button>
+                  <button
+                    type="button"
+                    className="cf-library-item"
+                    disabled={locked}
+                    onClick={() => addNode('custom_logic', item)}
+                  >
+                    <Plus size={14} />
+                    <span>{item.name}</span>
+                    <small>v{item.version}</small>
+                  </button>
+                </HelpTip>
               ))}
-            {!definitions.length && (
-              <p className="cf-hint">
-                建立的功能會出現在這裡，可重複加入流程使用。
-              </p>
-            )}
           </div>
         </aside>
         <div className="cf-canvas" aria-label="檢測流程連線畫布">
@@ -926,7 +929,6 @@ function PipelineCanvas({
             <div className="cf-canvas-empty">
               <Plus size={24} />
               <strong>開始建立你的流程</strong>
-              <p>點選左側節點加入畫布，再拖曳兩個接點建立連線。</p>
             </div>
           )}
         </div>
@@ -934,21 +936,12 @@ function PipelineCanvas({
           <PanelResizeHandle side="right" label="應用節點設定" />
           <div className="cf-pane-body">
             {!selected ? (
-              <>
-                <h3>節點設定</h3>
-                <p className="cf-hint">
-                  點選畫布節點，調整設定或讓 Agent 修改功能。
-                </p>
-              </>
+              <h3>節點設定</h3>
             ) : (
               <>
                 <h3>
                   {definition?.name ?? pipelineLabels[selected.data.kind]}
                 </h3>
-                <p className="cf-hint">
-                  {definition?.description ??
-                    pipelineDescriptions[selected.data.kind]}
-                </p>
                 <fieldset disabled={locked} className="cf-fields">
                   <label>
                     顯示名稱
@@ -1029,9 +1022,6 @@ function PipelineCanvas({
                             ))}
                         </optgroup>
                       </select>
-                      <small>
-                        保存版本包含模型、前處理與判定規則。未發布產物只沿用訓練前處理，適合進階驗證。
-                      </small>
                     </label>
                   )}
                   {selected.data.kind === 'custom_logic' && (
@@ -1118,9 +1108,6 @@ function PipelineCanvas({
               >
                 <Play size={14} /> 試跑已保存版本
               </StudioButton>
-              {dirty && (
-                <small className="cf-hint">先保存目前修改，再試跑。</small>
-              )}
               {preview && (
                 <details>
                   <summary>試跑資料（進階）</summary>

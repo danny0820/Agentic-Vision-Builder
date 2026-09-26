@@ -11,6 +11,8 @@ import type {
   ApplicationDraft,
 } from '@/lib/agent';
 import StudioButton from '@/components/studio-button';
+import AgentQuestions from '@/components/agent-questions';
+import AgentRichText from '@/components/agent-rich-text';
 import './agent-workbench.css';
 
 export function applicationContext(draft: ApplicationDraft) {
@@ -232,7 +234,11 @@ export default function ApplicationChat({
             <span className="agent-chat-speaker">
               {message.role === 'user' ? '你' : 'AI 檢測助理'}
             </span>
-            <p>{message.text}</p>
+            {message.role === 'assistant' ? (
+              <AgentRichText text={message.text} />
+            ) : (
+              <p>{message.text}</p>
+            )}
             {message.id !== turnId &&
               message.questions?.map((question) => (
                 <p key={question.id}>{question.question}</p>
@@ -246,71 +252,20 @@ export default function ApplicationChat({
             )}
           </article>
         ))}
-        {busy && (
-          <output className="agent-chat-typing">AI 正在思考，請稍候…</output>
-        )}
+        {busy && <output className="agent-chat-typing">思考中…</output>}
       </div>
       {!!questions.length && (
-        <form
-          className="agent-plan-details agent-questions"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void send();
-          }}
-        >
-          <h3>請你補充確認</h3>
-          {questions.map((question) => (
-            <fieldset
-              key={`${turnId}-${question.id}`}
-              disabled={busy || disabled}
-            >
-              <legend>{question.question}</legend>
-              {question.options.map((option, index) => (
-                <label className="agent-question-option" key={index}>
-                  <input
-                    type="radio"
-                    name={`application-question-${question.id}`}
-                    checked={answers[question.id] === option}
-                    onChange={() =>
-                      setAnswers((current) => ({
-                        ...current,
-                        [question.id]: option,
-                      }))
-                    }
-                  />
-                  <span>{option}</span>
-                </label>
-              ))}
-              <details
-                className="agent-answer-extra"
-                open={!question.options.length}
-              >
-                <summary>補充說明</summary>
-                <label className="agent-question-custom">
-                  你的回答或補充
-                  <textarea
-                    value={answers[question.id] ?? ''}
-                    maxLength={600}
-                    rows={2}
-                    onChange={(event) =>
-                      setAnswers((current) => ({
-                        ...current,
-                        [question.id]: event.target.value,
-                      }))
-                    }
-                  />
-                </label>
-              </details>
-            </fieldset>
-          ))}
-          <StudioButton
-            type="submit"
-            className="primary"
-            disabled={busy || disabled || !hasAnswers}
-          >
-            <Send size={15} /> 送出回答
-          </StudioButton>
-        </form>
+        <AgentQuestions
+          turnId={`application-${turnId ?? 'turn'}`}
+          questions={questions}
+          answers={answers}
+          onAnswer={(questionId, answer) =>
+            setAnswers((current) => ({ ...current, [questionId]: answer }))
+          }
+          onSubmit={() => void send()}
+          disabled={busy || disabled}
+          canSubmit={hasAnswers}
+        />
       )}
       {error && (
         <p className="cf-error" role="alert">
@@ -379,7 +334,13 @@ export default function ApplicationChat({
             disabled={busy || disabled}
             maxLength={3500}
             rows={2}
-            placeholder={busy ? 'AI 正在思考，請稍候…' : '輸入流程需求…'}
+            placeholder={
+              busy
+                ? '思考中…'
+                : questions.length
+                  ? '回答上方問題，或直接輸入…'
+                  : '想如何修改這個應用流程？'
+            }
             onKeyDown={(event) => {
               if (
                 event.key === 'Enter' &&

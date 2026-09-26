@@ -67,9 +67,7 @@ export default function InspectionReport({
             : '固定版本的檢測統計'}
       </h3>
       {current?.error ? (
-        <p className="notice">
-          目前無法重新評估：{current.error}。下方仍保留原工作結果。
-        </p>
+        <p className="notice">目前無法重新評估：{current.error}</p>
       ) : !report ? (
         <output>正在讀取評估…</output>
       ) : (

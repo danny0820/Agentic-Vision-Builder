@@ -109,8 +109,8 @@ export default function RealtimePreview({
           <Video size={30} aria-hidden />
           <p>
             {activity?.tone === 'working'
-              ? '正在等待第一張已完成的檢測畫面。'
-              : '尚無檢測畫面。前往影片與即時檢測頁面開始測試。'}
+              ? '等待第一張檢測畫面'
+              : '尚無檢測畫面'}
           </p>
         </div>
       )}

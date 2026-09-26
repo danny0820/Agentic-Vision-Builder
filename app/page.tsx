@@ -18,6 +18,9 @@ import {
 } from '@xyflow/react';
 import {
   Aperture,
+  BarChart3,
+  FolderKanban,
+  Video,
   Workflow,
   Play,
   Save,
@@ -63,7 +66,7 @@ import {
   nodeInsertionIssue,
 } from '@/lib/node-library';
 import NodeIcon from '@/components/node-icon';
-import NodeHelp, { NodeDescription } from '@/components/node-help';
+import NodeHelp from '@/components/node-help';
 import { Choice } from '@/components/inspection-controls';
 import { augmentationKinds } from '@/lib/node-library';
 import NodeOperationDialog from '@/components/node-operation-dialog';
@@ -458,7 +461,7 @@ function Studio() {
         setPipelineSelection({ projectId: plan.project_id, id: saved.id });
         setPipelineRevision((value) => value + 1);
         openRealtime();
-        setMessage(`「${plan.name}」已保存，請選擇測試影片並開始檢測。`);
+        setMessage(`「${plan.name}」已保存`);
       } finally {
         actionLock.current = false;
         setBusy(false);
@@ -519,9 +522,7 @@ function Studio() {
         ),
       );
       setError('');
-      setMessage(
-        'Agent 已準備好流程。可先在專案概況查看摘要，再前往原本的資料與訓練設定完成操作。',
-      );
+      setMessage('Agent 已準備好流程');
       setAgentVisited(true);
       setAgentPanel({ projectId: next.id, id: 'project' });
       setTab('agent');
@@ -698,6 +699,13 @@ function Studio() {
       );
       setTab('flow');
     });
+  }
+  function openProjectStep(step: 'label' | 'train' | 'inference' | 'realtime') {
+    if (step === 'label') {
+      setLabelVisited(true);
+      setTab('label');
+    } else if (step === 'realtime') openRealtime();
+    else void openModelWorkspace(step);
   }
   function changeFlow(next: Flow) {
     if (!editable) return;
@@ -888,6 +896,7 @@ function Studio() {
   const methodArtifacts = artifacts.filter((a) => a.method === project?.method),
     methodVersions = versions.filter((v) => v.method === project?.method),
     methodJobs = project?.jobs.filter((j) => j.method === project.method) || [];
+  const validVersionCount = methodVersions.filter((v) => v.valid).length;
   const recordedOutputs =
     project && outputNode
       ? latestNodeOutputs(
@@ -1198,9 +1207,6 @@ function Studio() {
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent>
           <DialogTitle>建立檢測專案</DialogTitle>
-          <DialogDescription>
-            告訴 Agent 你想檢查什麼，或建立專案後依引導上傳圖片。
-          </DialogDescription>
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -1258,7 +1264,7 @@ function Studio() {
               {
                 id: 'project',
                 label: '專案概況',
-                description: '目前資料與模型的摘要',
+                icon: <FolderKanban size={15} />,
                 content: (
                   <section
                     className="agent-project-summary"
@@ -1267,56 +1273,89 @@ function Studio() {
                     {project ? (
                       <>
                         <h3>{project.name}</h3>
-                        <p>
-                          {
-                            methods.find(
-                              (item) => item.value === project.method,
-                            )?.label
-                          }{' '}
-                          · {project.images.length} 張專案圖片 ·{' '}
-                          {methodVersions.filter((item) => item.valid).length}{' '}
-                          個可用版本
-                        </p>
-                        <p className="muted">
-                          資料標註、訓練設定與圖片檢測在各自的工作區完成。
-                        </p>
-                        <div className="toolbar">
-                          <StudioButton
-                            className="secondary"
-                            onClick={() => {
-                              setLabelVisited(true);
-                              setTab('label');
-                            }}
-                          >
-                            前往資料標註
-                          </StudioButton>
-                          <StudioButton
-                            className="secondary"
-                            disabled={locked}
-                            onClick={() => void openModelWorkspace('train')}
-                          >
-                            前往資料與訓練
-                          </StudioButton>
-                          <StudioButton
-                            className="secondary"
-                            disabled={locked}
-                            onClick={() => void openModelWorkspace('inference')}
-                          >
-                            前往圖片檢測
-                          </StudioButton>
-                        </div>
+                        <dl className="agent-project-stats">
+                          <div>
+                            <dt>檢測方式</dt>
+                            <dd>
+                              {
+                                methods.find(
+                                  (item) => item.value === project.method,
+                                )?.label
+                              }
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>專案圖片</dt>
+                            <dd>{project.images.length}</dd>
+                          </div>
+                          <div>
+                            <dt>可用版本</dt>
+                            <dd>{validVersionCount}</dd>
+                          </div>
+                        </dl>
+                        <ol className="agent-project-steps">
+                          {(
+                            [
+                              {
+                                id: 'label',
+                                label: '資料標註',
+                                icon: <Tags size={16} />,
+                              },
+                              {
+                                id: 'train',
+                                label: '資料與訓練',
+                                icon: <Workflow size={16} />,
+                                next: !validVersionCount,
+                                locked: true,
+                              },
+                              {
+                                id: 'inference',
+                                label: '圖片檢測',
+                                icon: <Play size={16} />,
+                                next: validVersionCount > 0,
+                                locked: true,
+                              },
+                              {
+                                id: 'realtime',
+                                label: '影片檢測',
+                                icon: <ScanLine size={16} />,
+                              },
+                            ] as const
+                          ).map((step, index) => (
+                            <li key={step.id}>
+                              <StudioButton
+                                className="agent-project-step"
+                                data-next={
+                                  ('next' in step && step.next) || undefined
+                                }
+                                disabled={'locked' in step && locked}
+                                onClick={() => openProjectStep(step.id)}
+                              >
+                                <span className="agent-project-step-index">
+                                  {index + 1}
+                                </span>
+                                {step.icon}
+                                <span>{step.label}</span>
+                                {'next' in step && step.next && (
+                                  <span className="agent-project-step-badge">
+                                    建議下一步
+                                  </span>
+                                )}
+                                <ArrowRight size={15} />
+                              </StudioButton>
+                            </li>
+                          ))}
+                        </ol>
                       </>
                     ) : (
-                      <>
-                        <p>先描述需求讓 Agent 協助規劃，或建立空白專案。</p>
-                        <StudioButton
-                          className="secondary"
-                          disabled={busy}
-                          onClick={() => setCreateOpen(true)}
-                        >
-                          建立專案
-                        </StudioButton>
-                      </>
+                      <StudioButton
+                        className="primary"
+                        disabled={busy}
+                        onClick={() => setCreateOpen(true)}
+                      >
+                        <Plus size={16} />
+                        建立專案
+                      </StudioButton>
                     )}
                   </section>
                 ),
@@ -1324,7 +1363,7 @@ function Studio() {
               {
                 id: 'workflow',
                 label: '流程預覽',
-                description: '查看實際節點進度與影像輸出',
+                icon: <Workflow size={15} />,
                 content:
                   project && tab === 'agent' ? (
                     <WorkflowMonitor
@@ -1338,13 +1377,13 @@ function Studio() {
                       onResults={() => showAgentPanel('results')}
                     />
                   ) : (
-                    <p>先建立專案，再開始規劃流程。</p>
+                    <p className="agent-panel-empty">尚未選擇專案</p>
                   ),
               },
               {
                 id: 'results',
                 label: '結果摘要',
-                description: '最近工作進度與一張結果預覽',
+                icon: <BarChart3 size={15} />,
                 content: (
                   <section
                     className="agent-inline-results"
@@ -1379,7 +1418,7 @@ function Studio() {
                         </StudioButton>
                       </>
                     ) : (
-                      <p>完成圖片檢測或訓練後，可在這裡查看工作與結果。</p>
+                      <p className="agent-panel-empty">尚無工作結果</p>
                     )}
                   </section>
                 ),
@@ -1387,7 +1426,7 @@ function Studio() {
               {
                 id: 'video',
                 label: '影片預覽',
-                description: '目前檢測畫面與狀態摘要',
+                icon: <Video size={15} />,
                 content: (
                   <RealtimePreview
                     projectId={project?.id}
@@ -1406,8 +1445,8 @@ function Studio() {
                 ? {
                     scope: '專案操作',
                     phase: uploadProgress ? 'uploading' : 'preparing_project',
-                    label: uploadProgress ? '上傳圖片資料' : '處理專案資料',
-                    detail: uploadProgress || '正在等候本次專案操作完成。',
+                    label: uploadProgress ? '上傳圖片' : '處理專案資料',
+                    detail: uploadProgress || undefined,
                     tone: 'working',
                   }
                 : error
@@ -1568,9 +1607,6 @@ function Studio() {
                       ]}
                     />
                   </label>
-                  <p className="muted">
-                    載入已保存版本的模型權重、前處理與品質規則。
-                  </p>
                   {!version?.valid && (
                     <p className="notice">
                       {version?.reason ||
@@ -1936,7 +1972,7 @@ function Studio() {
                   {!isTrain && version && (
                     <p className="version-lock-note">
                       <LockKeyhole size={15} />
-                      {`「${version.name}」的模型、ROI、前處理與判定規則已固定`}
+                      {`「${version.name}」設定已鎖定`}
                     </p>
                   )}
                 </section>
@@ -1966,7 +2002,6 @@ function Studio() {
                   <div className="inspector-body">
                     {node ? (
                       <>
-                        <NodeDescription kind={node.data.kind} />
                         {[
                           'input',
                           'train_input',
@@ -2088,12 +2123,6 @@ function Studio() {
                             >
                               檢測選取圖片
                             </StudioButton>
-                            {inference.images.length <
-                              nodeImages(project, 'test').length && (
-                              <p className="muted">
-                                已排除此版本的訓練、校準及重複來源圖片。
-                              </p>
-                            )}
                           </div>
                         )}
                         <div className="toolbar inspector-actions">
@@ -2129,9 +2158,6 @@ function Studio() {
                             </StudioButton>
                           )}
                         </div>
-                        {!isTrain && node.data.kind !== 'input' && (
-                          <p className="muted">設定由檢測版本鎖定。</p>
-                        )}
                       </>
                     ) : (
                       <p className="inspector-empty">點選節點以設定</p>
@@ -2209,9 +2235,6 @@ function Studio() {
         <Dialog open={resultsOpen} onOpenChange={setResultsOpen}>
           <DialogContent className="lifecycle-results-dialog">
             <DialogTitle>工作紀錄與檢測結果</DialogTitle>
-            <DialogDescription>
-              每次工作保留執行快照、版本及個別圖片失敗原因。
-            </DialogDescription>
             <label htmlFor="history-job">
               歷史工作
               <Choice
@@ -2387,11 +2410,7 @@ function Studio() {
                 )}
                 {!results.length && (
                   <p className="muted">
-                    {running
-                      ? '工作執行中，結果會逐步出現。'
-                      : job.kind === 'training'
-                        ? '訓練工作不產生逐張檢測結果。完成後可執行校準或保存檢測版本。'
-                        : '此工作尚無圖片結果。'}
+                    {running ? '執行中…' : '尚無逐張結果'}
                   </p>
                 )}
               </>
@@ -2408,8 +2427,7 @@ function Studio() {
         <DialogContent showCloseButton={!locked}>
           <DialogTitle>刪除此專案？</DialogTitle>
           <DialogDescription>
-            「{project?.name}
-            」刪除後將無法再開啟，其圖片、版本及檢測紀錄也會從工作站移除。
+            「{project?.name}」與其圖片、版本及紀錄將永久刪除。
           </DialogDescription>
           {deleteProjectError && (
             <p role="alert" className="notice error">
@@ -2460,12 +2478,7 @@ function Studio() {
               ? `全部刪除這 ${remove.length} 張圖片？`
               : '移除這張資料集圖片？'}
           </DialogTitle>
-          <DialogDescription>
-            {remove?.length === 1
-              ? remove[0].name
-              : `清單中的 ${remove?.length || 0} 張圖片`}{' '}
-            將從目前專案資料集移除。依賴此圖的訓練產物或校準可能失效。
-          </DialogDescription>
+          <DialogDescription>相關訓練產物或校準可能失效。</DialogDescription>
           <div className="toolbar">
             <StudioButton className="secondary" onClick={() => setRemove(null)}>
               取消

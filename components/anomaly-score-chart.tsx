@@ -227,17 +227,14 @@ export default function AnomalyScoreChart({
               ))}
             </svg>
           </div>
-          <div className="anomaly-chart-caption">
-            <span>
-              {selected
-                ? `${selected.name} · ${selected.score.toFixed(4)}`
-                : '每個圓點代表一張圖片'}
-            </span>
-            <span>點圓點看圖片 · 左右拖垂直線調門檻</span>
-          </div>
+          {selected && (
+            <div className="anomaly-chart-caption">
+              <span>{`${selected.name} · ${selected.score.toFixed(4)}`}</span>
+            </div>
+          )}
         </>
       ) : (
-        <p className="muted">執行校準後顯示每張圖片的分數圓點。</p>
+        <p className="muted">尚無校準分數</p>
       )}
       {images.length > points.length && (
         <p className="muted chart-missing">

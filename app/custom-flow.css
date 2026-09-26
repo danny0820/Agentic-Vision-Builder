@@ -278,36 +278,74 @@
 .cf-library .cf-pane-body > button {
   width: 100%;
   margin: 0 0 6px;
-  align-items: flex-start;
-  justify-content: flex-start;
-  padding: 9px 10px;
-  text-align: left;
-  font-weight: 600;
-}
-.cf-library .cf-pane-body > button:hover:not(:disabled) {
-  transform: translateX(2px);
-}
-.cf-library .cf-pane-body > button > svg {
-  flex: 0 0 auto;
-  margin-top: 2px;
-  color: var(--champagne);
 }
 .cf-library .cf-pane-body > button:first-child {
-  justify-content: center;
   margin-bottom: 14px;
   font-weight: 500;
 }
-.cf-library button small {
-  display: block;
-  margin-top: 4px;
-  color: var(--muted-foreground);
-  font-size: 10.5px;
-  font-weight: 400;
-  line-height: 1.6;
-}
 .cf-library .cf-pane-body > .cf-create-node {
+  justify-content: flex-start;
   border: 1px dashed var(--gold-line);
   background: var(--accent);
+  color: var(--champagne);
+}
+/* Library rows match the node library of the advanced flow page. */
+.cf-library-help {
+  width: 100%;
+}
+.cf-library .cf-library-item {
+  position: relative;
+  justify-content: flex-start;
+  gap: 9px;
+  width: 100%;
+  min-height: 38px;
+  margin: 0 0 2px;
+  padding: 8px 9px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  box-shadow: none;
+  color: color-mix(in srgb, var(--foreground) 88%, var(--muted-foreground));
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+}
+.cf-library .cf-library-item::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 9px;
+  bottom: 9px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--amber-fill);
+  transform: scaleY(0);
+  transition: transform var(--motion-standard) var(--ease-spring);
+}
+.cf-library .cf-library-item > svg {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+  transition: color var(--motion-fast);
+}
+.cf-library .cf-library-item > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cf-library .cf-library-item > small {
+  color: var(--faint-foreground);
+  font-size: 11px;
+  font-weight: 400;
+}
+.cf-library .cf-library-item:hover:not(:disabled) {
+  border-color: var(--line-soft);
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+  color: var(--foreground);
+}
+.cf-library .cf-library-item:hover:not(:disabled)::before {
+  transform: scaleY(0.6);
+}
+.cf-library .cf-library-item:hover:not(:disabled) > svg {
   color: var(--champagne);
 }
 .cf-canvas {

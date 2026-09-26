@@ -294,7 +294,7 @@ export default function CalibrationPreview(props: Props) {
                 alt={`${entry?.image.name} ${activeView === 'original' ? '原圖' : activeView === 'heat' ? '固定色階異常熱圖' : method === 'classifier' ? '模型輸入' : '校準判定疊圖'}`}
               />
             ) : (
-              <p className="muted">請先上傳並選取校準圖片</p>
+              <p className="muted">尚無校準圖片</p>
             )}
           </div>
           {entry && (
@@ -363,11 +363,6 @@ export default function CalibrationPreview(props: Props) {
               disabled={props.disabled || !ready}
               onChange={props.onConfidence}
             />
-            <p className="muted calibration-hint">
-              {ready
-                ? '調整信心門檻即可更新辨識結果，完成後請保存設定。'
-                : '執行校準集後即可調整信心門檻並查看結果。'}
-            </p>
           </div>
         )}
         {method === 'patchcore' && (
@@ -389,11 +384,6 @@ export default function CalibrationPreview(props: Props) {
                 onChange={props.onThreshold}
               />
             </div>
-            <p className="muted calibration-hint">
-              {ready
-                ? '異常分數超過門檻即判定為 NG，否則為 OK。分數可超過 1，調整後請保存規則。'
-                : '執行校準集後即可拖拉門檻。'}
-            </p>
           </div>
         )}
       </div>

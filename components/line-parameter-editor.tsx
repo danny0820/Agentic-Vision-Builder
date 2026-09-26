@@ -193,18 +193,6 @@ export default function LineParameterEditor({
           )}
         </svg>
       </div>
-      <p className="cf-hint">
-        拖曳空白處畫線；拖動整條線可移動位置，拖動端點可調整長度與角度。
-        {directional && '箭頭表示正向，計數方向依節點設定。'}
-      </p>
-      {!image && (
-        <p className="cf-hint">
-          請在下方選擇與相機相同視角的參考影像，方便對準位置。
-        </p>
-      )}
-      {roi && (
-        <p className="cf-hint">青色框是上游檢測 ROI，計數線請放在框內。</p>
-      )}
       <details>
         <summary>精確位置（百分比）</summary>
         <div className="cf-line-coordinates">

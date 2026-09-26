@@ -122,15 +122,6 @@ export default function DetectionRoiEditor({
           <DetectionRoiOverlay roi={roi} width={width} height={height} />
         </svg>
       </div>
-      <p className="cf-hint">
-        拖曳框選要顯示偵測框的範圍。模型仍檢測整張影像；只有完整位於 ROI
-        內的框會保留。重新拖曳即可調整。
-      </p>
-      {!image && (
-        <p className="cf-hint">
-          請在下方選擇與相機相同視角的參考影像，方便對準位置。
-        </p>
-      )}
       <button
         type="button"
         disabled={disabled}

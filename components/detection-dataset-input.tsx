@@ -252,9 +252,7 @@ export default function DetectionDatasetInput({
 
   return (
     <div className="detection-dataset-input">
-      {datasetPath && (
-        <p className="muted">已設定訓練資料集；完成新的上傳後才會替換。</p>
-      )}
+      {datasetPath && <p className="muted">已設定訓練資料集</p>}
       <p>
         <strong>1. 選擇圖片資料夾</strong>
       </p>
@@ -325,10 +323,6 @@ export default function DetectionDatasetInput({
       >
         選擇 label 資料夾
       </StudioButton>
-      <p className="muted">
-        圖片與 TXT 須同名、子資料夾結構一致；無物件圖片請提供空白
-        TXT。發現問題時會開啟檢查視窗。
-      </p>
       {reading && <output>{progress || '正在重新檢查檔案…'}</output>}
       {labelsSelected && <p>已選取 {labels.length} 個標註檔。</p>}
       {(images.length > 0 || labels.length > 0) && (
@@ -349,9 +343,6 @@ export default function DetectionDatasetInput({
             <strong>3. 確認類別並上傳</strong>
           </p>
           <p>已配對 {images.length} 張圖片與標註。</p>
-          <p className="muted">
-            依類別編號填寫名稱；標註資料夾內的 classes.txt 可自動帶入。
-          </p>
           {ids.length === 0 && (
             <p role="alert">資料集至少需要一個有物件框的標註。</p>
           )}
@@ -383,9 +374,6 @@ export default function DetectionDatasetInput({
                 disabled={locked}
                 onChange={(event) => setRatio(event.target.valueAsNumber)}
               />
-              <small>
-                其餘作為驗證集；保留各類別，實際比例可能因圖片數量調整。
-              </small>
             </label>
           )}
           <StudioButton
@@ -451,10 +439,7 @@ export default function DetectionDatasetInput({
           }}
         >
           <DialogTitle>訓練資料檢查</DialogTitle>
-          <DialogDescription>
-            檢查到 {issues.length}{' '}
-            個問題。可補選檔案或移除這組資料；移除只影響本次上傳清單，不會刪除電腦原檔或已上傳資料。補選檔案會配對至該列的圖片／標註。
-          </DialogDescription>
+          <DialogDescription>檢查到 {issues.length} 個問題。</DialogDescription>
           <input
             ref={repairRef}
             type="file"
@@ -544,10 +529,10 @@ export default function DetectionDatasetInput({
             ) : (
               <output>
                 {!images.length
-                  ? '目前沒有待上傳圖片，請關閉視窗後選取圖片。'
+                  ? '尚無待上傳圖片'
                   : !labelsSelected
-                    ? '圖片格式檢查完成，請繼續選取 label 資料夾。'
-                    : '問題已全部處理完成，可以繼續確認類別與上傳。'}
+                    ? '圖片檢查完成'
+                    : '問題已全部處理'}
               </output>
             )}
           </div>

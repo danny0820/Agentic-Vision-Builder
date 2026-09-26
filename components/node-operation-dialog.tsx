@@ -7,13 +7,11 @@ import {
   DialogTrigger,
   DialogContent,
   DialogTitle,
-  DialogDescription,
 } from '@/components/ui/dialog';
 import StudioButton from '@/components/studio-button';
 import { Choice } from '@/components/inspection-controls';
 import RegionEditor from '@/components/region-editor';
 import FlowImagePicker from '@/components/flow-image-picker';
-import { yoloAugmentationKinds } from '@/lib/node-library';
 import { reconcileImageSets } from '@/lib/training-flow';
 import { inferenceSelection } from '@/lib/inference-selection';
 import { nodeImages } from '@/lib/node-images';
@@ -253,15 +251,6 @@ export default function NodeOperationDialog(props: Props) {
         showCloseButton={!saving}
       >
         <DialogTitle>{labels[node.data.kind]}</DialogTitle>
-        <DialogDescription>
-          {node.data.kind === 'crop'
-            ? '拖曳框選檢查範圍，ROI 依比例套用至流程圖片。'
-            : node.data.kind === 'align'
-              ? '在參考圖上框選定位特徵，僅校正平移。'
-              : node.data.kind === 'train_input'
-                ? '上傳的圖片全部用於正常建庫。'
-                : '完成後套用設定。'}
-        </DialogDescription>
         {open && (
           <OperationForm
             {...props}
@@ -451,7 +440,6 @@ function OperationForm({
           ...references.map((i) => ({ value: i.id, label: i.name })),
         ]}
       />
-      <small>請選擇正常圖片作為定位基準。</small>
     </label>
   );
 
@@ -503,9 +491,6 @@ function OperationForm({
                   <Upload size={16} />
                   上傳框選用圖片
                 </StudioButton>
-                <small>
-                  此圖片用於設定 ROI／定位；訓練仍使用已匯入的資料集。
-                </small>
                 {uploadProgress && (
                   <output aria-live="polite">{uploadProgress}</output>
                 )}
@@ -525,20 +510,13 @@ function OperationForm({
               </fieldset>
             ) : (
               <div className="operation-empty">
-                {kind === 'align'
-                  ? '請先匯入正常參考圖片，再選擇並框選定位模板。'
-                  : project.mode === 'train' && project.method !== 'patchcore'
-                    ? '請上傳一張框選用圖片，再選擇並設定 ROI。'
-                    : '尚無可框選圖片。請先從影像輸入節點上傳圖片。'}
+                {kind === 'align' ? '尚無正常參考圖片' : '尚無可框選圖片'}
               </div>
             )}
           </section>
           <aside className="operation-region-settings">
             <PanelResizeHandle side="right" label="區域設定" />
             <h3>{kind === 'align' ? '定位模板' : '檢查 ROI'}</h3>
-            <p className="muted">
-              拖曳框選，或輸入像素座標。最小範圍為 2 × 2 像素。
-            </p>
             <div className="operation-coordinates">
               {(['x', 'y', 'w', 'h'] as const).map((key) => (
                 <label key={key}>
@@ -611,9 +589,6 @@ function OperationForm({
                 </svg>
               </figure>
             )}
-            {!validRegion && (
-              <p className="muted">請選擇圖片並框選有效區域後套用。</p>
-            )}
           </aside>
         </ResizableWorkspace>
       ) : ['input', 'train_input'].includes(kind) ? (
@@ -665,12 +640,6 @@ function OperationForm({
                 全部刪除
               </StudioButton>
             </div>
-            {inferenceInput &&
-              inference.images.length < nodeImages(project, 'test').length && (
-                <p className="muted">
-                  已排除此版本的訓練、校準及重複來源圖片。
-                </p>
-              )}
             {uploadProgress && (
               <output aria-live="polite">{uploadProgress}</output>
             )}
@@ -722,17 +691,6 @@ function OperationForm({
       ) : (
         <div className="operation-fields">
           {usesGolden && referencePicker}
-          {yoloAugmentationKinds.has(kind) && (
-            <p className="muted">
-              由 YOLO
-              在每輪訓練依內建順序隨機套用，混合來源僅限訓練集，不產生固定副本。驗證、校準與檢測不套用。
-            </p>
-          )}
-          {kind.startsWith('augment_') && !yoloAugmentationKinds.has(kind) && (
-            <p className="muted">
-              只在完整訓練時套用，保留原圖；每張訓練圖最多新增一張依擴增節點順序組合的副本，重複內容會跳過。驗證與檢測圖片不做擴增。
-            </p>
-          )}
           {kind.startsWith('augment_') && (
             <label htmlFor="operation-augmentation-percent">
               隨機套用圖片比例（%）
@@ -751,7 +709,7 @@ function OperationForm({
                       )
                 }
                 disabled={locked}
-                aria-describedby="augmentation-percent-hint"
+                title="每張訓練圖片的套用機率；0 關閉、100 每張都嘗試套用"
                 onChange={(event) =>
                   setData({
                     ...data,
@@ -759,11 +717,6 @@ function OperationForm({
                   })
                 }
               />
-              <small id="augmentation-percent-hint">
-                例如 30 代表每張訓練圖片約 30% 機率套用；各節點獨立抽樣，0
-                關閉、100 每張都嘗試套用。實際張數可能略有差異，CutMix
-                無合適區域時仍會跳過。
-              </small>
             </label>
           )}
           {kind === 'augment_flip' && (
@@ -824,20 +777,15 @@ function OperationForm({
                     ? ''
                     : (data[field.key] ?? field.defaultValue)
                 }
-                aria-describedby={`operation-${field.key}-hint`}
+                title={field.hint}
                 disabled={locked}
                 onChange={(e) =>
                   setData({ ...data, [field.key]: e.target.valueAsNumber })
                 }
               />
-              <small id={`operation-${field.key}-hint`}>{field.hint}</small>
             </label>
           ))}
-          {kind === 'grayscale' && (
-            <p className="muted">
-              移除色彩，保留明暗與紋理。此節點不需要額外設定。
-            </p>
-          )}
+          {kind === 'grayscale' && <p className="muted">無需設定</p>}
           {['patchcore', 'detector', 'classifier'].includes(kind) &&
             modelMessage && <p className="muted">{modelMessage}</p>}
           {kind === 'preprocess' && (
@@ -916,8 +864,8 @@ function OperationForm({
                 value={normalClasses}
                 disabled={locked}
                 onChange={(e) => setNormalClasses(e.target.value)}
+                placeholder="逗號分隔"
               />
-              <small>逗號分隔，須與模型輸出的類別名稱一致。</small>
             </label>
           )}
           {kind === 'detection_decision' && (
@@ -929,14 +877,12 @@ function OperationForm({
                 max="10000"
                 step="1"
                 value={data.expected_count ?? -1}
+                title="-1：找到任一瑕疵即 NG；其他數值：數量符合才判為 OK"
                 disabled={locked}
                 onChange={(e) =>
                   setData({ ...data, expected_count: Number(e.target.value) })
                 }
               />
-              <small>
-                -1：找到任一瑕疵即 NG；其他數值：數量符合才判為 OK。
-              </small>
             </label>
           )}
           {image && usesGolden && (
@@ -948,9 +894,6 @@ function OperationForm({
         </div>
       )}
       <footer className="operation-footer">
-        {kind === 'input' && (
-          <p>圖片上傳與刪除立即生效；選取清單於套用後保存。</p>
-        )}
         <div className="operation-buttons">
           {kind === 'train_input' ? (
             <StudioButton

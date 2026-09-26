@@ -115,23 +115,10 @@ export default function ClassificationDatasetInput({
         <FolderUp size={16} />
         {id ? '重新上傳分類資料夾' : '上傳分類資料夾'}
       </StudioButton>
-      <p className="muted">
-        選取資料集根資料夾，每個直接子資料夾是一類，名稱就是類別名稱。
-        例如：資料集／正常／圖片.jpg、資料集／刮傷／圖片.jpg。 也支援
-        train／val／test 各自包含類別資料夾的結構；test 不會匯入訓練。
-      </p>
-      <small>
-        至少 2 類，每類至少 2 張不同圖片。空資料夾與非圖片檔不計入； 單張上限 12
-        MB，單次最多 10000 張、256 MB。
-      </small>
       <CollapsibleSection
         title="其他匯入方式：標註 CSV＋原圖片"
         defaultOpen={false}
       >
-        <p className="muted">
-          解壓縮 Label「影像分類」下載檔，選擇 labels.csv 與原圖片資料夾。類別以
-          CSV 為準，不依資料夾名稱；只匯入 CSV 已標註的圖片。
-        </p>
         <input
           ref={csvRef}
           type="file"
@@ -185,10 +172,6 @@ export default function ClassificationDatasetInput({
         >
           匯入 CSV 分類資料
         </StudioButton>
-        <small>
-          保留原圖片相對路徑；至少 2 類、每類至少 2
-          張不同圖片。匯入後可在下方調整訓練／驗證比例。CSV 上限 2 MB。
-        </small>
       </CollapsibleSection>
       {id && !dataset && loaded?.id !== id && <output>正在讀取資料集…</output>}
       {loaded?.id === id && loaded.error && (
@@ -204,10 +187,9 @@ export default function ClassificationDatasetInput({
       )}
       {dataset?.split_source === 'folders' && (
         <p className="notice">
-          沿用資料夾指定的訓練集 {dataset.train_count} 張、驗證集{' '}
-          {dataset.validation_count} 張。已排除{' '}
-          {dataset.excluded_test_images ?? 0}{' '}
-          張測試圖片，請留到保存版本後另行測試。
+          沿用資料夾切分：訓練 {dataset.train_count} 張、驗證{' '}
+          {dataset.validation_count} 張，已排除{' '}
+          {dataset.excluded_test_images ?? 0} 張測試圖片。
         </p>
       )}
       {(!config.dataset_path || id) && (
@@ -238,10 +220,6 @@ export default function ClassificationDatasetInput({
               >
                 訓練集 {trainPercent}% ／ 驗證集 {100 - trainPercent}%
               </output>
-              <small>
-                逐類隨機切分，兩邊各保留至少 1
-                張；張數取整數，實際比例可能略有差異。驗證集用於訓練期間評估模型。
-              </small>
             </>
           )}
           {rows.length > 0 && (
@@ -288,9 +266,6 @@ export default function ClassificationDatasetInput({
           disabled={disabled}
           onImport={onJsonImport}
         />
-        <small>
-          JSON 使用檔案中指定的 train／validation，不套用資料夾切分比例。
-        </small>
       </CollapsibleSection>
     </CollapsibleSection>
   );

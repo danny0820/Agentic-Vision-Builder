@@ -52,7 +52,7 @@ export default function FlowImagePicker({
               <span>{image.name}</span>
             </label>
           ))}
-          {!images.length && <p className="muted">請先在流程匯入圖片。</p>}
+          {!images.length && <p className="muted">尚無圖片</p>}
         </div>
       </CollapsibleSection>
     </div>

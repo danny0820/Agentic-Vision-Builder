@@ -529,11 +529,14 @@ function RealtimePanel({
     }
   }
 
+  const chainNodes = pipelines.find(
+    (item) => item.id === (session?.pipeline_id ?? pipelineId),
+  )?.nodes;
   if (!project)
     return (
       <section className="cf-workbench">
         <h2>Real-time 即時檢測</h2>
-        <p>請先選擇專案並在 Application 畫布保存應用流程。</p>
+        <p>請先選擇專案</p>
       </section>
     );
   return (
@@ -591,11 +594,7 @@ function RealtimePanel({
           </StudioButton>
         </div>
       </header>
-      {!pipelines.length && (
-        <p className="cf-hint">
-          尚未保存檢測流程。請在「流程建置 → Application」加入節點、拉線並保存。
-        </p>
-      )}
+      {!pipelines.length && <p className="cf-hint">尚未保存檢測流程</p>}
       <div className="cf-realtime-controls">
         <fieldset disabled={active || busy !== null} className="cf-row cf-wrap">
           <label>
@@ -738,9 +737,7 @@ function RealtimePanel({
       )}
       {pendingSelection && (
         <p className="cf-hint">
-          {active
-            ? '新應用已保存。請先停止目前檢測，系統會接著選用新版本。'
-            : '正在選用剛保存的應用版本…'}
+          {active ? '停止檢測後即套用新版本' : '正在選用新版本…'}
         </p>
       )}
       {session && <AgentActivity activity={realtimeActivity(session)} />}
@@ -857,17 +854,14 @@ function RealtimePanel({
           </aside>
         )}
       </div>
-      <section aria-label="影片流程執行紀錄">
-        <h3>影片流程執行紀錄</h3>
-        <p className="cf-hint">
-          {display
-            ? `影格 #${display.payload.frame.frame_id} 的已完成步驟與耗時`
-            : '開始檢測後，每張影格的實際執行結果會更新在這裡。'}
-        </p>
-        <div className="cf-execution-chain">
-          {pipelines
-            .find((item) => item.id === (session?.pipeline_id ?? pipelineId))
-            ?.nodes.map((node, index) => {
+      {!!chainNodes?.length && (
+        <section aria-label="影片流程執行紀錄">
+          <h3>影片流程執行紀錄</h3>
+          {display && (
+            <p className="cf-hint">影格 #{display.payload.frame.frame_id}</p>
+          )}
+          <div className="cf-execution-chain">
+            {chainNodes.map((node, index) => {
               const duration = display?.payload.node_timings_ms?.[node.id];
               return (
                 <div
@@ -886,8 +880,9 @@ function RealtimePanel({
                 </div>
               );
             })}
-        </div>
-      </section>
+          </div>
+        </section>
+      )}
     </section>
   );
 }

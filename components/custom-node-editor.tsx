@@ -352,7 +352,6 @@ export default function CustomNodeEditor({
           <h3>
             <Bot size={18} /> 自訂功能節點
           </h3>
-          <p>用文字描述需要的功能，讓 Agent 建立並測試，保存後即可加入流程。</p>
         </div>
         <button
           type="button"
@@ -376,9 +375,6 @@ export default function CustomNodeEditor({
           rows={3}
           disabled={busy !== null}
         />
-        <p className="cf-hint">
-          目前流程與可用的試跑資料會自動提供給 Agent，建立後會自動測試。
-        </p>
         {!questions.length && (
           <StudioButton
             type="button"
@@ -395,16 +391,15 @@ export default function CustomNodeEditor({
             <p>{agentReply.explanation}</p>
             {previousBatchSaved && (
               <p className="cf-warning">
-                上一批已保存的節點仍留在畫布。這次交接只會使用新產生並保存的節點，請檢查畫布是否需要移除舊節點。
+                上一批已保存的節點仍在畫布，請確認是否移除。
               </p>
             )}
             <small>
-              {agentReply.provider} · {agentReply.model} ·{' '}
               {questions.length
                 ? '等待你補充需求'
                 : agentReply.passed
-                  ? '生成後測試通過'
-                  : '尚未通過測試，可以補充需求後請 Agent 修改'}
+                  ? '測試通過'
+                  : '尚未通過測試'}
             </small>
             {!!questions.length && (
               <div className="cf-fields">
@@ -507,9 +502,6 @@ export default function CustomNodeEditor({
                   </pre>
                 </details>
               )}
-            {agentReply.passed && (
-              <small>可逐一選擇並保存各節點；加入畫布後由你決定連線。</small>
-            )}
           </div>
         )}
       </div>
@@ -539,12 +531,10 @@ export default function CustomNodeEditor({
         </label>
         <details className="cf-advanced-editor">
           <summary>進階編輯（程式與資料）</summary>
-          <p className="cf-hint">
-            一般使用不需修改此區。你也可以在上方描述需求，請 Agent 協助調整。
-          </p>
           <label>
             Python 程式
             <textarea
+              title="run(payload, state, params) 回傳 outputs、state、events、metrics"
               className="cf-code cf-source"
               value={definition.code}
               onChange={(event) => {
@@ -555,12 +545,6 @@ export default function CustomNodeEditor({
               rows={14}
             />
           </label>
-          <p className="cf-hint">
-            <code>run(payload, state, params)</code> 回傳{' '}
-            <code>outputs、state、events、metrics</code>。state
-            每個執行工作、每個節點獨立；events 僅代表當次影格；metrics
-            是累積結果的快照。
-          </p>
           <details>
             <summary>輸入、參數與輸出 schema、初始狀態</summary>
             <label>
@@ -602,14 +586,10 @@ export default function CustomNodeEditor({
           </details>
           <details>
             <summary>連續影格測試</summary>
-            <p className="cf-hint">
-              每筆使用{' '}
-              {`{"payload": {...}, "expected": {"outputs": {...}, "events": [...], "metrics": {...}}}`}
-              ；expected 可只指定需要核對的欄位。案例依序執行並保留 state。
-            </p>
             <label>
               測試案例 JSON
               <textarea
+                title={`{"payload": {...}, "expected": {"outputs": {...}, "events": [...], "metrics": {...}}}`}
                 className="cf-code"
                 value={tests}
                 onChange={(event) => {
@@ -641,12 +621,8 @@ export default function CustomNodeEditor({
           </details>
         </details>
       </fieldset>
-      {runner && (
-        <p className={runner.ready ? 'cf-hint' : 'cf-warning'}>
-          {runner.ready
-            ? '節點執行環境已就緒'
-            : '節點執行環境尚未就緒，請聯絡系統管理員。'}
-        </p>
+      {runner && !runner.ready && (
+        <p className="cf-warning">節點執行環境尚未就緒</p>
       )}
       {testResult && (
         <output className={testResult.passed ? 'cf-success' : 'cf-error'}>

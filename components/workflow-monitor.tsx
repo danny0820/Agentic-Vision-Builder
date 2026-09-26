@@ -154,11 +154,11 @@ function Monitor({
       <header>
         <div>
           <h2>流程執行視圖</h2>
-          <p>
-            {relevant
-              ? `${relevant.kind === 'training' ? '訓練' : relevant.kind === 'calibration' ? '校準' : '檢測'}工作 · ${relevant.status === 'completed' ? '最近一次完成紀錄' : relevant.status === 'queued' ? '等待執行的流程' : relevant.status === 'running' ? '正在執行的流程' : '最近工作紀錄'}`
-              : '目前流程 · 點選步驟查看說明，執行時自動顯示進度'}
-          </p>
+          {relevant && (
+            <p>
+              {`${relevant.kind === 'training' ? '訓練' : relevant.kind === 'calibration' ? '校準' : '檢測'}工作 · ${relevant.status === 'completed' ? '最近一次完成紀錄' : relevant.status === 'queued' ? '等待執行的流程' : relevant.status === 'running' ? '正在執行的流程' : '最近工作紀錄'}`}
+            </p>
+          )}
         </div>
         <StudioButton className="secondary" onClick={onAdvanced}>
           進階編輯
@@ -240,11 +240,7 @@ function Monitor({
         )}
       </div>
       <footer>
-        {relevant ? (
-          <JobActivity job={relevant} />
-        ) : (
-          <p>尚未開始。由右側準備資料，或請 Agent 協助規劃。</p>
-        )}
+        {relevant ? <JobActivity job={relevant} /> : <p>尚未開始</p>}
         {chosen && (
           <p>
             {labels[chosen.data.kind]}
@@ -252,9 +248,6 @@ function Monitor({
               ? ` · ${output.shape.join(' × ')} · ${output.ms.toFixed(1)} ms`
               : ' · 尚無此步驟的影像輸出'}
           </p>
-        )}
-        {active && !preview && (
-          <p>訓練進度來自實際工作；影像輸出會在處理步驟完成後出現。</p>
         )}
         {relevant && (
           <StudioButton className="secondary" onClick={onResults}>

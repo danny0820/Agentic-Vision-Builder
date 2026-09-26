@@ -607,17 +607,17 @@ export default function LabelWorkbench({
                 variant="outline"
                 disabled={busy || (!dataset.labeled_count && !draft.reviewed)}
                 onClick={() => void download()}
+                title={
+                  dataset.mode === 'detection'
+                    ? 'YOLO TXT 與類別資訊，不含圖片'
+                    : dataset.mode === 'classification'
+                      ? 'CSV：原圖片路徑與分類類別，不含圖片'
+                      : 'CSV：原圖片路徑與正常／異常標籤'
+                }
               >
                 <Download />
                 下載標註檔案
               </Button>
-              <small>
-                {dataset.mode === 'detection'
-                  ? 'YOLO TXT 與類別資訊，不含圖片'
-                  : dataset.mode === 'classification'
-                    ? 'CSV：原圖片路徑與分類類別，不含圖片'
-                    : 'CSV：原圖片路徑與正常／異常標籤'}
-              </small>
               <Button
                 variant="ghost"
                 disabled={busy}
@@ -686,7 +686,6 @@ export default function LabelWorkbench({
             ) : (
               <div className="label-empty">
                 <ImagePlus size={36} />
-                <p>上傳圖片或資料集開始標註</p>
                 <Button
                   disabled={busy}
                   onClick={() => imageInput.current?.click()}
@@ -880,7 +879,6 @@ export default function LabelWorkbench({
                 <h2>
                   圖片類別 <span>{dataset.classes.length} 類</span>
                 </h2>
-                <p className="label-muted">點選類別即保存，並切換下一張。</p>
                 <fieldset className="label-class-buttons" aria-label="快速分類">
                   {dataset.classes.map((name, classId) => (
                     <Button
@@ -937,7 +935,6 @@ export default function LabelWorkbench({
             ) : (
               <div className="label-control-section label-binary-controls">
                 <h2>這張圖片是？</h2>
-                <p className="label-muted">選擇後會保存，並切換下一張。</p>
                 <Button
                   className="label-normal"
                   disabled={busy || !current}
@@ -1006,9 +1003,6 @@ export default function LabelWorkbench({
         <DialogContent className="label-dialog">
           <DialogHeader>
             <DialogTitle>新增標註資料集</DialogTitle>
-            <DialogDescription>
-              選擇標註方式，圖片會保存在這個獨立資料集中。
-            </DialogDescription>
           </DialogHeader>
           {error && (
             <p className="label-dialog-error" role="alert">
@@ -1091,10 +1085,6 @@ export default function LabelWorkbench({
                     </label>
                   ))}
                 </div>
-                <p className="label-muted">
-                  每個類別會成為一個快速分類按鈕，下載時匯出圖片與類別的 CSV
-                  對照表。
-                </p>
               </fieldset>
             )}
             <DialogFooter>

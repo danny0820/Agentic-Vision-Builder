@@ -33,9 +33,6 @@ export default function ClassificationRuleFields({
   return (
     <section className="cf-classification-rules" aria-label="產品分類規則">
       <h4>產品分類與分流</h4>
-      <p className="cf-hint">
-        設定每種產品的分流名稱與最低信心。未啟用或信心不足的產品會標示為「待確認」。
-      </p>
       <label>
         預設信心門檻（%）
         <input
@@ -70,14 +67,10 @@ export default function ClassificationRuleFields({
           使用模型類別
         </button>
       ) : (
-        <p className="cf-hint">
-          請先連接分類模型並選擇模型，這裡會列出該模型的產品類別。
-        </p>
+        <p className="cf-hint">尚未選擇分類模型</p>
       )}
       {classNames.length > 0 && !Object.keys(routes).length && (
-        <p className="cf-warning">
-          尚未啟用分類分流，可按「使用模型類別」一次帶入。
-        </p>
+        <p className="cf-warning">尚未啟用分類分流</p>
       )}
       {labels.map((label) => {
         const enabled = Object.hasOwn(routes, label);

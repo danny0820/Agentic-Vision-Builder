@@ -398,13 +398,13 @@
   margin: 0;
   font-size: 15px;
 }
-.agent-fullscreen .agent-tool-header h2::before {
-  content: '';
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--amber-fill);
-  box-shadow: 0 0 10px var(--glow);
+.agent-fullscreen .agent-tool-header h2 svg {
+  box-sizing: content-box;
+  padding: 6px;
+  border: 1px solid var(--gold-line);
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--champagne);
 }
 .agent-fullscreen .agent-tool-header p {
   margin: 4px 0 0;
@@ -445,10 +445,130 @@
   font-weight: 500;
 }
 .agent-fullscreen .agent-tool-toolbar button svg {
-  transition: transform var(--motion-standard) var(--ease-out);
+  color: var(--muted-foreground);
+  transition:
+    color var(--motion-fast),
+    transform var(--motion-standard) var(--ease-spring);
 }
 .agent-fullscreen .agent-tool-toolbar button[aria-expanded='true'] svg {
-  transform: rotate(180deg);
+  color: var(--champagne);
+  transform: scale(1.1);
+}
+
+/* Project overview: stats and the numbered path through the workstation. */
+.agent-panel-empty {
+  margin: 0;
+  padding: 28px 20px;
+  color: var(--muted-foreground);
+  text-align: center;
+}
+.agent-project-summary h3 {
+  font-family: var(--font-display);
+}
+.agent-project-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 14px 0 18px;
+}
+.agent-project-stats > div {
+  padding: 12px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--surface-inset);
+}
+.agent-project-stats dt {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.agent-project-stats dd {
+  margin: 4px 0 0;
+  color: var(--foreground);
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.agent-project-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.agent-project-step {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 52px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface-control);
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  transition:
+    transform var(--motion-standard) var(--ease-out),
+    border-color var(--motion-fast),
+    background-color var(--motion-fast);
+}
+.agent-project-step:not(:disabled):hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--champagne) 45%, var(--line-strong));
+  background: var(--surface-control-hover);
+}
+.agent-project-step > svg:not(:last-child) {
+  color: var(--champagne);
+}
+.agent-project-step > span:nth-of-type(2) {
+  flex: 1;
+  min-width: 0;
+}
+.agent-project-step > svg:last-child {
+  color: var(--faint-foreground);
+  transition: transform var(--motion-standard) var(--ease-spring);
+}
+.agent-project-step:not(:disabled):hover > svg:last-child {
+  transform: translateX(3px);
+  color: var(--champagne);
+}
+.agent-project-step-index {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  color: var(--muted-foreground);
+  font-family: var(--font-display);
+  font-size: 12px;
+}
+.agent-project-step[data-next] {
+  border-color: color-mix(in srgb, var(--champagne) 50%, transparent);
+  background: var(--accent);
+}
+.agent-project-step[data-next] .agent-project-step-index {
+  border-color: var(--gold-line);
+  color: var(--champagne);
+}
+.agent-project-step-badge {
+  position: absolute;
+  top: -9px;
+  right: 10px;
+  padding: 0 8px;
+  border: 1px solid var(--gold-line);
+  border-radius: 999px;
+  background: var(--surface-panel);
+  color: var(--champagne);
+  font-size: 10.5px;
+  font-weight: 600;
+  animation: float-in 360ms var(--ease-spring) both;
 }
 
 /* Floating composer capsule. */
@@ -493,19 +613,18 @@
 .agent-fullscreen .agent-composer-field textarea:focus-visible {
   box-shadow: none;
 }
-/* In the capsule the thinking ring wraps the whole composer. */
-.agent-fullscreen .agent-composer-field[data-thinking='true']::before,
-.agent-fullscreen .agent-composer-field[data-thinking='true']::after {
+/* While thinking, only the capsule border animates; its inside stays calm. */
+.agent-fullscreen .agent-composer-field[data-thinking='true']::before {
   display: none;
 }
 .agent-fullscreen
-  .agent-composer-row:has(.agent-composer-field[data-thinking='true'])::before,
-.agent-fullscreen
-  .agent-composer-row:has(.agent-composer-field[data-thinking='true'])::after {
+  .agent-composer-row:has(.agent-composer-field[data-thinking='true'])::before {
   content: '';
   position: absolute;
-  inset: -2px;
-  border-radius: 24px;
+  z-index: 2;
+  inset: -1px;
+  padding: 1.5px;
+  border-radius: 22px;
   pointer-events: none;
   background: conic-gradient(
     from var(--orbit-angle),
@@ -518,33 +637,17 @@
     var(--amber-bright) 265deg,
     transparent 305deg
   );
-  animation: orbit 2.8s linear infinite;
-}
-.agent-fullscreen
-  .agent-composer-row:has(.agent-composer-field[data-thinking='true'])::before {
-  z-index: 2;
-  padding: 2px;
   mask:
     linear-gradient(#fff 0 0) content-box,
     linear-gradient(#fff 0 0);
   mask-composite: exclude;
-}
-.agent-fullscreen
-  .agent-composer-row:has(.agent-composer-field[data-thinking='true'])::after {
-  z-index: -1;
-  filter: blur(14px);
-  opacity: 0.45;
+  animation: orbit 2.8s linear infinite;
 }
 .agent-fullscreen .agent-generate {
   flex-basis: 44px;
   width: 44px;
   min-height: 44px;
   border-radius: 15px;
-}
-.agent-fullscreen .agent-composer-hint {
-  margin-top: -2px;
-  font-size: 10.5px;
-  letter-spacing: 0.04em;
 }
 
 @media (max-width: 680px) {
@@ -590,6 +693,15 @@
   .agent-fullscreen .agent-chat-message.user {
     max-width: 90%;
   }
+  .agent-project-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .agent-plan-card {
+    flex-wrap: wrap;
+  }
+  .agent-question-answers {
+    padding-left: 0;
+  }
   .agent-header-actions {
     flex-wrap: wrap;
     justify-content: flex-end;
@@ -600,11 +712,7 @@
   .agent-fullscreen
     .agent-composer-row:has(
       .agent-composer-field[data-thinking='true']
-    )::before,
-  .agent-fullscreen
-    .agent-composer-row:has(
-      .agent-composer-field[data-thinking='true']
-    )::after {
+    )::before {
     animation: none;
   }
 }
