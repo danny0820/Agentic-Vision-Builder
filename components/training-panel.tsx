@@ -51,7 +51,8 @@ export type TrainingPanelHandle = {
   run: (action: TrainingNodeAction) => void;
 };
 
-type Props = {
+export type TrainingPanelProps = {
+  guided?: boolean;
   ref?: Ref<TrainingPanelHandle>;
   selectedKind: Kind | null;
   previewNodeId?: string | null;
@@ -76,7 +77,7 @@ type Props = {
   onBusyChange: (busy: boolean) => void;
 };
 
-export default function TrainingPanel({ ref, ...props }: Props) {
+export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
   const { project, artifacts, job, selectedKind } = props;
   const selectedAction = selectedKind ? trainingNodeAction(selectedKind) : null;
   const supervisedTraining =
@@ -149,15 +150,21 @@ export default function TrainingPanel({ ref, ...props }: Props) {
   const completedTraining = useRef<string | null>(
     job?.kind === 'training' && job.status === 'completed' ? job.id : null,
   );
+  const maxSize = project.method === 'patchcore' ? 512 : 1024;
   const trainingIssue =
-    project.method === 'patchcore'
-      ? patchcoreTrainingIssue(project.image_sets.train)
-      : !config.dataset_path.trim() &&
-          !(project.method === 'classifier' && config.dataset_id)
-        ? project.method === 'classifier'
-          ? '請先在訓練資料節點上傳分類資料夾、Label CSV＋原圖片，或 JSON 資料集。'
-          : '請先在訓練資料節點上傳圖片與 label 標註資料夾。'
-        : null;
+    !Number.isInteger(config.size) ||
+    config.size % 32 !== 0 ||
+    config.size < 64 ||
+    config.size > maxSize
+      ? `輸入尺寸必須是 64 到 ${maxSize} 的 32 倍數。`
+      : project.method === 'patchcore'
+        ? patchcoreTrainingIssue(project.image_sets.train)
+        : !config.dataset_path.trim() &&
+            !(project.method === 'classifier' && config.dataset_id)
+          ? project.method === 'classifier'
+            ? '請先在訓練資料節點上傳分類資料夾、Label CSV＋原圖片，或 JSON 資料集。'
+            : '請先在訓練資料節點上傳圖片與 label 標註資料夾。'
+          : null;
   const [threshold, setThreshold] = useState(initialDefaults.threshold);
   const [pixelThreshold, setPixelThreshold] = useState(
     initialDefaults.pixel_threshold,
@@ -344,7 +351,9 @@ export default function TrainingPanel({ ref, ...props }: Props) {
       },
     );
     await props.onRefresh();
-    setNotice(`版本「${version.name}」已保存。切換 Inference 選用此版本。`);
+    setNotice(
+      `版本「${version.name}」已保存，可前往圖片測試或請 Agent 建立應用。`,
+    );
   }
 
   useImperativeHandle(ref, () => ({
@@ -468,9 +477,37 @@ export default function TrainingPanel({ ref, ...props }: Props) {
   // Keep job state and the imperative runner alive as the node selection changes.
   if (!showDataset && !showTraining && !selectedAction) return null;
 
+  const calibrationPreview = (
+    <CalibrationPreview
+      initialExpanded
+      key={`${artifact?.id}:${calibrationJobId}`}
+      images={previewImages}
+      selectedId={previewImageId}
+      onSelect={setSelectedImage}
+      method={project.method}
+      jobId={calibrationJobId}
+      ready={!!completedCalibration}
+      disabled={locked}
+      threshold={threshold}
+      pixelThreshold={pixelThreshold}
+      minArea={minArea}
+      confidence={confidence}
+      onConfidence={setConfidence}
+      onThreshold={setThreshold}
+      onClose={() => props.onPreviewClose?.()}
+    />
+  );
   return (
-    <section className="training-panel" aria-label="節點設定">
+    <section
+      className="training-panel"
+      aria-label={props.guided ? '引導操作' : '節點設定'}
+    >
+      {props.guided &&
+        selectedKind === 'validation' &&
+        props.previewOpen &&
+        calibrationPreview}
       {selectedKind === 'validation' &&
+        !props.guided &&
         props.previewOpen &&
         props.previewNodeId && (
           <NodeOutputAnchor nodeId={props.previewNodeId} constrain>
@@ -557,7 +594,7 @@ export default function TrainingPanel({ ref, ...props }: Props) {
                 dataset_path: '',
               });
               setNotice(
-                `已匯入 ${Object.keys(dataset.classes).length} 類、${dataset.image_count} 張圖片。`,
+                `已匯入 ${Object.keys(dataset.classes).length} 類、${dataset.image_count} 張圖片。${dataset.split_source === 'folders' ? `沿用原訓練／驗證切分，另保留 ${dataset.excluded_test_images ?? 0} 張測試圖片。` : ''}`,
               );
             })
           }
@@ -587,151 +624,161 @@ export default function TrainingPanel({ ref, ...props }: Props) {
           title={selectedKind === 'coreset' ? '抽樣設定' : '訓練設定'}
         >
           {trainingIssue && <p className="notice">{trainingIssue}</p>}
-          {showFeatureSettings && (
-            <label>
-              本機初始權重路徑
-              <input
-                value={config.model_path}
-                disabled={locked}
-                onChange={(e) => update('model_path', e.target.value)}
-                placeholder="留空使用本機已設定的模型"
-              />
-            </label>
+          {props.guided && (
+            <p className="muted">
+              使用目前流程的訓練設定與本機
+              GPU。開始後可在工作台查看進度；需要時再展開進階設定。
+            </p>
           )}
-          <div className="training-fields">
-            {showFeatureSettings && (
-              <>
-                <label>
-                  輸入尺寸
-                  <input
-                    type="number"
-                    min="64"
-                    max="1024"
-                    step="32"
-                    value={config.size}
-                    disabled={locked}
-                    onChange={(e) => update('size', Number(e.target.value))}
-                  />
-                </label>
-                <label htmlFor="training-device">
-                  運算裝置
-                  <Choice
-                    id="training-device"
-                    value={config.device}
-                    disabled={locked}
-                    label="訓練運算裝置"
-                    onChange={(v) => update('device', v)}
-                    options={[
-                      {
-                        value: config.device.startsWith('cuda:')
-                          ? config.device
-                          : 'cuda',
-                        label: 'GPU（此工作站固定使用）',
-                      },
-                    ]}
-                  />
-                </label>
-              </>
-            )}
-            {showCoresetSettings && (
-              <>
-                <label>
-                  Coreset 比例
-                  <input
-                    type="number"
-                    min="0.001"
-                    max="1"
-                    step="0.01"
-                    value={config.coreset_ratio}
-                    disabled={locked}
-                    onChange={(e) =>
-                      update('coreset_ratio', Number(e.target.value))
-                    }
-                  />
-                </label>
-                <label>
-                  記憶庫向量上限
-                  <input
-                    type="number"
-                    min="1"
-                    max="50000"
-                    step="100"
-                    value={config.max_vectors}
-                    disabled={locked}
-                    onChange={(e) =>
-                      update('max_vectors', Number(e.target.value))
-                    }
-                  />
-                </label>
-              </>
-            )}
+          <CollapsibleSection title="進階訓練設定" defaultOpen={!props.guided}>
             {showFeatureSettings && (
               <label>
-                Batch size
+                本機初始權重路徑
                 <input
-                  type="number"
-                  min="1"
-                  max="256"
-                  value={config.batch}
+                  value={config.model_path}
                   disabled={locked}
-                  onChange={(e) => update('batch', Number(e.target.value))}
+                  onChange={(e) => update('model_path', e.target.value)}
+                  placeholder="留空使用本機已設定的模型"
                 />
               </label>
             )}
-            {supervisedTraining && (
-              <>
+            <div className="training-fields">
+              {showFeatureSettings && (
+                <>
+                  <label>
+                    輸入尺寸
+                    <input
+                      type="number"
+                      min="64"
+                      max={maxSize}
+                      step="32"
+                      value={config.size}
+                      disabled={locked}
+                      onChange={(e) => update('size', Number(e.target.value))}
+                    />
+                  </label>
+                  <label htmlFor="training-device">
+                    運算裝置
+                    <Choice
+                      id="training-device"
+                      value={config.device}
+                      disabled={locked}
+                      label="訓練運算裝置"
+                      onChange={(v) => update('device', v)}
+                      options={[
+                        {
+                          value: config.device.startsWith('cuda:')
+                            ? config.device
+                            : 'cuda',
+                          label: 'GPU（此工作站固定使用）',
+                        },
+                      ]}
+                    />
+                  </label>
+                </>
+              )}
+              {showCoresetSettings && (
+                <>
+                  <label>
+                    Coreset 比例
+                    <input
+                      type="number"
+                      min="0.001"
+                      max="1"
+                      step="0.01"
+                      value={config.coreset_ratio}
+                      disabled={locked}
+                      onChange={(e) =>
+                        update('coreset_ratio', Number(e.target.value))
+                      }
+                    />
+                  </label>
+                  <label>
+                    記憶庫向量上限
+                    <input
+                      type="number"
+                      min="1"
+                      max="50000"
+                      step="100"
+                      value={config.max_vectors}
+                      disabled={locked}
+                      onChange={(e) =>
+                        update('max_vectors', Number(e.target.value))
+                      }
+                    />
+                  </label>
+                </>
+              )}
+              {showFeatureSettings && (
                 <label>
-                  Epochs
+                  Batch size
                   <input
                     type="number"
                     min="1"
-                    max="1000"
-                    value={config.epochs}
+                    max="256"
+                    value={config.batch}
                     disabled={locked}
-                    onChange={(e) => update('epochs', Number(e.target.value))}
+                    onChange={(e) => update('batch', Number(e.target.value))}
                   />
                 </label>
+              )}
+              {supervisedTraining && (
+                <>
+                  <label>
+                    Epochs
+                    <input
+                      type="number"
+                      min="1"
+                      max="1000"
+                      value={config.epochs}
+                      disabled={locked}
+                      onChange={(e) => update('epochs', Number(e.target.value))}
+                    />
+                  </label>
+                  <label>
+                    Learning rate
+                    <input
+                      type="number"
+                      min="0.000001"
+                      max="1"
+                      step="0.0001"
+                      value={config.learning_rate}
+                      disabled={locked}
+                      onChange={(e) =>
+                        update('learning_rate', Number(e.target.value))
+                      }
+                    />
+                  </label>
+                  <label>
+                    Early stopping patience
+                    <input
+                      type="number"
+                      min="0"
+                      max="1000"
+                      value={config.patience}
+                      disabled={locked}
+                      onChange={(e) =>
+                        update('patience', Number(e.target.value))
+                      }
+                    />
+                  </label>
+                </>
+              )}
+              {(showCoresetSettings || supervisedTraining) && (
                 <label>
-                  Learning rate
-                  <input
-                    type="number"
-                    min="0.000001"
-                    max="1"
-                    step="0.0001"
-                    value={config.learning_rate}
-                    disabled={locked}
-                    onChange={(e) =>
-                      update('learning_rate', Number(e.target.value))
-                    }
-                  />
-                </label>
-                <label>
-                  Early stopping patience
+                  隨機種子
                   <input
                     type="number"
                     min="0"
-                    max="1000"
-                    value={config.patience}
+                    step="1"
+                    value={config.seed}
                     disabled={locked}
-                    onChange={(e) => update('patience', Number(e.target.value))}
+                    onChange={(e) => update('seed', Number(e.target.value))}
                   />
                 </label>
-              </>
-            )}
-            {(showCoresetSettings || supervisedTraining) && (
-              <label>
-                隨機種子
-                <input
-                  type="number"
-                  min="0"
-                  step="1"
-                  value={config.seed}
-                  disabled={locked}
-                  onChange={(e) => update('seed', Number(e.target.value))}
-                />
-              </label>
-            )}
-          </div>
+              )}
+            </div>
+          </CollapsibleSection>
           <StudioButton
             className="primary full"
             disabled={locked || !!trainingIssue}
@@ -739,10 +786,10 @@ export default function TrainingPanel({ ref, ...props }: Props) {
           >
             <Play size={16} />
             {project.method === 'patchcore'
-              ? '開始建立 Memory Bank'
+              ? '開始學習正常外觀'
               : '開始本機訓練'}
           </StudioButton>
-          {supervisedTraining && (
+          {supervisedTraining && !props.guided && (
             <StudioButton
               className="secondary full"
               disabled={locked || !config.model_path.trim()}
@@ -956,7 +1003,7 @@ export default function TrainingPanel({ ref, ...props }: Props) {
             disabled={locked}
             onClick={props.onInference}
           >
-            切換至 Inference 檢測
+            前往圖片測試
           </StudioButton>
         </CollapsibleSection>
       )}

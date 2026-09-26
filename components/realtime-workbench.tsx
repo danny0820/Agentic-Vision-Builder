@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Pencil,
@@ -14,11 +14,15 @@ import {
 import { api, type Project } from '@/lib/inspection';
 import {
   errorText,
+  pipelineLabels,
   type FramePayload,
   type Pipeline,
   type RealtimeSession,
 } from '@/lib/custom-flow';
 import StudioButton from '@/components/studio-button';
+import AgentActivity from '@/components/agent-activity';
+import { realtimeActivity, type Activity } from '@/lib/agent-activity';
+import type { RealtimePreviewFrame } from '@/components/realtime-preview';
 
 const isActive = (session: RealtimeSession | null) =>
   Boolean(
@@ -27,16 +31,6 @@ const isActive = (session: RealtimeSession | null) =>
       session.status,
     ),
   );
-const statusLabel: Record<string, string> = {
-  queued: '等待啟動',
-  starting: '啟動中',
-  warming: '模型準備中',
-  running: '檢測中',
-  stopping: '停止中',
-  stopped: '已停止',
-  completed: '影片播放完畢',
-  failed: '執行失敗',
-};
 
 type RealtimeVideo = {
   id: string;
@@ -97,15 +91,23 @@ function RealtimePanel({
   onEditPipeline,
   pipelineRevision = 0,
   onPipelinesChanged,
+  selectionRequest,
+  onSessionChange,
+  onActivityChange,
+  onPreviewChange,
 }: {
   project: Project | null;
   onEditPipeline?: (id: string) => void;
   pipelineRevision?: number;
   onPipelinesChanged?: () => void;
+  selectionRequest?: { projectId: string; id: string } | null;
+  onSessionChange?: (session: RealtimeSession | null) => void;
+  onActivityChange?: (projectId: string, activity: Activity | null) => void;
+  onPreviewChange?: (preview: RealtimePreviewFrame | null) => void;
 }) {
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
   const [pipelineId, setPipelineId] = useState('');
-  const [sourceKind, setSourceKind] = useState<'camera' | 'video'>('camera');
+  const [sourceKind, setSourceKind] = useState<'camera' | 'video'>('video');
   const [cameraDriver, setCameraDriver] = useState<'flir' | 'usb'>('flir');
   const [cameraIndex, setCameraIndex] = useState(0);
   const [videos, setVideos] = useState<RealtimeVideo[]>([]);
@@ -116,6 +118,7 @@ function RealtimePanel({
     url: string;
     payload: FramePayload;
     receivedAt: number;
+    preview: RealtimePreviewFrame;
   } | null>(null);
   const imageUrl = useRef<string | null>(null);
   const [busy, setBusy] = useState<
@@ -132,6 +135,61 @@ function RealtimePanel({
   const eventHistory = session?.event_history ?? [];
   const showResults = Boolean(display || eventHistory.length);
   const projectId = project?.id;
+  const [initialized, setInitialized] = useState(false);
+  const [handledSelection, setHandledSelection] = useState('');
+  const pendingSelection =
+    selectionRequest?.projectId === projectId &&
+    selectionRequest?.id !== handledSelection;
+  const operationActivity = useMemo<Activity | null>(() => {
+    const operations = {
+      load: '讀取應用流程',
+      start: '提交檢測工作',
+      stop: '提交停止要求',
+      upload: '上傳並驗證影片',
+      link: '驗證本機影片',
+      delete: '刪除保存項目',
+    };
+    if (busy)
+      return {
+        scope: '專案操作',
+        phase: busy,
+        label: operations[busy],
+        tone: 'working',
+      };
+    if (error)
+      return {
+        scope: '專案操作',
+        phase: 'error',
+        label: '影片工作需要處理',
+        detail: error,
+        tone: 'error',
+      };
+    if (!initialized)
+      return {
+        scope: '專案操作',
+        phase: 'loading',
+        label: '讀取影片工作狀態',
+        tone: 'working',
+      };
+    if (pendingSelection)
+      return {
+        scope: '專案操作',
+        phase: 'selecting_application',
+        label: active ? '等待目前檢測停止後選用新應用' : '選用剛保存的應用版本',
+        tone: active ? 'idle' : 'working',
+      };
+    return null;
+  }, [active, busy, error, initialized, pendingSelection]);
+
+  useEffect(() => {
+    onSessionChange?.(session);
+  }, [onSessionChange, session]);
+  useEffect(() => {
+    onPreviewChange?.(display?.preview ?? null);
+  }, [display, onPreviewChange]);
+  useEffect(() => {
+    if (projectId) onActivityChange?.(projectId, operationActivity);
+  }, [onActivityChange, operationActivity, projectId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -157,6 +215,7 @@ function RealtimePanel({
       ),
     ]).then(([flows, sessions, savedVideos]) => {
       if (controller.signal.aborted) return;
+      setInitialized(true);
       if (flows.status === 'fulfilled') {
         setPipelines(flows.value);
         setPipelineId(flows.value[0]?.id ?? '');
@@ -209,6 +268,32 @@ function RealtimePanel({
   }, [projectId]);
 
   useEffect(() => {
+    if (!initialized || !pendingSelection || !selectionRequest || active)
+      return;
+    const controller = new AbortController();
+    void api<Pipeline[]>(
+      `/projects/${projectId}/pipelines`,
+      'GET',
+      undefined,
+      controller.signal,
+    )
+      .then((saved) => {
+        if (controller.signal.aborted) return;
+        if (!saved.some((item) => item.id === selectionRequest.id))
+          throw Error('找不到剛保存的應用版本，請重新載入。');
+        setHandledSelection(selectionRequest.id);
+        setPipelines(saved);
+        setPipelineId(selectionRequest.id);
+        setSession(null);
+        setDisplay(null);
+      })
+      .catch((reason: unknown) => {
+        if (!controller.signal.aborted) setError(errorText(reason));
+      });
+    return () => controller.abort();
+  }, [active, initialized, pendingSelection, projectId, selectionRequest]);
+
+  useEffect(() => {
     if (seenPipelineRevision.current === pipelineRevision) return;
     seenPipelineRevision.current = pipelineRevision;
     if (!projectId) return;
@@ -252,10 +337,18 @@ function RealtimePanel({
             const url = URL.createObjectURL(blob);
             const prior = imageUrl.current;
             imageUrl.current = url;
+            const receivedAt = Date.now();
             setDisplay({
               url,
               payload: latest.last_result,
-              receivedAt: Date.now(),
+              receivedAt,
+              preview: {
+                projectId: latest.project_id,
+                sessionId: latest.id,
+                frameId: latest.last_result.frame.frame_id,
+                blob,
+                receivedAt,
+              },
             });
             shownFrame = latest.frame_id;
             if (prior) URL.revokeObjectURL(prior);
@@ -293,7 +386,14 @@ function RealtimePanel({
     try {
       const saved = await api<Pipeline[]>(`/projects/${project.id}/pipelines`);
       setPipelines(saved);
-      if (!saved.some((item) => item.id === pipelineId))
+      if (pendingSelection && selectionRequest && !active) {
+        if (!saved.some((item) => item.id === selectionRequest.id))
+          throw Error('找不到剛保存的應用版本，請確認該版本仍存在後重新載入。');
+        setPipelineId(selectionRequest.id);
+        setHandledSelection(selectionRequest.id);
+        setSession(null);
+        setDisplay(null);
+      } else if (!saved.some((item) => item.id === pipelineId))
         setPipelineId(saved[0]?.id ?? '');
     } catch (reason) {
       setError(errorText(reason));
@@ -606,6 +706,7 @@ function RealtimePanel({
               active ||
               busy !== null ||
               !pipelineId ||
+              pendingSelection ||
               (sourceKind === 'video' && !video)
             }
           >
@@ -635,11 +736,17 @@ function RealtimePanel({
           檢測已中止：{session.error}。下方保留最後成功結果。
         </p>
       )}
+      {pendingSelection && (
+        <p className="cf-hint">
+          {active
+            ? '新應用已保存。請先停止目前檢測，系統會接著選用新版本。'
+            : '正在選用剛保存的應用版本…'}
+        </p>
+      )}
+      {session && <AgentActivity activity={realtimeActivity(session)} />}
+      {operationActivity && <AgentActivity activity={operationActivity} />}
       {session && (
         <output className="cf-row cf-wrap cf-session-status">
-          <strong className={active ? 'cf-live' : ''}>
-            {statusLabel[session.status] ?? session.status}
-          </strong>
           <span>處理 {session.processed_frames} 幀</span>
           <span>丟棄 {session.dropped_frames} 幀</span>
           {display?.payload.node_timings_ms && (
@@ -652,6 +759,15 @@ function RealtimePanel({
             </span>
           )}
           <span>執行 {Math.round(session.elapsed_ms / 1000)} 秒</span>
+          {session.elapsed_ms > 0 && (
+            <span>
+              平均處理{' '}
+              {((session.processed_frames * 1000) / session.elapsed_ms).toFixed(
+                1,
+              )}{' '}
+              幀／秒（含啟動時間）
+            </span>
+          )}
         </output>
       )}
       <div
@@ -741,6 +857,37 @@ function RealtimePanel({
           </aside>
         )}
       </div>
+      <section aria-label="影片流程執行紀錄">
+        <h3>影片流程執行紀錄</h3>
+        <p className="cf-hint">
+          {display
+            ? `影格 #${display.payload.frame.frame_id} 的已完成步驟與耗時`
+            : '開始檢測後，每張影格的實際執行結果會更新在這裡。'}
+        </p>
+        <div className="cf-execution-chain">
+          {pipelines
+            .find((item) => item.id === (session?.pipeline_id ?? pipelineId))
+            ?.nodes.map((node, index) => {
+              const duration = display?.payload.node_timings_ms?.[node.id];
+              return (
+                <div
+                  key={node.id}
+                  className={duration === undefined ? '' : 'executed'}
+                >
+                  <strong>
+                    {index + 1}.{' '}
+                    {node.data.label ?? pipelineLabels[node.data.kind]}
+                  </strong>
+                  <small>
+                    {duration === undefined
+                      ? '等待影格結果'
+                      : `已完成 · ${duration.toFixed(1)} ms`}
+                  </small>
+                </div>
+              );
+            })}
+        </div>
+      </section>
     </section>
   );
 }
@@ -750,11 +897,19 @@ export default function RealtimeWorkbench({
   onEditPipeline,
   pipelineRevision,
   onPipelinesChanged,
+  selectionRequest,
+  onSessionChange,
+  onActivityChange,
+  onPreviewChange,
 }: {
   project: Project | null;
   onEditPipeline?: (id: string) => void;
   pipelineRevision?: number;
   onPipelinesChanged?: () => void;
+  selectionRequest?: { projectId: string; id: string } | null;
+  onSessionChange?: (session: RealtimeSession | null) => void;
+  onActivityChange?: (projectId: string, activity: Activity | null) => void;
+  onPreviewChange?: (preview: RealtimePreviewFrame | null) => void;
 }) {
   return (
     <RealtimePanel
@@ -763,6 +918,10 @@ export default function RealtimeWorkbench({
       onEditPipeline={onEditPipeline}
       pipelineRevision={pipelineRevision}
       onPipelinesChanged={onPipelinesChanged}
+      selectionRequest={selectionRequest}
+      onSessionChange={onSessionChange}
+      onActivityChange={onActivityChange}
+      onPreviewChange={onPreviewChange}
     />
   );
 }

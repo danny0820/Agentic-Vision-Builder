@@ -26,7 +26,7 @@ sudo apt-get install bubblewrap python3.12 libseccomp2
 
 Worker 使用非 root UID 65534，僅掛載唯讀的 Python 標準函式庫、動態連結程式庫及 worker 程式；不掛載專案、使用者家目錄、資料集、憑證或 `/etc`。`/proc` 為空目錄，網路與程序 namespace 獨立，seccomp 禁止建立程序、網路 socket、切換 namespace 和掛載檔案系統。第三方套件不在 worker 內；模型、相機與裁切由既有內建節點處理，程式透過 JSON 取得結果。
 
-每次呼叫預設最多 2 秒，包含通訊等待；逾時會終止整個 worker。記憶體上限 256 MiB、程式上限 64 KiB、單次請求／回覆上限 1 MiB、`state` 與 `metrics` 各 64 KiB、每次最多 512 個事件。寫入檔案與建立子程序不被允許。發生錯誤時不提交狀態，流程需重新啟動；重新啟動後使用新的 session 狀態。
+每次呼叫預設最多 2 秒，包含通訊等待；逾時會終止整個 worker。記憶體上限 256 MiB、程式上限 64 KiB、單次請求／回覆上限 4 MiB、`state` 與 `metrics` 各 1 MiB、每次最多 512 個事件。計數節點同時受 `max_keys` 與 JSON 位元組上限約束；超限會明示失敗，不移除舊身份以繼續計數。寫入檔案與建立子程序不被允許。發生錯誤時不提交狀態，流程需重新啟動；重新啟動後使用新的 session 狀態。
 
 程式介面如下，可自由使用條件、迴圈與輔助函式：
 

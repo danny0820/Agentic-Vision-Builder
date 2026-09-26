@@ -448,7 +448,7 @@ _圖 12：2026-09-22 真實瀏覽器載入的 `classified-contact-count` 保存�
 
 保存 Application 時，系統驗證節點與連線，固定模型產物、自訂節點版本和參數快照。模型或定義與快照不符時拒絕執行，避免同名流程在不知情下使用不同邏輯。
 
-自訂 Python 在 Windows 透過原生 LPAC AppContainer 與 Job Object、在 Linux 透過 bubblewrap 與 seccomp 隔離執行。Worker 僅提供受限的標準函式庫環境，保護專案、資料或 `.env`，禁止網路連線、檔案寫入與建立子程序。預設單次呼叫 2 秒、worker 記憶體 256 MiB、state／metrics 各 64 KiB、訊息 1 MiB。隔離不可用時回報錯誤，不退回 API 主程序執行；平台差異見 [執行環境文件](custom-node-runner.md)。
+自訂 Python 在 Windows 透過原生 LPAC AppContainer 與 Job Object、在 Linux 透過 bubblewrap 與 seccomp 隔離執行。Worker 僅提供受限的標準函式庫環境，保護專案、資料或 `.env`，禁止網路連線、檔案寫入與建立子程序。預設單次呼叫 2 秒、worker 記憶體 256 MiB、state／metrics 各 1 MiB、訊息 4 MiB。隔離不可用時回報錯誤，不退回 API 主程序執行；平台差異見 [執行環境文件](custom-node-runner.md)。
 
 每一影格全部成功後才提交狀態與結果；逾時、模型失敗或不合法回傳會停止 Session，保留最後成功畫面並標示非即時狀態。相同影格 ID 的重送不會重複執行節點。詳細限制見[自訂節點與即時檢測指南](custom-nodes-and-realtime.md)及[runner 設計](custom-node-runner.md)。
 

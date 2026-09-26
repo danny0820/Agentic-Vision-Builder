@@ -23,6 +23,7 @@ export function applicationContext(draft: ApplicationDraft) {
         kind: data.kind,
         label: data.label,
         artifact_id: data.artifact_id,
+        version_id: data.version_id,
         definition_id: data.definition_id,
         definition_version: data.definition_version,
         params: data.params,

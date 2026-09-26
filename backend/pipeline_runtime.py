@@ -13,12 +13,71 @@ import uuid
 import cv2
 import numpy as np
 
-from . import supervised
+from . import supervised, vision
+from .contracts import Project, validate_flow
 
 KINDS = {'input', 'detection_roi', 'detector', 'tracker', 'object_crop', 'preprocess',
          'classifier', 'custom_logic', 'result'}
 MAX_OBJECTS = 500
 MAX_STATE_BYTES = 4 * 1024 * 1024
+NATIVE_PARAMS = {
+    'input': set(), 'result': set(), 'classifier': set(),
+    'detection_roi': {'roi'}, 'detector': {'confidence', 'iou', 'class_agnostic_nms'},
+    'tracker': {'max_missed', 'iou_threshold', 'max_distance', 'class_agnostic'},
+    'object_crop': {'padding'}, 'preprocess': {'size'},
+}
+
+
+def capabilities(definition):
+    """Shared capability contract, including legacy purpose-only definitions."""
+    purpose = definition.get('purpose', definition.get('generation_purpose', 'generic'))
+    known = {
+        'crossing': {'requires': ['tracking'], 'provides': ['crossed_events']},
+        'count': {'requires': ['crossed_events'], 'provides': ['count_metrics']},
+        'classification': {'requires': ['classification'], 'provides': ['decisions']},
+    }
+    requirements = definition.get('requirements', known.get(purpose, {}))
+    if not isinstance(requirements, dict) or any(
+        not isinstance(requirements.get(key, []), list) or any(
+            not isinstance(item, str) for item in requirements.get(key, []))
+        for key in ('requires', 'provides')
+    ):
+        raise ValueError('自訂節點的上游能力說明格式不正確')
+    return {'purpose': purpose, 'requirements': requirements}
+
+
+def validate_capabilities(order, definitions=None):
+    """Apply the same dependency/line checks to Agent drafts, saves and execution."""
+    from .custom_runner import params_with_defaults
+
+    available, line_ids = set(), set()
+    for node in order:
+        data = node['data']
+        kind = data['kind']
+        if kind == 'detector':
+            available.difference_update({'classification', 'decisions'})
+        elif kind == 'tracker':
+            available.add('tracking')
+        elif kind == 'classifier':
+            available.add('classification')
+            available.discard('decisions')
+        elif kind == 'custom_logic':
+            definition = (definitions or {}).get(node['id'], data.get('definition_snapshot'))
+            if definition is None:
+                raise ValueError('自訂節點缺少已保存的程式版本')
+            requirements = capabilities(definition)['requirements']
+            missing = set(requirements.get('requires', [])) - available
+            if missing:
+                raise ValueError(f'{definition["name"]} 缺少上游能力：{", ".join(sorted(missing))}')
+            available.update(requirements.get('provides', []))
+            params = params_with_defaults(data.get('params', {}), definition['params_schema'])
+            if 'line_id' in params and any(
+                value.get('type') == 'line' or value.get('format') == 'line'
+                for value in definition['params_schema'].get('properties', {}).values()
+            ):
+                if params['line_id'] in line_ids:
+                    raise ValueError('每個計數線節點必須使用唯一 line_id 識別碼')
+                line_ids.add(params['line_id'])
 
 
 def json_copy(value, limit=MAX_STATE_BYTES):
@@ -79,6 +138,17 @@ def validate_graph(flow):
         data = node.get('data', {})
         if data.get('kind') not in KINDS or not isinstance(data.get('params', {}), dict):
             raise ValueError('不支援的節點種類或參數格式')
+        kind, params = data['kind'], data.get('params', {})
+        unknown = set(params) - NATIVE_PARAMS[kind] if kind in NATIVE_PARAMS else set()
+        if unknown:
+            raise ValueError(f'{kind} 含不支援的參數：{", ".join(sorted(unknown))}')
+        for name in ('class_agnostic_nms', 'class_agnostic'):
+            if name in params and not isinstance(params[name], bool):
+                raise ValueError(f'{name} 必須是 boolean')
+        if kind not in ('detector', 'classifier') and (data.get('artifact_id') or data.get('version_id')):
+            raise ValueError('只有 detector／classifier 可綁定模型')
+        if kind != 'custom_logic' and (data.get('definition_id') or data.get('definition_version')):
+            raise ValueError('只有 custom_logic 可引用自訂定義')
         lookup[identifier] = node
     incoming, outgoing, edge_ids = {}, {}, set()
     for edge in edges:
@@ -143,6 +213,9 @@ def validate_graph(flow):
             image_processed = True
     if has_roi and not detected:
         raise ValueError('檢測 ROI 需要連接下游物件偵測節點')
+    if all(node['data'].get('definition_snapshot') is not None
+           for node in order if node['data']['kind'] == 'custom_logic'):
+        validate_capabilities(order)
     return order
 
 
@@ -168,7 +241,7 @@ def track_objects(objects, state, params, width, height):
         track['missed'] += 1
         a = track['bbox']
         for index, obj in enumerate(objects):
-            if track['label'] != obj['label']:
+            if not params.get('class_agnostic', False) and track['label'] != obj['label']:
                 continue
             b = obj['bbox']
             overlap = _iou(a, b)
@@ -201,6 +274,15 @@ def track_objects(objects, state, params, width, height):
     state['next_id'] = next_id
 
 
+def suppress_overlaps(objects, threshold):
+    """Opt-in class-agnostic NMS; highest-confidence observed box wins."""
+    kept = []
+    for obj in sorted(objects, key=lambda item: -item['confidence']):
+        if not any(_iou(obj['bbox'], previous['bbox']) > threshold for previous in kept):
+            kept.append(obj)
+    return kept
+
+
 def pixel_params(params, schema, width, height):
     # Share defaults and line semantics with the editor's sequential test API.
     from .custom_runner import pixel_params as resolve_params
@@ -213,6 +295,8 @@ class PipelineExecutor:
         self.order = validate_graph(self.flow)
         self.resources = resources
         self.models = {}
+        self.recipes = {key: Project.model_validate(resource['recipe'])
+                        for key, resource in resources.items() if resource.get('recipe')}
         self.session_id = session_id or uuid.uuid4().hex
         self.run_epoch = run_epoch or uuid.uuid4().hex
         self.runner = runner
@@ -260,7 +344,9 @@ class PipelineExecutor:
         timestamp = time.time() if timestamp is None else timestamp
         if not isinstance(timestamp, (int, float)) or not math.isfinite(timestamp):
             raise ValueError('影像時間必須是有限數字')
-        signature = hashlib.sha256(image.tobytes()).hexdigest()
+        digest = hashlib.sha256(json.dumps([image.shape, image.dtype.str]).encode())
+        digest.update(image.tobytes())
+        signature = digest.hexdigest()
         if self.last_result is not None:
             previous_id = self.last_result['frame']['frame_id']
             if frame_id == previous_id:
@@ -299,32 +385,51 @@ class PipelineExecutor:
                 if resource is None:
                     raise ValueError('偵測節點尚未綁定可用模型')
                 config = resource['config']
-                prediction = supervised.predict(kind, current, config['size'], resource['model_path'],
-                                                config.get('device'), iou=params.get('iou', .7),
+                recipe = self.recipes.get(identifier)
+                recipe_nodes = validate_flow(recipe.workflow) if recipe is not None else []
+                frozen_iou = next((node.data.iou for node in recipe_nodes if node.data.kind == 'detector'), .7)
+                inference_iou = params.get('iou', frozen_iou)
+                prepared, offset = (vision.prepare_image(recipe, current, resource.get('golden'))
+                                    if recipe is not None else (current, (0, 0)))
+                prediction = supervised.predict(kind, prepared, config['size'], resource['model_path'],
+                                                config.get('device'), iou=inference_iou,
                                                 **({'loaded_model': self.models[identifier]} if identifier in self.models else {}))
+                rule_nodes = recipe_nodes if data.get('version_id') else []
+                for rule in rule_nodes:
+                    if rule.data.kind == 'detection_filter':
+                        prediction = vision.apply_quality(prediction, rule)
                 raw_height, raw_width = current.shape[:2]
                 scale_x, scale_y = width/raw_width, height/raw_height
                 left, top, right, bottom = roi_bounds
                 objects = []
                 for index, detection in enumerate(prediction['detections']):
                     confidence = float(detection['confidence'])
-                    if not math.isfinite(confidence) or confidence < params.get('confidence', .25):
+                    if not math.isfinite(confidence) or confidence < params.get('confidence', 0 if data.get('version_id') else .25):
                         continue
                     a, b, c, d = [float(v) for v in detection['bbox']]
                     if not all(math.isfinite(value) for value in (a, b, c, d)):
                         continue
-                    box = [max(0, min(width, a * scale_x)), max(0, min(height, b * scale_y)),
-                           max(0, min(width, c * scale_x)), max(0, min(height, d * scale_y))]
+                    box = [max(0, min(width, (a + offset[0]) * scale_x)),
+                           max(0, min(height, (b + offset[1]) * scale_y)),
+                           max(0, min(width, (c + offset[0]) * scale_x)),
+                           max(0, min(height, (d + offset[1]) * scale_y))]
                     if box[2] <= box[0] or box[3] <= box[1]:
                         continue
                     if box[0] < left or box[1] < top or box[2] > right or box[3] > bottom:
                         continue
                     objects.append({'object_id': f'{frame_id}:{index}', 'observed': True, 'bbox': box,
                                     'confidence': confidence, 'label': detection['name']})
+                if params.get('class_agnostic_nms', False):
+                    objects = suppress_overlaps(objects, inference_iou)
                 if len(objects) > MAX_OBJECTS:
                     raise ValueError(f'每張影格最多支援 {MAX_OBJECTS} 個物件；請調整偵測條件')
                 payload['objects'] = objects
                 payload['outputs'][identifier] = {'detections': copy.deepcopy(objects)}
+                for rule in rule_nodes:
+                    if rule.data.kind == 'detection_decision':
+                        quality = vision.apply_quality({'detections': objects}, rule)
+                        payload['outputs'][identifier].update({key: value for key, value in quality.items()
+                                                                if key != 'detections'})
             elif kind == 'tracker':
                 track_objects(payload['objects'], states.setdefault(identifier, {}), params, width, height)
                 payload['outputs'][identifier] = {'objects': copy.deepcopy(payload['objects'])}
@@ -358,6 +463,9 @@ class PipelineExecutor:
                     crop = batch.get(obj['object_id'])
                     if crop is None:
                         raise ValueError('分類物件缺少相對應的裁切影像')
+                    recipe = self.recipes.get(identifier)
+                    if recipe is not None:
+                        crop, _ = vision.prepare_image(recipe, crop, resource.get('golden'))
                     prediction = supervised.predict(kind, crop, config['size'], resource['model_path'], config.get('device'),
                                                     **({'loaded_model': self.models[identifier]} if identifier in self.models else {}))
                     classes = prediction['classes']
@@ -365,6 +473,12 @@ class PipelineExecutor:
                         raise ValueError('分類模型沒有回傳類別')
                     best = max(classes, key=lambda item: item['confidence'])
                     obj['classification'] = {'label': best['name'], 'confidence': best['confidence'], 'classes': classes}
+                    if recipe is not None and data.get('version_id'):
+                        for rule in validate_flow(recipe.workflow):
+                            if rule.data.kind == 'classification_decision':
+                                quality = vision.apply_quality(prediction, rule)
+                                obj['classification'].update({key: value for key, value in quality.items()
+                                                              if key != 'classes'})
                 payload['outputs'][identifier] = {'objects': copy.deepcopy(payload['objects'])}
             elif kind == 'custom_logic':
                 definition = data['definition_snapshot']

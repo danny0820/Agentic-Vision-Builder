@@ -1,0 +1,55 @@
+.agent-activity {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  color: var(--muted-foreground);
+  background: var(--surface-panel);
+}
+.agent-activity > svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+.agent-activity > div {
+  min-width: 0;
+}
+.agent-activity-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+}
+.agent-activity small {
+  display: block;
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.agent-activity[data-tone='working'] {
+  color: var(--primary);
+}
+.agent-activity[data-tone='success'] {
+  color: var(--sage);
+}
+.agent-activity[data-tone='error'] {
+  color: var(--destructive);
+}
+.agent-activity small {
+  color: var(--muted-foreground);
+}
+.agent-activity-spinner {
+  animation: agent-activity-spin 1.2s linear infinite;
+}
+@keyframes agent-activity-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-activity-spinner {
+    animation: none;
+  }
+}

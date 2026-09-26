@@ -58,9 +58,12 @@ export default defineConfig(async ({ mode }) => {
       port: 5173,
       strictPort: true,
       proxy: { '/api': 'http://127.0.0.1:8000' },
-      ...(isCodexSeatbeltSandbox
-        ? { watch: { useFsEvents: false, usePolling: true } }
-        : {}),
+      watch: {
+        ignored: ['**/data/**', '**/models/**', '**/.venv*/**'],
+        ...(isCodexSeatbeltSandbox
+          ? { useFsEvents: false, usePolling: true }
+          : {}),
+      },
     },
     plugins: [
       vinext(),

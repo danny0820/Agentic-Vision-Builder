@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import agent_provider
 
-GUIDANCE_VERSION = 'custom-node-abi-2026-09-25.2'
+GUIDANCE_VERSION = 'custom-node-abi-2026-09-26.1'
 ALLOWED_IMPORTS = frozenset({'math', 'collections', 'statistics', 'itertools',
     'functools', 'json', 'copy', 're', 'decimal', 'fractions', 'operator',
     'bisect', 'heapq', 'typing', '__future__'})
@@ -143,6 +143,11 @@ outputs.objects 中每個 object_id 必須唯一且來自輸入物件；可過�
 但不要變更原始 bbox/track_id/observed/label/confidence/classification。
 params_schema/output_schema 使用有限 JSON Schema：type/properties/required/items/enum/
 default/minimum/maximum/additionalProperties；params 的 default 由平台填入。
+output_schema 只驗證 run 回傳值中的 outputs 物件，不驗證整份回傳值，也不驗證 metrics、state 或 events。
+若需求把統計寫在 metrics.visible_count，且 outputs 為空，output_schema 應是
+{"type":"object","properties":{},"additionalProperties":false}，不可 required:["visible_count"]。
+只有實際放在 outputs 的欄位才能列入 output_schema。測試 expected.outputs 必須符合該 schema，
+expected.metrics 則分開列出統計預期值。修正 schema 不可擅自把使用者要求的 metrics 移到 outputs。
 也支援 input_schema（預設 object）、format、title、description、minItems/maxItems、
 minLength/maxLength。type 僅支援 object/array/string/number/integer/boolean/null/line。
 不支援 $ref/oneOf/anyOf/pattern/nullable、type 陣列、以 schema 作 additionalProperties。
@@ -167,7 +172,7 @@ margin=2,confirm_frames=1,max_gap_seconds=1。positive 是有向線段 cross(B-A
 去重，忽略其他事件；回傳 metrics {total:整數,by_class:{類別:整數}}。同 track 不同線可算。
 增加 max_keys:integer default512；達上限明確 raise ValueError，不能移除已計數鍵偷偷重算。
 事件的 track_id 是不透明值，保留 run_epoch 與 line_id；UNKNOWN 必須保留且可累計。
-state 最多 64 KiB；outputs/events/metrics 必須是有限 JSON，任何容量錯誤會中止這次執行。
+state 與 metrics 各最多 1 MiB；單次請求／回覆最多 4 MiB，outputs/events/metrics 必須是有限 JSON，任何容量錯誤會中止這次執行。
 計數與跨線通常需要兩個獨立的可編輯節點，既有 detector/tracker 由使用者拉線連入。
 若需求是分類判斷，purpose=classification：從 classification 中取模型結果，
 params thresholds:object、routes:object、default_threshold:number=0.8；
@@ -194,6 +199,8 @@ frame_id/run_epoch，計數線 params 測試仍填正規化值，平台負責轉
 
 def preflight_definition(definition):
     """Diagnostics for generated code, not a Python security boundary."""
+    from .custom_runner import check_schema, validate_schema
+
     diagnostics = []
     try:
         tree = ast.parse(definition.get('code', ''))
@@ -228,6 +235,25 @@ def preflight_definition(definition):
             key = node.args[0].value
         if isinstance(key, str) and key not in PAYLOAD_FIELDS:
             issue(node, 'unknown_payload_field', f'payload.{key} 不在 ABI 中；請使用 objects 或 outputs[上游節點 ID]')
+    # Test outputs are exact expectations, so a schema that rejects them
+    # cannot pass. Catch this contract mismatch before invoking the sandbox and
+    # send the same actionable diagnosis to the bounded Agent repair loop.
+    try:
+        output_schema = validate_schema(definition.get('output_schema', {'type': 'object'}))
+    except (ValueError, TypeError, AttributeError):
+        output_schema = None  # validate_definition reports malformed schemas.
+    cases = definition.get('tests', [])
+    if output_schema is not None and isinstance(cases, list):
+        for index, case in enumerate(cases[:64]):
+            expected = case.get('expected') if isinstance(case, dict) else None
+            if not isinstance(expected, dict) or 'outputs' not in expected:
+                continue
+            try:
+                check_schema(expected['outputs'], output_schema, f'tests[{index}].expected.outputs')
+            except ValueError as exc:
+                issue(None, 'output_schema_mismatch',
+                      f'{exc}。output_schema 只驗證 outputs，不包含 metrics、state 或 events；'
+                      '請依原始需求修正 schema 或程式，保留指定的輸出位置，不要只修改測試預期值。')
     return {'passed': not diagnostics, 'diagnostics': diagnostics[:30]}
 
 

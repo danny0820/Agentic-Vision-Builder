@@ -7,12 +7,14 @@ export default function CollapsibleSection({
   title,
   children,
   ref,
+  defaultOpen = true,
 }: {
   title: ReactNode;
   children: ReactNode;
   ref?: Ref<HTMLDetailsElement>;
+  defaultOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(defaultOpen);
   return (
     <details
       ref={ref}

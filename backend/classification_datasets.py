@@ -38,12 +38,19 @@ def dataset_manifest(pid, dataset_id):
 
 
 def summary(body, dataset_id):
-    counts = {}
+    counts, splits = {}, {}
     for row in body['samples']:
         name = row['target']['classification_label']
         counts[name] = counts.get(name, 0) + 1
+        if row.get('split') in ('train', 'validation'):
+            splits.setdefault(name, {'train': 0, 'validation': 0})[row['split']] += 1
     return {'id': dataset_id, 'name': body['name'], 'image_count': len(body['samples']),
-            'classes': dict(sorted(counts.items()))}
+            'classes': dict(sorted(counts.items())),
+            'split_counts': dict(sorted(splits.items())),
+            'train_count': sum(row['train'] for row in splits.values()) if splits else None,
+            'validation_count': sum(row['validation'] for row in splits.values()) if splits else None,
+            'split_source': 'folders' if body.get('format') == 'classification_split_folders_v1' else 'automatic',
+            'excluded_test_images': body.get('excluded_test_images', 0)}
 
 
 @router.get('/api/projects/{pid}/classification-datasets/{dataset_id}')
@@ -148,6 +155,11 @@ def finish_import(body, dataset_id, temporary, parent):
     if len(result['classes']) < 2:
         raise ValueError('分類訓練至少需要兩個含有圖片的類別子資料夾或 CSV 類別')
     for name, count in result['classes'].items():
+        if body.get('format') == 'classification_split_folders_v1':
+            splits = {row['split'] for row in body['samples']
+                      if row['target']['classification_label'] == name}
+            if splits != {'train', 'validation'}:
+                raise ValueError(f'類別「{name}」需要同時出現在 train 與 val／validation；不會挪用 test')
         if count < 2:
             raise ValueError(f'類別「{name}」至少 2 張不同圖片，才能切分訓練集與驗證集')
     (temporary / 'dataset.json').write_text(json.dumps(body, ensure_ascii=False), encoding='utf-8')
@@ -173,6 +185,8 @@ async def upload(pid, request: Request):
             if not 1 <= len(files) <= MAX_FILES or any(not isinstance(f, UploadFile) for f in files):
                 raise ValueError('請選取含有分類子資料夾的資料集（最多 10000 張圖片）')
             rows, seen, roots = [], set(), set()
+            layouts = set()
+            excluded_test_images = 0
             total_bytes = 0
             for file in files:
                 raw = (file.filename or '').replace('\\', '/')
@@ -187,17 +201,36 @@ async def upload(pid, request: Request):
                 roots.add(parts[0])
                 if len(roots) != 1:
                     raise ValueError('請一次選取同一個資料集根資料夾')
-                label = _class_name(parts[1])
                 total_bytes += file.size or 0
                 if total_bytes > MAX_BYTES:
                     raise HTTPException(413, '單次資料集上傳上限 256 MB')
+                split_name = parts[1].lower()
+                split_layout = split_name in ('train', 'val', 'validation', 'test')
+                layouts.add(split_layout)
+                if len(layouts) > 1:
+                    raise ValueError('不可混合分類資料夾與 train／val／test 分組；請使用 資料集/類別/圖片 或 資料集/train/類別/圖片')
+                if split_layout:
+                    if len(parts) < 4:
+                        raise ValueError('分組圖片須放在類別資料夾，例如 資料集/train/正常/圖片.jpg')
+                    if split_name == 'test':
+                        excluded_test_images += 1
+                        continue
+                    split = 'train' if split_name == 'train' else 'validation'
+                    label = _class_name(parts[2])
+                else:
+                    split = None
+                    label = _class_name(parts[1])
                 filename = f'{len(rows):08d}.png'
                 digest = await run_in_threadpool(persist_image, file, temporary / filename)
                 if digest in seen:
                     raise ValueError(f'資料集含有重複圖片：{raw}；請移除重複樣本後再上傳')
                 seen.add(digest)
-                rows.append({'image_path': filename, 'target': {'classification_label': label}})
-        body = {'format': 'classification_folders_v1', 'name': next(iter(roots), ''), 'samples': rows}
+                row = {'image_path': filename, 'target': {'classification_label': label}}
+                if split is not None:
+                    row['split'] = split
+                rows.append(row)
+        body = {'format': 'classification_split_folders_v1' if True in layouts else 'classification_folders_v1',
+                'name': next(iter(roots), ''), 'samples': rows, 'excluded_test_images': excluded_test_images}
         return await run_in_threadpool(finish_import, body, dataset_id, temporary, parent)
     finally:
         if temporary.exists():

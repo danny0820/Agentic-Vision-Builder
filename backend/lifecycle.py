@@ -21,6 +21,7 @@ from .contracts import (AUGMENTATION_KINDS, IMAGE_PROCESSING_KINDS, Project, Tra
 from .vision import NotReady, prepare_image, run_image, render, apply_quality
 from .flow_data import selected_images, external_training_samples
 from .storage import ContentStore, link_immutable
+from .runtime_io import read_json
 
 router = APIRouter()
 api = None
@@ -407,7 +408,7 @@ def execute_training(jid,samples):
                         progress_file = directory/'progress.json'
                         if progress_file.is_file():
                             try:
-                                progress(json.loads(progress_file.read_text(encoding='utf-8')))
+                                progress(read_json(progress_file))
                             except (OSError,json.JSONDecodeError):
                                 pass
                         time.sleep(.25)

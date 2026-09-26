@@ -8,6 +8,7 @@ import argparse
 from copy import copy
 import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -16,19 +17,12 @@ import sys
 import time
 
 from .training_data import PREPROCESSING
+from .runtime_io import atomic_json, transient_sharing_error
 from .yolo_augmentation import yolo_augmentation_options, configure_hsv_probability
 
 
 class TrainingCancelled(RuntimeError):
     pass
-
-
-def atomic_json(path, value):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + '.tmp')
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')
-    os.replace(temporary, path)
 
 
 def numeric_metrics(value):
@@ -94,14 +88,29 @@ def run_training(request):
     cancel_path = Path(request.get('cancel_path') or output / 'cancel')
     started = time.time()
     epochs = 50
+    progress_warning = False
 
     def check_cancel(*_):
         if cancel_path.exists():
             raise TrainingCancelled('訓練已取消；未發布檢測版本')
 
+    def write_progress(value):
+        nonlocal progress_warning
+        try:
+            atomic_json(progress_path, value)
+        except OSError as exc:
+            if not transient_sharing_error(exc):
+                raise
+            # Progress is a replaceable observation. A busy UI/AV reader must
+            # never invalidate training or its durable checkpoint/result.
+            if not progress_warning:
+                logging.getLogger(__name__).warning(
+                    'Training progress snapshot is temporarily locked; training continues: %s', exc)
+                progress_warning = True
+
     def progress(stage, epoch=0, metrics=None):
         check_cancel()
-        atomic_json(progress_path, {
+        write_progress({
             'stage': stage, 'progress': min(epoch, epochs), 'total': epochs,
             'epoch': epoch, 'metrics': numeric_metrics(metrics),
             'elapsed_seconds': round(time.time() - started, 3),
@@ -307,7 +316,7 @@ def run_training(request):
             'elapsed_seconds': round(time.time() - started, 3),
         }
         atomic_json(output / 'result.json', result)
-        atomic_json(progress_path, {'stage': result['status'], 'progress': 0, 'total': epochs, **result})
+        write_progress({'stage': result['status'], 'progress': 0, 'total': epochs, **result})
         return result
 
 

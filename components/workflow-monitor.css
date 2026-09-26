@@ -1,0 +1,135 @@
+.agent-live-column {
+  display: grid;
+  min-width: 0;
+  gap: 18px;
+}
+.agent-live-column > .agent-chat-shell {
+  margin: 0;
+  height: 420px;
+  min-height: 420px;
+}
+.workflow-monitor {
+  overflow: hidden;
+  border-radius: 16px;
+}
+.workflow-monitor > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px 8px;
+}
+.workflow-monitor h2 {
+  font-size: 17px;
+  margin: 0;
+}
+.workflow-monitor p {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  line-height: 1.6;
+  margin: 6px 0;
+}
+.monitor-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 18px;
+}
+.monitor-controls label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+}
+.monitor-body {
+  display: grid;
+}
+.monitor-body.has-preview {
+  grid-template-columns: minmax(0, 1fr) 180px;
+}
+.monitor-canvas {
+  height: 240px;
+  min-width: 0;
+  background: var(--surface-inset);
+}
+.monitor-step {
+  width: 220px;
+  color: var(--foreground);
+}
+.monitor-step small {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 12px 0;
+  color: var(--muted-foreground);
+}
+.monitor-step.completed small {
+  color: var(--sage);
+}
+.monitor-step.failed .inspection-node.executable {
+  border-color: var(--destructive);
+}
+.monitor-step.running small {
+  color: var(--primary);
+}
+.monitor-body figure {
+  margin: 0;
+  padding: 10px;
+  display: grid;
+  align-content: center;
+  gap: 8px;
+  border-left: 1px solid var(--border);
+}
+.monitor-body img {
+  width: 100%;
+  max-height: 195px;
+  object-fit: contain;
+}
+.monitor-body figcaption {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  color: var(--muted-foreground);
+}
+.workflow-monitor footer {
+  padding: 10px 18px 16px;
+  border-top: 1px solid var(--border);
+}
+.workflow-monitor footer button {
+  margin-top: 6px;
+}
+.cf-execution-chain {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 12px 0;
+}
+.cf-execution-chain > div {
+  flex: 0 0 auto;
+  min-width: 120px;
+  padding: 10px 13px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-panel);
+}
+.cf-execution-chain strong,
+.cf-execution-chain small {
+  display: block;
+}
+.cf-execution-chain small {
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.cf-execution-chain .executed {
+  border-color: color-mix(in srgb, var(--sage) 50%, var(--border));
+}
+@media (max-width: 650px) {
+  .monitor-body.has-preview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .monitor-body figure {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+}

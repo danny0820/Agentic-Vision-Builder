@@ -389,13 +389,19 @@ def _runtime(sid_text, sid):
             _manifests[identity] = json.dumps(manifest, sort_keys=True, separators=(',', ':'))
         encoded_manifest = _manifests[identity]
         fingerprint.update(encoded_manifest.encode())
-        stage = directory / ('windows-' + fingerprint.hexdigest()[:20])
-        _plain_path(stage)
-        if (stage / '.ready').is_file():
-            _verify_runtime(stage, encoded_manifest)
-            _runtime_acl(stage, sid_text, sid)
-            return stage
-        temporary = Path(tempfile.mkdtemp(prefix='building-', dir=directory))
+        prefix = 'windows-' + fingerprint.hexdigest()[:20]
+        # Include the former deterministic cache name for existing installations.
+        # Each new builder owns a unique directory, including across processes.
+        # Only a published marker makes a directory eligible for reuse.
+        candidates = [directory / prefix, *sorted(directory.glob(prefix + '-*'))]
+        for stage in candidates:
+            _plain_path(stage)
+            if (stage / '.ready').is_file():
+                _verify_runtime(stage, encoded_manifest)
+                _runtime_acl(stage, sid_text, sid)
+                return stage
+        temporary = Path(tempfile.mkdtemp(prefix=prefix + '-', dir=directory))
+        published = False
         try:
             shutil.copy2(base / 'python.exe', temporary / 'python.exe')
             for dll in base.glob('*.dll'):
@@ -406,18 +412,20 @@ def _runtime(sid_text, sid):
             for source in sources:
                 shutil.copy2(source, temporary / source.name)
             (temporary / 'python312._pth').write_bytes(b'Lib\nDLLs\n.\n')
-            (temporary / '.ready').write_text(encoded_manifest, encoding='ascii')
             # Only this newly-created runtime tree gets read/execute access.
             _verify_runtime(temporary, encoded_manifest)
             _runtime_acl(temporary, sid_text, sid, fresh=True)
-            try:
-                temporary.rename(stage)
-            except FileExistsError:
-                if not (stage / '.ready').is_file():
-                    raise
-            return stage
+            # Windows refuses to rename a populated directory while a watcher
+            # holds one of its children open. Publish only a small marker after
+            # hashing and ACL enforcement, without moving the runtime tree.
+            marker = temporary / '.ready.tmp'
+            marker.write_text(encoded_manifest, encoding='ascii')
+            marker.replace(temporary / '.ready')
+            _runtime_acl(temporary, sid_text, sid)
+            published = True
+            return temporary
         finally:
-            if temporary.exists() and temporary.resolve().parent == directory.resolve():
+            if not published and temporary.exists() and temporary.resolve().parent == directory.resolve():
                 shutil.rmtree(temporary)
 
 

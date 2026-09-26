@@ -12,6 +12,11 @@ export type ClassificationDataset = {
   name: string;
   image_count: number;
   classes: Record<string, number>;
+  split_source?: 'folders' | 'automatic';
+  excluded_test_images?: number;
+  split_counts?: Record<string, { train: number; validation: number }>;
+  train_count?: number | null;
+  validation_count?: number | null;
 };
 
 type Props = {
@@ -68,11 +73,15 @@ export default function ClassificationDatasetInput({
   const dataset = loaded?.id === id ? loaded.dataset : undefined;
   const trainPercent = Math.round(config.train_ratio * 100);
   const rows = Object.entries(dataset?.classes ?? {}).map(([name, count]) => {
-    const train = Math.min(
-      count - 1,
-      Math.max(1, Math.round(count * config.train_ratio)),
-    );
-    return { name, count, train, validation: count - train };
+    const train =
+      dataset?.split_counts?.[name]?.train ??
+      Math.min(count - 1, Math.max(1, Math.round(count * config.train_ratio)));
+    return {
+      name,
+      count,
+      train,
+      validation: dataset?.split_counts?.[name]?.validation ?? count - train,
+    };
   });
   const totals = rows.reduce(
     (sum, row) => ({
@@ -108,14 +117,17 @@ export default function ClassificationDatasetInput({
       </StudioButton>
       <p className="muted">
         選取資料集根資料夾，每個直接子資料夾是一類，名稱就是類別名稱。
-        例如：資料集／正常／圖片.jpg、資料集／刮傷／圖片.jpg。
-        更深層的資料夾仍歸屬第一層類別。
+        例如：資料集／正常／圖片.jpg、資料集／刮傷／圖片.jpg。 也支援
+        train／val／test 各自包含類別資料夾的結構；test 不會匯入訓練。
       </p>
       <small>
         至少 2 類，每類至少 2 張不同圖片。空資料夾與非圖片檔不計入； 單張上限 12
         MB，單次最多 10000 張、256 MB。
       </small>
-      <CollapsibleSection title="使用 Label 標註 CSV＋原圖片">
+      <CollapsibleSection
+        title="其他匯入方式：標註 CSV＋原圖片"
+        defaultOpen={false}
+      >
         <p className="muted">
           解壓縮 Label「影像分類」下載檔，選擇 labels.csv 與原圖片資料夾。類別以
           CSV 為準，不依資料夾名稱；只匯入 CSV 已標註的圖片。
@@ -190,33 +202,48 @@ export default function ClassificationDatasetInput({
           {dataset.image_count} 張
         </p>
       )}
+      {dataset?.split_source === 'folders' && (
+        <p className="notice">
+          沿用資料夾指定的訓練集 {dataset.train_count} 張、驗證集{' '}
+          {dataset.validation_count} 張。已排除{' '}
+          {dataset.excluded_test_images ?? 0}{' '}
+          張測試圖片，請留到保存版本後另行測試。
+        </p>
+      )}
       {(!config.dataset_path || id) && (
         <>
-          <label>
-            訓練集比例（%）
-            <input
-              type="number"
-              min={5}
-              max={95}
-              step={1}
-              value={ratioDraft ?? trainPercent}
-              disabled={disabled}
-              onBlur={() => setRatioDraft(null)}
-              onChange={(event) => {
-                setRatioDraft(event.target.value);
-                const value = event.target.valueAsNumber;
-                if (Number.isInteger(value) && value >= 5 && value <= 95)
-                  onConfig({ ...config, train_ratio: value / 100 });
-              }}
-            />
-          </label>
-          <output className="classification-dataset-ratio" aria-live="polite">
-            訓練集 {trainPercent}% ／ 驗證集 {100 - trainPercent}%
-          </output>
-          <small>
-            逐類隨機切分，兩邊各保留至少 1
-            張；張數取整數，實際比例可能略有差異。驗證集用於訓練期間評估模型。
-          </small>
+          {dataset?.split_source !== 'folders' && (
+            <>
+              <label>
+                訓練集比例（%）
+                <input
+                  type="number"
+                  min={5}
+                  max={95}
+                  step={1}
+                  value={ratioDraft ?? trainPercent}
+                  disabled={disabled}
+                  onBlur={() => setRatioDraft(null)}
+                  onChange={(event) => {
+                    setRatioDraft(event.target.value);
+                    const value = event.target.valueAsNumber;
+                    if (Number.isInteger(value) && value >= 5 && value <= 95)
+                      onConfig({ ...config, train_ratio: value / 100 });
+                  }}
+                />
+              </label>
+              <output
+                className="classification-dataset-ratio"
+                aria-live="polite"
+              >
+                訓練集 {trainPercent}% ／ 驗證集 {100 - trainPercent}%
+              </output>
+              <small>
+                逐類隨機切分，兩邊各保留至少 1
+                張；張數取整數，實際比例可能略有差異。驗證集用於訓練期間評估模型。
+              </small>
+            </>
+          )}
           {rows.length > 0 && (
             <div className="classification-dataset-table">
               <table>
@@ -252,7 +279,10 @@ export default function ClassificationDatasetInput({
           )}
         </>
       )}
-      <CollapsibleSection title="使用既有 JSON 資料集">
+      <CollapsibleSection
+        title="進階：使用既有 JSON 資料集"
+        defaultOpen={false}
+      >
         <TrainingJsonInput
           datasetPath={config.dataset_path}
           disabled={disabled}

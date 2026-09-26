@@ -1,0 +1,77 @@
+.realtime-preview {
+  min-width: 0;
+  padding: 16px 20px;
+}
+.realtime-preview-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.realtime-preview-header > div {
+  min-width: 0;
+}
+.realtime-preview h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+.realtime-preview .agent-activity {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.realtime-preview-header > button {
+  flex: 0 0 auto;
+  font-size: 12px;
+}
+.realtime-preview-count {
+  margin: 10px 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.realtime-preview figure {
+  margin: 12px 0 0;
+}
+.realtime-preview figure img {
+  display: block;
+  width: 100%;
+  height: clamp(160px, 30dvh, 280px);
+  max-height: 280px;
+  object-fit: contain;
+  border-radius: 10px;
+  background: var(--surface-inset);
+}
+.realtime-preview figcaption {
+  margin-top: 8px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.realtime-preview-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 130px;
+  margin-top: 12px;
+  padding: 20px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  color: var(--muted-foreground);
+}
+.realtime-preview-empty > svg {
+  flex: 0 0 auto;
+}
+.realtime-preview-empty p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+}
+@media (max-width: 600px) {
+  .realtime-preview {
+    padding: 14px;
+  }
+  .realtime-preview figure img {
+    max-height: 220px;
+  }
+}

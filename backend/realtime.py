@@ -15,6 +15,7 @@ import psutil
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
 from . import lifecycle, pipelines
 from .pipeline_runtime import detection_roi_bounds, pixel_params
@@ -517,6 +518,7 @@ async def upload_video(pid, file: UploadFile = File(...)):
                 target.write(chunk)
         if size == 0:
             raise ValueError('影片檔案不可為空')
+        await run_in_threadpool(_validate_video, path)
         value = {'id': identifier, 'name': Path(file.filename or '').name[:200], 'filename': path.name, 'source': 'upload',
                  'size': size, 'created_at': time.time()}
         with api.db() as connection:
@@ -529,10 +531,8 @@ async def upload_video(pid, file: UploadFile = File(...)):
         await file.close()
 
 
-@router.post('/api/projects/{pid}/realtime/videos/local')
-def add_local_video(pid, body: LocalVideoRequest):
-    api.load_project(pid)
-    path = _local_video_path(body.path)
+def _validate_video(path):
+    """Reject unreadable media before registering an upload or local file."""
     capture = cv2.VideoCapture(str(path))
     try:
         if not capture.isOpened():
@@ -542,6 +542,13 @@ def add_local_video(pid, body: LocalVideoRequest):
             raise ValueError('影片沒有可解碼的影格')
     finally:
         capture.release()
+
+
+@router.post('/api/projects/{pid}/realtime/videos/local')
+def add_local_video(pid, body: LocalVideoRequest):
+    api.load_project(pid)
+    path = _local_video_path(body.path)
+    _validate_video(path)
     value = {'id': api.uid(), 'name': path.name[:200], 'path': str(path),
              'source': 'local', 'size': path.stat().st_size, 'created_at': time.time()}
     with api.db() as connection:

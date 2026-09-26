@@ -67,7 +67,7 @@ def prepare_dataset(method, samples, directory: Path, config, *, store=None):
         raise ValueError('請先選擇訓練與驗證樣本')
     records, classes = [], set()
     counts = {'train': 0, 'validation': 0, 'per_class': {}}
-    seen, groups = {}, {}
+    seen, model_inputs, groups = {}, {}, {}
     for index, sample in enumerate(samples):
         split = sample.get('split')
         if split not in ('train', 'validation'):
@@ -79,11 +79,20 @@ def prepare_dataset(method, samples, directory: Path, config, *, store=None):
         if image is None:
             raise ValueError(f'無法解碼訓練影像：{sample.get("id", index)}')
         digest = hashlib.sha256(str(image.shape).encode() + image.tobytes()).hexdigest()
-        if digest in seen and seen[digest] != split:
-            raise ValueError('相同影像內容不得跨越訓練集與驗證集（資料洩漏）')
+        source_name = str(sample.get('name') or path.name)
+        if digest in seen and seen[digest][0] != split:
+            raise ValueError(f'相同影像內容不得跨越訓練集與驗證集（資料洩漏）：{seen[digest][1]}、{source_name}')
         if digest in seen:
-            raise ValueError('訓練資料含有重複影像，請移除重複樣本')
-        seen[digest] = split
+            raise ValueError(f'訓練資料含有重複影像，請移除重複樣本：{seen[digest][1]}、{source_name}')
+        seen[digest] = (split, source_name)
+        resized = resize_roi(image, size)
+        input_digest = hashlib.sha256(str(resized.shape).encode() + resized.tobytes()).hexdigest()
+        if input_digest in model_inputs and model_inputs[input_digest][0] != split:
+            raise ValueError(
+                f'影像縮放為 {size}×{size} 後內容相同，不得跨越訓練集與驗證集（資料洩漏）：'
+                f'{model_inputs[input_digest][1]}、{source_name}；請移除重複樣本或調整輸入尺寸'
+            )
+        model_inputs[input_digest] = (split, source_name)
         group = sample.get('group_id')
         if group:
             if group in groups and groups[group] != split:

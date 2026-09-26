@@ -88,6 +88,7 @@ export type PipelineNode = Node<
     kind: PipelineKind;
     label?: string;
     artifact_id?: string;
+    version_id?: string;
     definition_id?: string;
     definition_version?: number;
     params: JsonObject;
@@ -126,6 +127,8 @@ export type FramePayload = {
       label: string;
       confidence: number;
       classes: { name: string; confidence: number }[];
+      decision?: 'OK' | 'NG' | 'UNKNOWN' | 'UNSCORED';
+      confidence_passed?: boolean;
     };
   }[];
   outputs: JsonObject;
@@ -298,7 +301,8 @@ export function validatePipeline(
       );
     if (
       ['detector', 'classifier'].includes(node.data.kind) &&
-      !node.data.artifact_id
+      !node.data.artifact_id &&
+      !node.data.version_id
     )
       errors.push(`${pipelineLabels[node.data.kind]}：請指定模型。`);
     if (

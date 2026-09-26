@@ -14,8 +14,11 @@ import threading
 import time
 
 
-MAX_MESSAGE = 1024 * 1024
-MAX_STATE = 64 * 1024
+# The bundled counters retain up to 4096 opaque identities. The previous 64 KiB
+# state cap failed well before that advertised bound. Keep a separate 4 MiB
+# transport budget for state, frame payload and source code together.
+MAX_MESSAGE = 4 * 1024 * 1024
+MAX_STATE = 1024 * 1024
 
 
 def json_value(value, name='value', limit=MAX_MESSAGE):

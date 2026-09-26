@@ -64,9 +64,16 @@ import NodeOperationDialog from '@/components/node-operation-dialog';
 import InspectionVersionManager from '@/components/inspection-version-manager';
 import LabelWorkbench from '@/components/label-workbench';
 import AgentWorkbench from '@/components/agent-workbench';
+import WorkflowMonitor from '@/components/workflow-monitor';
 import PipelineWorkbench from '@/components/pipeline-workbench';
 import RealtimeWorkbench from '@/components/realtime-workbench';
+import RealtimePreview, {
+  type RealtimePreviewFrame,
+} from '@/components/realtime-preview';
+import type { RealtimeSession } from '@/lib/custom-flow';
+import type { Activity } from '@/lib/agent-activity';
 import './custom-flow.css';
+import './agent-page.css';
 import type {
   AgentApplicationPlan,
   AgentPlan,
@@ -180,13 +187,46 @@ function Studio() {
   const [project, setProject] = useState<Project | null>(null);
   const [flow, setFlow] = useState<Flow>({ nodes: [], edges: [] });
   const [health, setHealth] = useState<Health | null>(null);
-  const [tab, setTab] = useState('flow');
+  const [tab, setTab] = useState('agent');
+  const [agentPanel, setAgentPanel] = useState<{
+    projectId: string | null;
+    id: string | null;
+  } | null>(null);
+  const autoOpenedJob = useRef('');
+  function showAgentPanel(id: string | null) {
+    setAgentPanel({ projectId: project?.id ?? null, id });
+    if (id === 'video') setRealtimeVisited(true);
+    setAgentVisited(true);
+    setTab('agent');
+  }
   const [labelVisited, setLabelVisited] = useState(false);
-  const [agentVisited, setAgentVisited] = useState(false);
+  const [agentVisited, setAgentVisited] = useState(true);
   const [flowEditor, setFlowEditor] = useState('models');
   const [pipelineVisited, setPipelineVisited] = useState(false);
   const [pipelineRevision, setPipelineRevision] = useState(0);
+  const [pipelineSelection, setPipelineSelection] = useState<{
+    projectId: string;
+    id: string;
+  } | null>(null);
   const [realtimeVisited, setRealtimeVisited] = useState(false);
+  const [realtimeSession, setRealtimeSession] =
+    useState<RealtimeSession | null>(null);
+  const [realtimePreview, setRealtimePreview] =
+    useState<RealtimePreviewFrame | null>(null);
+  function openRealtime() {
+    setRealtimeVisited(true);
+    setTab('realtime');
+  }
+  const [realtimeOperation, setRealtimeOperation] = useState<{
+    projectId: string;
+    activity: Activity | null;
+  } | null>(null);
+  const rememberRealtimeActivity = useCallback(
+    (projectId: string, activity: Activity | null) => {
+      setRealtimeOperation({ projectId, activity });
+    },
+    [],
+  );
   const [customEditorSignal, setCustomEditorSignal] = useState(0);
   const [customEditorPrompt, setCustomEditorPrompt] = useState<{
     projectId: string;
@@ -309,12 +349,16 @@ function Studio() {
     setDirty(false);
   }, []);
   const rememberJob = useCallback((next: Job) => {
+    if (active(next) && autoOpenedJob.current !== next.id) {
+      autoOpenedJob.current = next.id;
+      setAgentPanel({ projectId: next.project_id, id: 'workflow' });
+    }
     setJob(next);
     setProject((p) =>
       p ? { ...p, jobs: [next, ...p.jobs.filter((j) => j.id !== next.id)] } : p,
     );
   }, []);
-  async function action(fn: () => Promise<void>) {
+  async function action(fn: () => Promise<unknown>) {
     if (actionLock.current) return;
     actionLock.current = true;
     setBusy(true);
@@ -392,6 +436,29 @@ function Studio() {
       throw Error('請等待目前操作完成');
     if (!projectRef.current || projectRef.current.id !== plan.project_id)
       throw Error('這份建議屬於另一個專案，請切回該專案或重新請 Agent 建立。');
+    if (plan.ready) {
+      actionLock.current = true;
+      setBusy(true);
+      try {
+        const saved = await api<{ id: string }>(
+          `/projects/${plan.project_id}/pipelines`,
+          'POST',
+          {
+            name: plan.name,
+            nodes: plan.nodes,
+            edges: plan.edges,
+          },
+        );
+        setPipelineSelection({ projectId: plan.project_id, id: saved.id });
+        setPipelineRevision((value) => value + 1);
+        openRealtime();
+        setMessage(`「${plan.name}」已保存，請選擇測試影片並開始檢測。`);
+      } finally {
+        actionLock.current = false;
+        setBusy(false);
+      }
+      return;
+    }
     setApplicationPlan({ ...plan, id: crypto.randomUUID() });
     setFlowEditor('application');
     setPipelineVisited(true);
@@ -446,8 +513,12 @@ function Studio() {
         ),
       );
       setError('');
-      setMessage('Agent 已建立訓練與檢測流程，請從訓練資料節點開始。');
-      setTab('flow');
+      setMessage(
+        'Agent 已準備好流程。可先在專案概況查看摘要，再前往原本的資料與訓練設定完成操作。',
+      );
+      setAgentVisited(true);
+      setAgentPanel({ projectId: next.id, id: 'project' });
+      setTab('agent');
       void refreshResources(next.id).catch((reason: unknown) =>
         setError(reason instanceof Error ? reason.message : String(reason)),
       );
@@ -571,8 +642,8 @@ function Studio() {
     };
   }, [jobId, running, rememberJob, refreshResources]);
   async function switchWorkspace(method: Method, mode: WorkspaceMode) {
-    if (!project || (project.method === method && project.mode === mode))
-      return;
+    if (!project) return;
+    if (project.method === method && project.mode === mode) return flow;
     const saved = await save();
     let nextWorkspace = saved.workspaces[`${method}:${mode}`];
     if (!nextWorkspace)
@@ -606,6 +677,21 @@ function Studio() {
     );
     if (!viewports[`${project.id}:${method}:${mode}`])
       setTimeout(() => void fitView({ padding: 0.2, maxZoom: 1 }), 50);
+    return nextWorkspace.workflow;
+  }
+  async function openModelWorkspace(mode: WorkspaceMode) {
+    if (!project) return;
+    await action(async () => {
+      const nextFlow = await switchWorkspace(project.method, mode);
+      setFlowEditor('models');
+      setSelected(
+        nextFlow?.nodes.find(
+          (item) =>
+            item.data.kind === (mode === 'train' ? 'train_input' : 'input'),
+        )?.id ?? null,
+      );
+      setTab('flow');
+    });
   }
   function changeFlow(next: Flow) {
     if (!editable) return;
@@ -738,7 +824,7 @@ function Studio() {
           ...(split ? { split } : {}),
         }),
       );
-      setResultsOpen(true);
+      if (tab !== 'agent') setResultsOpen(true);
     });
   }
   async function upload(
@@ -867,7 +953,7 @@ function Studio() {
   const result =
     visibleResults.find((r) => r.image_id === resultImage) || visibleResults[0];
   return (
-    <main className="studio">
+    <main className={`studio${tab === 'agent' ? ' agent-page' : ''}`}>
       <header className="topbar">
         <div className="brand">
           <ScanLine />
@@ -944,7 +1030,9 @@ function Studio() {
       <div
         className="lifecycle-feedback"
         aria-live="polite"
-        style={tab === 'label' ? { display: 'none' } : undefined}
+        style={
+          tab === 'label' || tab === 'agent' ? { display: 'none' } : undefined
+        }
       >
         {error && (
           <p className="notice error" role="alert">
@@ -1014,7 +1102,7 @@ function Studio() {
         <DialogContent>
           <DialogTitle>建立檢測專案</DialogTitle>
           <DialogDescription>
-            每個專案保留三種方法各自的 Train／Inference 流程與版本。
+            告訴 Agent 你想檢查什麼，或建立專案後依引導上傳圖片。
           </DialogDescription>
           <form
             onSubmit={(e) => {
@@ -1073,21 +1161,21 @@ function Studio() {
           className="lifecycle-navigation"
         >
           <TabsList aria-label="主要工作區">
-            <TabsTrigger value="flow">
-              <Workflow size={16} />
-              流程建置
+            <TabsTrigger value="agent">
+              <Sparkles size={16} />
+              Agent 工作台
             </TabsTrigger>
             <TabsTrigger value="label">
               <Tags size={16} />
-              Label
-            </TabsTrigger>
-            <TabsTrigger value="agent">
-              <Sparkles size={16} />
-              Agent
+              資料標註
             </TabsTrigger>
             <TabsTrigger value="realtime">
               <ScanLine size={16} />
-              Real-time 檢測
+              影片與即時檢測
+            </TabsTrigger>
+            <TabsTrigger value="flow">
+              <Workflow size={16} />
+              進階流程
             </TabsTrigger>
           </TabsList>
         </Tabs>
@@ -1144,26 +1232,206 @@ function Studio() {
         </div>
       )}
       {agentVisited && (
-        <div hidden={tab !== 'agent'}>
-          <div className="toolbar custom-agent-entry">
-            <StudioButton
-              className="secondary"
-              disabled={!project || locked}
-              onClick={() => {
-                if (!project) return;
-                setFlowEditor('application');
-                setPipelineVisited(true);
-                setCustomEditorPrompt({ projectId: project.id, value: '' });
-                setCustomEditorSignal((value) => value + 1);
-                setTab('flow');
-              }}
-            >
-              <Sparkles size={16} />
-              請 Agent 建立自訂功能節點
-            </StudioButton>
-          </div>
+        <div className="agent-workspace" hidden={tab !== 'agent'}>
           <AgentWorkbench
+            activePanel={
+              agentPanel?.projectId === (project?.id ?? null)
+                ? agentPanel.id
+                : null
+            }
+            onPanelChange={showAgentPanel}
+            panels={[
+              {
+                id: 'project',
+                label: '專案概況',
+                description: '目前資料與模型的摘要',
+                content: (
+                  <section
+                    className="agent-project-summary"
+                    aria-label="專案概況摘要"
+                  >
+                    {project ? (
+                      <>
+                        <h3>{project.name}</h3>
+                        <p>
+                          {
+                            methods.find(
+                              (item) => item.value === project.method,
+                            )?.label
+                          }{' '}
+                          · {project.images.length} 張專案圖片 ·{' '}
+                          {methodVersions.filter((item) => item.valid).length}{' '}
+                          個可用版本
+                        </p>
+                        <p className="muted">
+                          資料標註、訓練設定與圖片檢測在各自的工作區完成。
+                        </p>
+                        <div className="toolbar">
+                          <StudioButton
+                            className="secondary"
+                            onClick={() => {
+                              setLabelVisited(true);
+                              setTab('label');
+                            }}
+                          >
+                            前往資料標註
+                          </StudioButton>
+                          <StudioButton
+                            className="secondary"
+                            disabled={locked}
+                            onClick={() => void openModelWorkspace('train')}
+                          >
+                            前往資料與訓練
+                          </StudioButton>
+                          <StudioButton
+                            className="secondary"
+                            disabled={locked}
+                            onClick={() => void openModelWorkspace('inference')}
+                          >
+                            前往圖片檢測
+                          </StudioButton>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <p>先描述需求讓 Agent 協助規劃，或建立空白專案。</p>
+                        <StudioButton
+                          className="secondary"
+                          disabled={busy}
+                          onClick={() => setCreateOpen(true)}
+                        >
+                          建立專案
+                        </StudioButton>
+                      </>
+                    )}
+                  </section>
+                ),
+              },
+              {
+                id: 'workflow',
+                label: '流程預覽',
+                description: '查看實際節點進度與影像輸出',
+                content:
+                  project && tab === 'agent' ? (
+                    <WorkflowMonitor
+                      project={project}
+                      flow={flow}
+                      job={job}
+                      onAdvanced={() => {
+                        setFlowEditor('models');
+                        setTab('flow');
+                      }}
+                      onResults={() => showAgentPanel('results')}
+                    />
+                  ) : (
+                    <p>先建立專案，再開始規劃流程。</p>
+                  ),
+              },
+              {
+                id: 'results',
+                label: '結果摘要',
+                description: '最近工作進度與一張結果預覽',
+                content: (
+                  <section
+                    className="agent-inline-results"
+                    aria-label="工作結果摘要"
+                  >
+                    {job && job.project_id === project?.id ? (
+                      <>
+                        <JobActivity job={job} />
+                        {job.error && (
+                          <p className="notice error">{job.error}</p>
+                        )}
+                        <p>
+                          {job.kind === 'training'
+                            ? '訓練工作'
+                            : job.kind === 'calibration'
+                              ? '校準工作'
+                              : '圖片檢測'}{' '}
+                          {job.kind === 'inference' &&
+                            ` · ${job.results.length} 張圖片結果`}
+                        </p>
+                        {job.results.at(-1)?.overlay && (
+                          <img
+                            src={job.results.at(-1)!.overlay}
+                            alt="最近一張檢測結果"
+                          />
+                        )}
+                        <StudioButton
+                          className="secondary"
+                          onClick={() => setResultsOpen(true)}
+                        >
+                          查看完整工作與結果
+                        </StudioButton>
+                      </>
+                    ) : (
+                      <p>完成圖片檢測或訓練後，可在這裡查看工作與結果。</p>
+                    )}
+                  </section>
+                ),
+              },
+              {
+                id: 'video',
+                label: '影片預覽',
+                description: '目前檢測畫面與狀態摘要',
+                content: (
+                  <RealtimePreview
+                    projectId={project?.id}
+                    session={realtimeSession}
+                    preview={realtimePreview}
+                    onOpenRealtime={openRealtime}
+                  />
+                ),
+              },
+            ]}
             project={project}
+            job={job}
+            realtimeSession={realtimeSession}
+            workspaceActivity={
+              busy
+                ? {
+                    scope: '專案操作',
+                    phase: uploadProgress ? 'uploading' : 'preparing_project',
+                    label: uploadProgress ? '上傳圖片資料' : '處理專案資料',
+                    detail: uploadProgress || '正在等候本次專案操作完成。',
+                    tone: 'working',
+                  }
+                : error
+                  ? {
+                      scope: '專案操作',
+                      phase: 'error',
+                      label: '專案操作需要處理',
+                      detail: error,
+                      tone: 'error',
+                    }
+                  : realtimeOperation?.projectId === project?.id &&
+                      realtimeOperation?.activity
+                    ? realtimeOperation.activity
+                    : message
+                      ? {
+                          scope: '專案操作',
+                          phase: 'completed',
+                          label: '專案操作已完成',
+                          detail: message,
+                          tone: 'success',
+                        }
+                      : null
+            }
+            prepareContext={async () => {
+              if (actionLock.current)
+                throw Error('資料正在保存，請完成後再送出。');
+              if (!project || !dirty) return;
+              if (running)
+                throw Error('工作執行中，請完成後再保存設定並重新送出。');
+              actionLock.current = true;
+              setBusy(true);
+              try {
+                await save();
+              } finally {
+                actionLock.current = false;
+                setBusy(false);
+              }
+            }}
             disabled={locked}
             onApply={applyAgentPlan}
             applicationDraft={
@@ -1176,8 +1444,35 @@ function Studio() {
               if (!project) return;
               setFlowEditor('application');
               setPipelineVisited(true);
-              setCustomEditorPrompt({ projectId: project.id, value: request });
+              setCustomEditorPrompt({
+                projectId: project.id,
+                value: request,
+              });
               setCustomEditorSignal((value) => value + 1);
+              setTab('flow');
+            }}
+          />
+        </div>
+      )}
+      {realtimeVisited && (
+        <div hidden={tab !== 'realtime'}>
+          <RealtimeWorkbench
+            project={project}
+            onSessionChange={setRealtimeSession}
+            onPreviewChange={setRealtimePreview}
+            onActivityChange={rememberRealtimeActivity}
+            selectionRequest={pipelineSelection}
+            pipelineRevision={pipelineRevision}
+            onPipelinesChanged={() => setPipelineRevision((value) => value + 1)}
+            onEditPipeline={(id) => {
+              if (!project) return;
+              setEditPipelineRequest((current) => ({
+                projectId: project.id,
+                id,
+                nonce: (current?.nonce ?? 0) + 1,
+              }));
+              setPipelineVisited(true);
+              setFlowEditor('application');
               setTab('flow');
             }}
           />
@@ -1205,26 +1500,6 @@ function Studio() {
             pipelineRevision={pipelineRevision}
             onPipelinesChanged={() => setPipelineRevision((value) => value + 1)}
             onDraftChange={setApplicationDraft}
-          />
-        </div>
-      )}
-      {realtimeVisited && (
-        <div hidden={tab !== 'realtime'}>
-          <RealtimeWorkbench
-            project={project}
-            pipelineRevision={pipelineRevision}
-            onPipelinesChanged={() => setPipelineRevision((value) => value + 1)}
-            onEditPipeline={(id) => {
-              if (!project) return;
-              setEditPipelineRequest((current) => ({
-                projectId: project.id,
-                id,
-                nonce: (current?.nonce ?? 0) + 1,
-              }));
-              setPipelineVisited(true);
-              setFlowEditor('application');
-              setTab('flow');
-            }}
           />
         </div>
       )}
@@ -1914,203 +2189,201 @@ function Studio() {
               </ResizableWorkspace>
             </>
           )}
-          <Dialog open={resultsOpen} onOpenChange={setResultsOpen}>
-            <DialogContent className="lifecycle-results-dialog">
-              <DialogTitle>工作紀錄與檢測結果</DialogTitle>
-              <DialogDescription>
-                每次工作保留執行快照、版本及個別圖片失敗原因。
-              </DialogDescription>
-              <label htmlFor="history-job">
-                歷史工作
-                <Choice
-                  id="history-job"
-                  label="歷史工作"
-                  value={job?.id || ''}
-                  disabled={running}
-                  onChange={(id) =>
-                    void action(async () => {
-                      rememberJob(await api<Job>(`/jobs/${id}`));
-                      setResultImage('');
-                      setResultView('overlay');
-                    })
-                  }
-                  options={[
-                    { value: '', label: '尚無工作' },
-                    ...methodJobs.map((j) => ({
-                      value: j.id,
-                      label: `${time(j.created)} · ${j.kind || j.split} · ${j.status}`,
-                    })),
-                  ]}
-                />
-              </label>
-              {job && (
-                <>
-                  <JobActivity job={job} />
-                  <InspectionReport
-                    key={job.id}
-                    job={job}
-                    versions={versions}
+        </>
+      )}
+      {project && (
+        <Dialog open={resultsOpen} onOpenChange={setResultsOpen}>
+          <DialogContent className="lifecycle-results-dialog">
+            <DialogTitle>工作紀錄與檢測結果</DialogTitle>
+            <DialogDescription>
+              每次工作保留執行快照、版本及個別圖片失敗原因。
+            </DialogDescription>
+            <label htmlFor="history-job">
+              歷史工作
+              <Choice
+                id="history-job"
+                label="歷史工作"
+                value={job?.id || ''}
+                disabled={running}
+                onChange={(id) =>
+                  void action(async () => {
+                    rememberJob(await api<Job>(`/jobs/${id}`));
+                    setResultImage('');
+                    setResultView('overlay');
+                  })
+                }
+                options={[
+                  { value: '', label: '尚無工作' },
+                  ...methodJobs.map((j) => ({
+                    value: j.id,
+                    label: `${time(j.created)} · ${j.kind || j.split} · ${j.status}`,
+                  })),
+                ]}
+              />
+            </label>
+            {job && (
+              <>
+                <JobActivity job={job} />
+                <InspectionReport key={job.id} job={job} versions={versions} />
+                {job.error && (
+                  <p role="alert" className="notice error">
+                    {job.error}
+                  </p>
+                )}
+                <div className="section-row">
+                  <h2>逐張結果（{results.length}）</h2>
+                  <Choice
+                    label="結果篩選"
+                    value={effectiveResultFilter}
+                    onChange={setResultFilter}
+                    options={[
+                      { value: 'all', label: '全部結果' },
+                      ...(job.method === 'patchcore'
+                        ? [
+                            { value: 'OK', label: '正常 OK' },
+                            { value: 'NG', label: '異常 NG' },
+                            { value: 'UNKNOWN', label: '無法判定' },
+                            { value: 'UNSCORED', label: '僅辨識' },
+                          ]
+                        : []),
+                      { value: 'error', label: '執行失敗' },
+                    ]}
                   />
-                  {job.error && (
-                    <p role="alert" className="notice error">
-                      {job.error}
-                    </p>
-                  )}
-                  <div className="section-row">
-                    <h2>逐張結果（{results.length}）</h2>
-                    <Choice
-                      label="結果篩選"
-                      value={effectiveResultFilter}
-                      onChange={setResultFilter}
-                      options={[
-                        { value: 'all', label: '全部結果' },
-                        ...(job.method === 'patchcore'
-                          ? [
-                              { value: 'OK', label: '正常 OK' },
-                              { value: 'NG', label: '異常 NG' },
-                              { value: 'UNKNOWN', label: '無法判定' },
-                              { value: 'UNSCORED', label: '僅辨識' },
-                            ]
-                          : []),
-                        { value: 'error', label: '執行失敗' },
-                      ]}
-                    />
-                  </div>
-                  <div className="result-thumbs">
-                    {visibleResults.map((r) => (
-                      <StudioButton
-                        key={r.image_id}
-                        className={`result-thumb ${result?.image_id === r.image_id ? 'active' : ''}`}
-                        onClick={() => setResultImage(r.image_id)}
+                </div>
+                <div className="result-thumbs">
+                  {visibleResults.map((r) => (
+                    <StudioButton
+                      key={r.image_id}
+                      className={`result-thumb ${result?.image_id === r.image_id ? 'active' : ''}`}
+                      onClick={() => setResultImage(r.image_id)}
+                    >
+                      <img
+                        src={
+                          job.method === 'detector' && r.overlay
+                            ? r.overlay
+                            : `/api/projects/${project.id}/images/${r.image_id}/file`
+                        }
+                        alt={r.name}
+                      />
+                      <span
+                        className={`verdict ${job.method === 'patchcore' ? r.decision : 'recognition'}`}
                       >
-                        <img
-                          src={
-                            job.method === 'detector' && r.overlay
-                              ? r.overlay
-                              : `/api/projects/${project.id}/images/${r.image_id}/file`
-                          }
-                          alt={r.name}
-                        />
-                        <span
-                          className={`verdict ${job.method === 'patchcore' ? r.decision : 'recognition'}`}
-                        >
-                          {resultLabel(job.method, r)}
-                        </span>
-                        <small>{r.name}</small>
-                      </StudioButton>
-                    ))}
-                  </div>
-                  {result && (
-                    <>
-                      <div className="section-row">
-                        <h3>{result.name}</h3>
-                        <Choice
-                          label="結果影像"
-                          value={resultView}
-                          onChange={setResultView}
-                          options={[
-                            {
-                              value: 'overlay',
-                              label:
-                                job.method === 'detector'
-                                  ? '偵測框'
-                                  : job.method === 'classifier'
-                                    ? '分類圖片'
-                                    : '判定疊圖',
-                            },
-                            ...(job.method === 'patchcore' && result.heat
-                              ? [{ value: 'heat', label: '固定色階熱圖' }]
-                              : []),
-                            { value: 'crop', label: '檢查 ROI' },
-                            { value: 'original', label: '原始圖片' },
-                          ]}
-                        />
-                      </div>
-                      {result.error ? (
-                        <p role="alert" className="notice error">
-                          {result.error}
+                        {resultLabel(job.method, r)}
+                      </span>
+                      <small>{r.name}</small>
+                    </StudioButton>
+                  ))}
+                </div>
+                {result && (
+                  <>
+                    <div className="section-row">
+                      <h3>{result.name}</h3>
+                      <Choice
+                        label="結果影像"
+                        value={resultView}
+                        onChange={setResultView}
+                        options={[
+                          {
+                            value: 'overlay',
+                            label:
+                              job.method === 'detector'
+                                ? '偵測框'
+                                : job.method === 'classifier'
+                                  ? '分類圖片'
+                                  : '判定疊圖',
+                          },
+                          ...(job.method === 'patchcore' && result.heat
+                            ? [{ value: 'heat', label: '固定色階熱圖' }]
+                            : []),
+                          { value: 'crop', label: '檢查 ROI' },
+                          { value: 'original', label: '原始圖片' },
+                        ]}
+                      />
+                    </div>
+                    {result.error ? (
+                      <p role="alert" className="notice error">
+                        {result.error}
+                      </p>
+                    ) : (
+                      <>
+                        <figure className="lifecycle-result-image">
+                          <img
+                            src={
+                              resultView === 'original'
+                                ? `/api/projects/${project.id}/images/${result.image_id}/file`
+                                : result[
+                                    resultView as 'overlay' | 'crop' | 'heat'
+                                  ] || result.overlay
+                            }
+                            alt={`${result.name} ${resultView}`}
+                          />
+                          <figcaption>
+                            {resultLabel(job.method, result)} · {result.ms} ms
+                          </figcaption>
+                        </figure>
+                        <p>
+                          {result.image_score !== undefined ||
+                          result.max_score !== undefined
+                            ? `異常分數 ${(result.image_score ?? result.max_score)?.toFixed(4)} · `
+                            : ''}
+                          {result.detections &&
+                            `物件 ${result.detections.length} 個`}
                         </p>
-                      ) : (
-                        <>
-                          <figure className="lifecycle-result-image">
-                            <img
-                              src={
-                                resultView === 'original'
-                                  ? `/api/projects/${project.id}/images/${result.image_id}/file`
-                                  : result[
-                                      resultView as 'overlay' | 'crop' | 'heat'
-                                    ] || result.overlay
-                              }
-                              alt={`${result.name} ${resultView}`}
-                            />
-                            <figcaption>
-                              {resultLabel(job.method, result)} · {result.ms} ms
-                            </figcaption>
-                          </figure>
-                          <p>
-                            {result.image_score !== undefined ||
-                            result.max_score !== undefined
-                              ? `異常分數 ${(result.image_score ?? result.max_score)?.toFixed(4)} · `
-                              : ''}
-                            {result.detections &&
-                              `物件 ${result.detections.length} 個`}
-                          </p>
-                          {result.decision === 'NG' &&
-                            result.regions?.length === 0 &&
-                            job.method === 'patchcore' && (
-                              <p className="notice">
-                                整圖判定 NG；目前區域門檻／面積條件下無定位框。
-                              </p>
-                            )}
-                          {result.detections && (
-                            <p>
-                              {result.detections
-                                .map(
-                                  (d) =>
-                                    `${d.name} ${(d.confidence * 100).toFixed(1)}%`,
-                                )
-                                .join('、')}
+                        {result.decision === 'NG' &&
+                          result.regions?.length === 0 &&
+                          job.method === 'patchcore' && (
+                            <p className="notice">
+                              整圖判定 NG；目前區域門檻／面積條件下無定位框。
                             </p>
                           )}
-                          <details>
-                            <summary>各節點執行紀錄</summary>
-                            <table>
-                              <thead>
-                                <tr>
-                                  <th>節點</th>
-                                  <th>輸出尺寸</th>
-                                  <th>耗時</th>
+                        {result.detections && (
+                          <p>
+                            {result.detections
+                              .map(
+                                (d) =>
+                                  `${d.name} ${(d.confidence * 100).toFixed(1)}%`,
+                              )
+                              .join('、')}
+                          </p>
+                        )}
+                        <details>
+                          <summary>各節點執行紀錄</summary>
+                          <table>
+                            <thead>
+                              <tr>
+                                <th>節點</th>
+                                <th>輸出尺寸</th>
+                                <th>耗時</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {result.traces?.map((trace) => (
+                                <tr key={trace.id}>
+                                  <td>{labels[trace.kind] || trace.kind}</td>
+                                  <td>{trace.shape.join(' × ')}</td>
+                                  <td>{trace.ms} ms</td>
                                 </tr>
-                              </thead>
-                              <tbody>
-                                {result.traces?.map((trace) => (
-                                  <tr key={trace.id}>
-                                    <td>{labels[trace.kind] || trace.kind}</td>
-                                    <td>{trace.shape.join(' × ')}</td>
-                                    <td>{trace.ms} ms</td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </details>
-                        </>
-                      )}
-                    </>
-                  )}
-                  {!results.length && (
-                    <p className="muted">
-                      {running
-                        ? '工作執行中，結果會逐步出現。'
-                        : job.kind === 'training'
-                          ? '訓練工作不產生逐張檢測結果。完成後可執行校準或保存檢測版本。'
-                          : '此工作尚無圖片結果。'}
-                    </p>
-                  )}
-                </>
-              )}
-            </DialogContent>
-          </Dialog>
-        </>
+                              ))}
+                            </tbody>
+                          </table>
+                        </details>
+                      </>
+                    )}
+                  </>
+                )}
+                {!results.length && (
+                  <p className="muted">
+                    {running
+                      ? '工作執行中，結果會逐步出現。'
+                      : job.kind === 'training'
+                        ? '訓練工作不產生逐張檢測結果。完成後可執行校準或保存檢測版本。'
+                        : '此工作尚無圖片結果。'}
+                  </p>
+                )}
+              </>
+            )}
+          </DialogContent>
+        </Dialog>
       )}
       <Dialog
         open={deleteProjectOpen}

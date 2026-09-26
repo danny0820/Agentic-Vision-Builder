@@ -70,7 +70,7 @@ def main():
     output.flush()
     compiled = {}
     for line in sys.stdin:
-        if len(line) > 1024 * 1024:
+        if len(line.encode('utf-8')) > 4 * 1024 * 1024:
             raise ValueError('Request exceeds limit')
         log = CapturedLog()
         try:
@@ -90,8 +90,8 @@ def main():
                 result = namespace['run'](request['payload'], request['state'], request['params'])
             response = {'ok': True, 'result': result, 'log': log.value}
             encoded = json.dumps(response, ensure_ascii=False, allow_nan=False)
-            if len(encoded.encode()) > 1024 * 1024:
-                raise ValueError('Node result exceeds 1 MiB')
+            if len(encoded.encode()) > 4 * 1024 * 1024:
+                raise ValueError('Node result exceeds 4 MiB')
         except BaseException as exc:
             frames = traceback.extract_tb(exc.__traceback__)
             frame = next((item for item in reversed(frames) if item.filename == '<custom-node>'), None)

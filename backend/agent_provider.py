@@ -12,9 +12,11 @@ import json
 import os
 from pathlib import Path
 import re
+import random
 import sys
 import tempfile
 import threading
+import time
 from typing import Literal
 
 import httpx
@@ -273,29 +275,55 @@ def _client():
 
 
 def _post(url, headers, payload):
+    provider = 'Gemini' if url.startswith('https://generativelanguage.googleapis.com/') else 'OpenAI'
     try:
         with _client() as client:
-            with client.stream('POST', url, headers=headers, json=payload) as response:
-                status = response.status_code
-                if not 200 <= status < 300:
-                    if status in (401, 403):
-                        message = 'Gemini 服務驗證失敗，請聯絡系統管理員檢查金鑰權限。'
-                    elif status in (400, 404, 422):
-                        message = 'Gemini 無法處理此請求，請稍後重試或聯絡系統管理員。'
-                    elif status == 429:
-                        message = 'API 配額不足或請求過於頻繁，請檢查服務商用量後重試。'
-                    else:
-                        message = 'Agent API 暫時無法完成請求，請稍後重試。'
-                    raise HTTPException(502, message)
-                content = bytearray()
-                for chunk in response.iter_bytes():
-                    content.extend(chunk)
-                    if len(content) > MAX_RESPONSE_BYTES:
-                        raise HTTPException(502, 'Agent API 回覆超過大小限制，請縮小需求後重試。')
-                result = json.loads(content)
-                if not isinstance(result, dict):
-                    raise ValueError('invalid response')
-                return result
+            for attempt in range(2):
+                with client.stream('POST', url, headers=headers, json=payload) as response:
+                    status = response.status_code
+                    if 200 <= status < 300:
+                        content = bytearray()
+                        for chunk in response.iter_bytes():
+                            content.extend(chunk)
+                            if len(content) > MAX_RESPONSE_BYTES:
+                                raise HTTPException(502, 'Agent API 回覆超過大小限制，請縮小需求後重試。')
+                        result = json.loads(content)
+                        if not isinstance(result, dict):
+                            raise ValueError('invalid response')
+                        return result
+                    # Only expose known status names. Raw upstream messages can
+                    # echo credentials, submitted images, prompts or proxy HTML.
+                    content = bytearray()
+                    for chunk in response.iter_bytes():
+                        content.extend(chunk[:16385 - len(content)])
+                        if len(content) > 16384:
+                            break
+                    code = ''
+                    try:
+                        error = json.loads(content).get('error', {})
+                        candidate = error.get('status', '')
+                        if candidate in ('INVALID_ARGUMENT', 'FAILED_PRECONDITION', 'OUT_OF_RANGE',
+                                         'UNAUTHENTICATED', 'PERMISSION_DENIED', 'NOT_FOUND',
+                                         'RESOURCE_EXHAUSTED', 'INTERNAL', 'UNAVAILABLE', 'DEADLINE_EXCEEDED'):
+                            code = f' / {candidate}'
+                    except (ValueError, AttributeError, TypeError):
+                        pass
+                    transient = status in (500, 502, 503, 504)
+                    if not transient or attempt:
+                        if status in (401, 403):
+                            message = '驗證或權限失敗；請聯絡系統管理員檢查 API 金鑰及模型存取權限。'
+                        elif status in (400, 404, 422):
+                            message = '請求或模型設定不受支援；請聯絡系統管理員檢查模型 ID、API 版本與請求參數。'
+                        elif status in (402, 429):
+                            message = '配額、付款或請求頻率受限；請檢查服務商用量與配額後再重試。'
+                        elif transient:
+                            message = '服務暫時失敗，已自動重試 1 次仍未完成；請稍後重試。若持續失敗，請縮小需求並聯絡系統管理員。'
+                        else:
+                            message = '未能完成請求；請將此狀態碼提供給系統管理員檢查。'
+                        raise HTTPException(502, f'{provider} API（HTTP {status}{code}）：{message}')
+                # Generation has no tool side effects. Retry only explicit
+                # transient server errors, once, after releasing the response.
+                time.sleep(1 + random.uniform(0, .25))
     except httpx.TimeoutException:
         raise HTTPException(504, 'Agent API 回覆逾時，請稍後重試或改用較快的模型。') from None
     except httpx.HTTPError:

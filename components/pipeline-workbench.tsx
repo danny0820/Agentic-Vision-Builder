@@ -18,7 +18,12 @@ import {
   type NodeProps,
 } from '@xyflow/react';
 import { Bot, Code2, Pencil, Plus, Save, Trash2, Play } from 'lucide-react';
-import { api, type Project, type TrainingArtifact } from '@/lib/inspection';
+import {
+  api,
+  type Project,
+  type TrainingArtifact,
+  type InspectionVersion,
+} from '@/lib/inspection';
 import {
   errorText,
   pipelineDescriptions,
@@ -99,6 +104,11 @@ const builtinSchemas: Partial<
     },
   },
   detector: {
+    class_agnostic_nms: {
+      type: 'boolean',
+      title: '跨類別合併高度重疊框（計數用）',
+      default: false,
+    },
     confidence: {
       type: 'number',
       title: '最低信心',
@@ -115,6 +125,11 @@ const builtinSchemas: Partial<
     },
   },
   tracker: {
+    class_agnostic: {
+      type: 'boolean',
+      title: '類別變動時保留同一物件編號',
+      default: false,
+    },
     iou_threshold: {
       type: 'number',
       title: '配對 IoU 門檻',
@@ -126,7 +141,8 @@ const builtinSchemas: Partial<
       type: 'integer',
       title: '保留遺失影格數',
       default: 8,
-      minimum: 1,
+      minimum: 0,
+      maximum: 300,
     },
     max_distance: {
       type: 'number',
@@ -150,7 +166,8 @@ const builtinSchemas: Partial<
       type: 'integer',
       title: '前處理縮放尺寸',
       default: 224,
-      minimum: 32,
+      minimum: 16,
+      maximum: 2048,
     },
   },
 };
@@ -173,6 +190,7 @@ function PipelineCanvas({
   const [definitions, setDefinitions] = useState<CustomDefinition[]>([]);
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
   const [artifacts, setArtifacts] = useState<TrainingArtifact[]>([]);
+  const [versions, setVersions] = useState<InspectionVersion[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loadedId, setLoadedId] = useState('');
   const [selectedPipelineId, setSelectedPipelineId] = useState('');
@@ -280,7 +298,13 @@ function PipelineCanvas({
         undefined,
         controller.signal,
       ),
-    ]).then(([custom, saved, models]) => {
+      api<InspectionVersion[]>(
+        `/projects/${project.id}/versions`,
+        'GET',
+        undefined,
+        controller.signal,
+      ),
+    ]).then(([custom, saved, models, published]) => {
       if (controller.signal.aborted) return;
       if (custom.status === 'fulfilled')
         setDefinitions((current) => [
@@ -300,7 +324,8 @@ function PipelineCanvas({
         );
       }
       if (models.status === 'fulfilled') setArtifacts(models.value);
-      const failures = [custom, saved, models].filter(
+      if (published.status === 'fulfilled') setVersions(published.value);
+      const failures = [custom, saved, models, published].filter(
         (result) => result.status === 'rejected',
       );
       if (failures.length)
@@ -347,6 +372,8 @@ function PipelineCanvas({
           : {}),
       },
     };
+    if (typeof node.data.params.line_id === 'string')
+      node.data.params.line_id = `line-${node.id}`;
     setNodes((current) => [
       ...current.map((item) => ({ ...item, selected: false })),
       { ...node, selected: true },
@@ -523,6 +550,7 @@ function PipelineCanvas({
               kind: data.kind,
               label: data.label,
               artifact_id: data.artifact_id,
+              version_id: data.version_id,
               definition_id: data.definition_id,
               definition_version: data.definition_version,
               params: data.params,
@@ -933,34 +961,76 @@ function PipelineCanvas({
                   </label>
                   {['detector', 'classifier'].includes(selected.data.kind) && (
                     <label>
-                      綁定模型
+                      使用的檢測版本
                       <select
-                        value={selected.data.artifact_id ?? ''}
-                        onChange={(event) =>
-                          patchSelected({ artifact_id: event.target.value })
+                        value={
+                          selected.data.version_id
+                            ? `version:${selected.data.version_id}`
+                            : selected.data.artifact_id
+                              ? `artifact:${selected.data.artifact_id}`
+                              : ''
                         }
+                        onChange={(event) => {
+                          const [type, id] = event.target.value.split(':');
+                          const params = { ...selected.data.params };
+                          if (type === 'version') {
+                            delete params.confidence;
+                            delete params.iou;
+                          }
+                          patchSelected(
+                            type === 'version'
+                              ? {
+                                  version_id: id,
+                                  params,
+                                  artifact_id: versions.find((v) => v.id === id)
+                                    ?.artifact_id,
+                                }
+                              : {
+                                  version_id: undefined,
+                                  artifact_id: id || undefined,
+                                },
+                          );
+                        }}
                       >
-                        <option value="">選擇已訓練／匯入的模型</option>
-                        {artifacts
-                          .filter(
-                            (artifact) =>
-                              artifact.method === selected.data.kind,
-                          )
-                          .map((artifact) => (
-                            <option
-                              key={artifact.id}
-                              value={artifact.id}
-                              disabled={artifact.status !== 'ready'}
-                            >
-                              {typeof artifact.metadata.name === 'string'
-                                ? artifact.metadata.name
-                                : artifact.id.slice(0, 10)}
-                              {artifact.status !== 'ready' ? '（不可用）' : ''}
-                            </option>
-                          ))}
+                        <option value="">選擇已保存的檢測版本</option>
+                        <optgroup label="已保存版本（建議）">
+                          {versions
+                            .filter((v) => v.method === selected.data.kind)
+                            .map((v) => (
+                              <option
+                                key={v.id}
+                                value={`version:${v.id}`}
+                                disabled={!v.valid}
+                              >
+                                {v.name}
+                                {!v.valid ? '（不可用）' : ''}
+                              </option>
+                            ))}
+                        </optgroup>
+                        <optgroup label="進階：未發布的模型產物">
+                          {artifacts
+                            .filter(
+                              (artifact) =>
+                                artifact.method === selected.data.kind,
+                            )
+                            .map((artifact) => (
+                              <option
+                                key={artifact.id}
+                                value={`artifact:${artifact.id}`}
+                                disabled={artifact.status !== 'ready'}
+                              >
+                                {typeof artifact.metadata.name === 'string'
+                                  ? artifact.metadata.name
+                                  : `${artifact.method === 'classifier' ? '分類' : '偵測'}訓練模型 · ${new Date(artifact.created * 1000).toLocaleString()}`}
+                                {artifact.status !== 'ready'
+                                  ? '（不可用）'
+                                  : ''}
+                              </option>
+                            ))}
+                        </optgroup>
                       </select>
                       <small>
-                        每個模型節點獨立綁定。使用現有訓練／匯入功能準備模型。
+                        保存版本包含模型、前處理與判定規則。未發布產物只沿用訓練前處理，適合進階驗證。
                       </small>
                     </label>
                   )}

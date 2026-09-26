@@ -1,0 +1,354 @@
+/* The full-page conversation is opt-in; compact application chats keep their UI. */
+.agent-workbench.agent-chat-shell.agent-fullscreen {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--surface-panel);
+  box-shadow: none;
+}
+.agent-chat-shell.agent-fullscreen .agent-heading {
+  padding: 8px 24px;
+  gap: 16px;
+  border-bottom-color: var(--line-soft);
+}
+.agent-fullscreen .agent-heading h1 {
+  font-size: 16px;
+  line-height: 1.3;
+}
+.agent-fullscreen .agent-identity {
+  gap: 10px;
+}
+.agent-fullscreen .agent-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+.agent-fullscreen .agent-avatar svg {
+  width: 19px;
+  height: 19px;
+}
+.agent-fullscreen .agent-header-actions {
+  gap: 8px;
+}
+.agent-fullscreen .agent-header-actions button {
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.agent-fullscreen .agent-identity .agent-activity {
+  margin-top: 3px;
+}
+.agent-fullscreen .agent-activity-label {
+  line-height: 1.35;
+}
+.agent-fullscreen .agent-activity[data-tone='idle'] small,
+.agent-fullscreen .agent-activity[data-tone='success'] small {
+  display: none;
+}
+.agent-fullscreen .agent-identity .agent-activity small {
+  margin-top: 2px;
+  -webkit-line-clamp: 1;
+}
+.agent-fullscreen .agent-work-activities {
+  align-items: flex-start;
+  gap: 6px;
+  padding: 5px 24px;
+  background: var(--surface-panel);
+}
+.agent-fullscreen .agent-work-activities > .agent-work-status {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.agent-fullscreen .agent-work-status > .agent-activity {
+  align-items: center;
+  padding: 4px 9px;
+  border-radius: 14px;
+}
+.agent-fullscreen .agent-work-status .agent-activity > svg {
+  margin-top: 0;
+}
+.agent-fullscreen .agent-work-status .agent-activity > div {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.agent-fullscreen .agent-work-status .agent-activity small {
+  margin: 0;
+  line-height: 1.4;
+}
+.agent-fullscreen > .agent-muted {
+  margin: 0;
+  padding: 8px 24px;
+}
+.agent-fullscreen .agent-chat-log {
+  padding: 28px 24px 32px;
+  background: var(--surface-panel);
+  scrollbar-gutter: stable;
+  overflow-anchor: none;
+}
+.agent-fullscreen .agent-message-stream {
+  width: min(860px, 100%);
+  margin-inline: auto;
+}
+.agent-fullscreen .agent-chat-message {
+  font-size: 15px;
+  line-height: 1.85;
+  box-shadow: none;
+}
+.agent-fullscreen .agent-chat-message.assistant {
+  width: 100%;
+  max-width: 100%;
+  padding: 14px 0;
+  margin: 0 0 20px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.agent-fullscreen .agent-chat-message.assistant::before {
+  content: none;
+}
+.agent-fullscreen .agent-chat-message.user {
+  margin: 12px 0 20px auto;
+  max-width: min(78%, 680px);
+  padding: 12px 18px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--surface-control);
+}
+.agent-fullscreen .agent-chat-speaker {
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.agent-fullscreen .agent-chat-message.agent-welcome {
+  text-align: center;
+  padding: clamp(22px, 6dvh, 70px) 0 16px;
+  margin-bottom: 18px;
+}
+.agent-fullscreen .agent-welcome .agent-chat-speaker {
+  display: none;
+}
+.agent-fullscreen .agent-welcome h2 {
+  margin: 0 0 12px;
+  color: var(--foreground);
+  font-size: clamp(24px, 3.2vw, 36px);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.3;
+}
+.agent-fullscreen .agent-welcome p {
+  color: var(--muted-foreground);
+  font-size: 14px;
+}
+.agent-fullscreen .agent-suggestions {
+  margin: 20px 0 32px;
+}
+.agent-fullscreen .agent-suggestions-heading {
+  justify-content: center;
+  margin-bottom: 16px;
+}
+.agent-fullscreen .agent-suggestions-heading h2 {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.agent-fullscreen .agent-suggestions-heading > span {
+  display: none;
+}
+.agent-fullscreen .agent-suggestion-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.agent-fullscreen .agent-suggestion {
+  min-height: 90px;
+  padding: 15px;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 400;
+  border-color: var(--border);
+  border-radius: 14px;
+  box-shadow: none;
+}
+.agent-fullscreen .agent-suggestion-badge {
+  flex-basis: 30px;
+  height: 30px;
+}
+.agent-fullscreen .agent-more-examples {
+  margin-top: 16px;
+}
+.agent-fullscreen .agent-more-examples > summary {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  list-style: none;
+}
+.agent-fullscreen .agent-more-examples > summary::-webkit-details-marker {
+  display: none;
+}
+.agent-fullscreen .agent-more-examples[open] > summary svg {
+  transform: rotate(180deg);
+}
+.agent-fullscreen .agent-more-examples .agent-suggestion-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 10px;
+}
+.agent-fullscreen .agent-more-examples .agent-suggestion {
+  min-height: 58px;
+}
+.agent-fullscreen .agent-chat-typing,
+.agent-fullscreen .agent-questions {
+  margin-left: 0;
+}
+.agent-fullscreen .agent-tool-panels {
+  width: min(1100px, 100%);
+  min-width: 0;
+  margin-inline: auto;
+}
+.agent-fullscreen .agent-tool-card {
+  min-width: 0;
+  margin: 24px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface-panel);
+  overflow: hidden;
+}
+.agent-fullscreen .agent-tool-card[hidden] {
+  display: none;
+}
+.agent-fullscreen .agent-tool-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.agent-fullscreen .agent-tool-header > div {
+  min-width: 0;
+}
+.agent-fullscreen .agent-tool-header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.agent-fullscreen .agent-tool-header p {
+  margin: 5px 0 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.agent-fullscreen .agent-tool-header > button {
+  flex-shrink: 0;
+  min-height: 32px;
+  font-size: 12px;
+}
+.agent-fullscreen .agent-tool-header > button svg {
+  transform: rotate(180deg);
+}
+.agent-fullscreen .agent-tool-content {
+  min-width: 0;
+}
+.agent-fullscreen .agent-tool-toolbar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: min(860px, 100%);
+  margin-inline: auto;
+  padding: 10px 20px 0;
+  background: var(--surface-panel);
+}
+.agent-fullscreen .agent-tool-toolbar button {
+  min-height: 34px;
+  border-radius: 18px;
+  padding: 6px 12px;
+  font-size: 12px;
+}
+.agent-fullscreen .agent-tool-toolbar button[aria-expanded='true'] {
+  color: var(--primary);
+  background: var(--accent);
+  border-color: var(--gold-line);
+}
+.agent-fullscreen .agent-tool-toolbar button[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.agent-fullscreen .agent-request {
+  width: min(860px, 100%);
+  margin-inline: auto;
+  padding: 10px 20px max(10px, env(safe-area-inset-bottom));
+  border-top: 0;
+  background: var(--surface-panel);
+}
+.agent-fullscreen .agent-composer-row {
+  padding: 10px;
+  gap: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 22px;
+  background: var(--surface-control);
+}
+.agent-fullscreen .agent-composer-field textarea {
+  background: transparent;
+  border-color: transparent;
+  min-height: 48px;
+  height: 54px;
+}
+.agent-fullscreen .agent-generate {
+  flex-basis: 44px;
+  width: 44px;
+  min-height: 44px;
+  border-radius: 14px;
+}
+.agent-fullscreen .agent-composer-hint {
+  margin-top: 0;
+  font-size: 10px;
+}
+@media (max-width: 720px) {
+  .agent-chat-shell.agent-fullscreen .agent-heading {
+    padding: 8px 14px;
+    align-items: flex-start;
+  }
+  .agent-fullscreen .agent-chat-log {
+    padding: 18px 14px 22px;
+  }
+  .agent-fullscreen .agent-work-activities {
+    padding-inline: 14px;
+    max-height: 100px;
+  }
+  .agent-fullscreen .agent-chat-message.agent-welcome {
+    padding-block: 24px 12px;
+  }
+  .agent-fullscreen .agent-suggestion-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .agent-fullscreen .agent-suggestion {
+    min-height: 58px;
+  }
+  .agent-fullscreen .agent-more-examples .agent-suggestion-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .agent-fullscreen .agent-tool-header {
+    padding: 12px;
+    align-items: flex-start;
+  }
+  .agent-fullscreen .agent-tool-toolbar,
+  .agent-fullscreen .agent-request {
+    padding-inline: 10px;
+  }
+  .agent-fullscreen .agent-composer-tools {
+    flex-direction: row;
+  }
+  .agent-fullscreen .agent-chat-message.user {
+    max-width: 90%;
+  }
+}
