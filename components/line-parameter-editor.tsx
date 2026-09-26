@@ -66,7 +66,10 @@ export default function LineParameterEditor({
     <div className="cf-line-editor">
       <div
         className="cf-line-stage"
-        style={{ aspectRatio: `${width} / ${height}` }}
+        style={{
+          aspectRatio: `${width} / ${height}`,
+          width: `min(100%, ${(width / height) * 64}dvh)`,
+        }}
       >
         {/* eslint-disable-next-line next/no-img-element -- Original image dimensions must match the editable line coordinates. */}
         {image && <img src={image.url} alt={image.name} draggable={false} />}

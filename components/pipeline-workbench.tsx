@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -17,12 +17,10 @@ import {
   type Edge,
   type NodeProps,
 } from '@xyflow/react';
-import { Bot, Code2, Plus, Save, Trash2, Play } from 'lucide-react';
+import { Bot, Code2, Pencil, Plus, Save, Trash2, Play } from 'lucide-react';
 import { api, type Project, type TrainingArtifact } from '@/lib/inspection';
 import {
   errorText,
-  isLine,
-  isDetectionRoi,
   pipelineDescriptions,
   pipelineLabels,
   schemaDefaults,
@@ -46,10 +44,8 @@ import ResizableWorkspace, {
   PanelResizeHandle,
 } from '@/components/resizable-workspace';
 import CustomNodeEditor from '@/components/custom-node-editor';
-import LineParameterEditor from '@/components/line-parameter-editor';
-import DetectionRoiEditor from '@/components/detection-roi-editor';
-import StructuredParameterField from '@/components/structured-parameter-field';
-import ClassificationRuleFields from '@/components/classification-rule-fields';
+import ApplicationParameterFields from '@/components/application-parameter-fields';
+import ApplicationNodeOperationDialog from '@/components/application-node-operation-dialog';
 import type { AgentApplicationPlan, ApplicationDraft } from '@/lib/agent';
 
 type PipelineWorkbenchProps = {
@@ -57,7 +53,11 @@ type PipelineWorkbenchProps = {
   disabled?: boolean;
   active?: boolean;
   openCustomEditorSignal?: number;
+  openCustomEditorPrompt?: string;
   applicationPlan?: AgentApplicationPlan | null;
+  editPipelineRequest?: { projectId: string; id: string; nonce: number } | null;
+  pipelineRevision?: number;
+  onPipelinesChanged?: () => void;
   onDraftChange?: (draft: ApplicationDraft) => void;
 };
 
@@ -160,7 +160,11 @@ function PipelineCanvas({
   disabled = false,
   active = true,
   openCustomEditorSignal = 0,
+  openCustomEditorPrompt = '',
   applicationPlan,
+  editPipelineRequest,
+  pipelineRevision = 0,
+  onPipelinesChanged,
   onDraftChange,
 }: PipelineWorkbenchProps) {
   const [nodes, setNodes] = useState<PipelineNode[]>([]);
@@ -171,17 +175,30 @@ function PipelineCanvas({
   const [artifacts, setArtifacts] = useState<TrainingArtifact[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loadedId, setLoadedId] = useState('');
+  const [selectedPipelineId, setSelectedPipelineId] = useState('');
   const [dirty, setDirty] = useState(false);
   const [showEditor, setShowEditor] = useState(false);
   const [editingDefinition, setEditingDefinition] = useState<
     CustomDefinition | undefined
   >();
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
+  const [editorAgentPrompt, setEditorAgentPrompt] = useState('');
+  const [createdAgentNodes, setCreatedAgentNodes] = useState<
+    {
+      id: string;
+      name: string;
+      version: number;
+      request: string;
+    }[]
+  >([]);
+  const [agentHandoffComplete, setAgentHandoffComplete] = useState(false);
   const [editorKey, setEditorKey] = useState(0);
   const [lastEditorSignal, setLastEditorSignal] = useState(0);
   const [imageId, setImageId] = useState(project.images[0]?.id ?? '');
   const [preview, setPreview] = useState<FramePayload | null>(null);
-  const [busy, setBusy] = useState<'save' | 'preview' | 'load' | null>(null);
+  const [busy, setBusy] = useState<
+    'save' | 'preview' | 'load' | 'delete' | null
+  >(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [agentUndo, setAgentUndo] = useState<{
@@ -199,6 +216,7 @@ function PipelineCanvas({
   const issues = validatePipeline(nodes, edges);
   const locked = disabled || busy !== null;
   const appliedPlanId = useRef<string | null>(null);
+  const handledEditRequest = useRef<number | null>(null);
   const pendingFit = useRef(false);
   const { fitView } = useReactFlow();
   const nodesInitialized = useNodesInitialized();
@@ -218,6 +236,7 @@ function PipelineCanvas({
     setEdges(applicationPlan.edges);
     setName(applicationPlan.name);
     setLoadedId('');
+    setSelectedPipelineId('');
     setSelectedId(null);
     setDirty(true);
     setPreview(null);
@@ -274,7 +293,12 @@ function PipelineCanvas({
               ),
           ),
         ]);
-      if (saved.status === 'fulfilled') setPipelines(saved.value);
+      if (saved.status === 'fulfilled') {
+        setPipelines(saved.value);
+        setSelectedPipelineId((current) =>
+          saved.value.some((item) => item.id === current) ? current : '',
+        );
+      }
       if (models.status === 'fulfilled') setArtifacts(models.value);
       const failures = [custom, saved, models].filter(
         (result) => result.status === 'rejected',
@@ -289,12 +313,17 @@ function PipelineCanvas({
         );
     });
     return () => controller.abort();
-  }, [project.id, active]);
+  }, [project.id, active, pipelineRevision]);
 
   if (openCustomEditorSignal !== lastEditorSignal) {
     setLastEditorSignal(openCustomEditorSignal);
     setEditingDefinition(undefined);
     setEditingNodeId(null);
+    setEditorAgentPrompt(openCustomEditorPrompt);
+    if (openCustomEditorPrompt) {
+      setCreatedAgentNodes([]);
+      setAgentHandoffComplete(false);
+    }
     setShowEditor(true);
     setEditorKey(editorKey + 1);
   }
@@ -347,9 +376,18 @@ function PipelineCanvas({
     setNotice('');
   }
 
-  function openEditor(custom?: CustomDefinition, nodeId?: string) {
+  function openEditor(
+    custom?: CustomDefinition,
+    nodeId?: string,
+    agentPrompt = '',
+  ) {
     setEditingDefinition(custom);
     setEditingNodeId(nodeId ?? null);
+    setEditorAgentPrompt(agentPrompt);
+    if (agentPrompt) {
+      setCreatedAgentNodes([]);
+      setAgentHandoffComplete(false);
+    }
     setEditorKey((value) => value + 1);
     setShowEditor(true);
   }
@@ -368,52 +406,77 @@ function PipelineCanvas({
     }
   }
 
-  async function load(id: string) {
-    if (!id) return;
-    setBusy('load');
-    setError('');
-    try {
-      const saved = await api<Pipeline>(
-        `/projects/${project.id}/pipelines/${id}`,
-      );
-      setNodes(saved.nodes.map((node) => ({ ...node, type: 'pipeline' })));
-      setEdges(saved.edges);
-      setName(saved.name);
-      setLoadedId(saved.id);
-      setDirty(false);
-      setSelectedId(null);
-      setPreview(null);
-      setNotice('已載入保存版本。修改後可另存新版本。');
-      const missing = saved.nodes.filter(
-        (node) =>
-          node.data.kind === 'custom_logic' &&
-          !definitions.some(
-            (item) =>
-              item.id === node.data.definition_id &&
-              item.version === node.data.definition_version,
+  const load = useCallback(
+    async (id: string) => {
+      if (!id) return;
+      if (
+        dirty &&
+        !window.confirm(
+          '目前應用畫布有未保存的修改。要載入所選流程並取代草稿嗎？',
+        )
+      )
+        return;
+      setBusy('load');
+      setError('');
+      try {
+        const saved = await api<Pipeline>(
+          `/projects/${project.id}/pipelines/${id}`,
+        );
+        setNodes(saved.nodes.map((node) => ({ ...node, type: 'pipeline' })));
+        setEdges(saved.edges);
+        setName(saved.name);
+        setLoadedId(saved.id);
+        setSelectedPipelineId(saved.id);
+        setDirty(false);
+        setSelectedId(null);
+        setPreview(null);
+        setNotice(
+          `已載入「${saved.name}」v${saved.version}。修改後可另存新版本。`,
+        );
+        const missing = saved.nodes.filter(
+          (node) =>
+            node.data.kind === 'custom_logic' &&
+            !definitions.some(
+              (item) =>
+                item.id === node.data.definition_id &&
+                item.version === node.data.definition_version,
+            ),
+        );
+        const fetched = await Promise.allSettled(
+          missing.map((node) =>
+            api<CustomDefinition>(
+              `/custom-nodes/${node.data.definition_id}/versions/${node.data.definition_version}`,
+            ),
           ),
-      );
-      const fetched = await Promise.allSettled(
-        missing.map((node) =>
-          api<CustomDefinition>(
-            `/custom-nodes/${node.data.definition_id}/versions/${node.data.definition_version}`,
+        );
+        setDefinitions((current) => [
+          ...current,
+          ...fetched.flatMap((result) =>
+            result.status === 'fulfilled' ? [result.value] : [],
           ),
-        ),
-      );
-      setDefinitions((current) => [
-        ...current,
-        ...fetched.flatMap((result) =>
-          result.status === 'fulfilled' ? [result.value] : [],
-        ),
-      ]);
-      const failure = fetched.find((result) => result.status === 'rejected');
-      if (failure?.status === 'rejected') setError(errorText(failure.reason));
-    } catch (reason) {
-      setError(errorText(reason));
-    } finally {
-      setBusy(null);
-    }
-  }
+        ]);
+        const failure = fetched.find((result) => result.status === 'rejected');
+        if (failure?.status === 'rejected') setError(errorText(failure.reason));
+      } catch (reason) {
+        setError(errorText(reason));
+      } finally {
+        setBusy(null);
+      }
+    },
+    [definitions, dirty, project.id],
+  );
+
+  useEffect(() => {
+    if (
+      !active ||
+      !editPipelineRequest ||
+      editPipelineRequest.projectId !== project.id ||
+      handledEditRequest.current === editPipelineRequest.nonce
+    )
+      return;
+    handledEditRequest.current = editPipelineRequest.nonce;
+    void load(editPipelineRequest.id);
+  }, [active, editPipelineRequest, load, project.id]);
 
   async function refreshLibrary() {
     setBusy('load');
@@ -473,7 +536,9 @@ function PipelineCanvas({
         },
       );
       setPipelines((current) => [saved, ...current]);
+      onPipelinesChanged?.();
       setLoadedId(saved.id);
+      setSelectedPipelineId(saved.id);
       setDirty(false);
       setNotice(
         `已保存「${saved.name}」v${saved.version}，可到 Real-time 載入。`,
@@ -483,6 +548,66 @@ function PipelineCanvas({
     } finally {
       setBusy(null);
     }
+  }
+
+  async function deleteSelectedPipeline() {
+    const selectedPipeline = pipelines.find(
+      (item) => item.id === selectedPipelineId,
+    );
+    if (
+      !selectedPipeline ||
+      !window.confirm(
+        `確定刪除「${selectedPipeline.name}」v${selectedPipeline.version}？此版本將無法再載入。`,
+      )
+    )
+      return;
+    setBusy('delete');
+    setError('');
+    try {
+      await api(
+        `/projects/${project.id}/pipelines/${selectedPipeline.id}`,
+        'DELETE',
+      );
+      setPipelines((current) =>
+        current.filter((item) => item.id !== selectedPipeline.id),
+      );
+      setSelectedPipelineId('');
+      if (loadedId === selectedPipeline.id) {
+        setLoadedId('');
+        setDirty(true);
+        setPreview(null);
+      }
+      setNotice(
+        `已刪除「${selectedPipeline.name}」v${selectedPipeline.version}。`,
+      );
+      onPipelinesChanged?.();
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function newBlankPipeline() {
+    if (
+      dirty &&
+      !window.confirm(
+        '目前應用畫布有未保存的修改。要建立空白流程並取代草稿嗎？',
+      )
+    )
+      return false;
+    setNodes([]);
+    setEdges([]);
+    setLoadedId('');
+    setSelectedPipelineId('');
+    setSelectedId(null);
+    setDirty(false);
+    setName('我的檢測流程');
+    setPreview(null);
+    setShowValidation(false);
+    setError('');
+    setNotice('已建立空白流程。');
+    return true;
   }
 
   async function runPreview() {
@@ -522,6 +647,20 @@ function PipelineCanvas({
   const classNames = Array.isArray(modelClasses)
     ? modelClasses.filter((name): name is string => typeof name === 'string')
     : [];
+  const complexSettings =
+    selected?.data.kind === 'detection_roi' ||
+    classificationRules ||
+    Object.keys(fields).length >= 4 ||
+    Object.values(fields).some(
+      (schema) =>
+        schema.type === 'line' ||
+        schema.format === 'line' ||
+        schema.type === 'object' ||
+        schema.type === 'array',
+    );
+  const upstreamRoi = selected
+    ? upstreamDetectionRoi(nodes, edges, selected.id)
+    : undefined;
 
   return (
     <section
@@ -556,11 +695,17 @@ function PipelineCanvas({
           <label className="cf-inline-label">
             已保存流程
             <select
-              value={loadedId}
+              value={selectedPipelineId}
               disabled={locked}
-              onChange={(event) => void load(event.target.value)}
+              onChange={(event) => {
+                if (event.target.value === '__new__') {
+                  if (!newBlankPipeline())
+                    event.currentTarget.value = selectedPipelineId;
+                } else setSelectedPipelineId(event.target.value);
+              }}
             >
               <option value="">選擇流程版本</option>
+              <option value="__new__">新增空白流程</option>
               {pipelines.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.name} · v{item.version}
@@ -568,28 +713,31 @@ function PipelineCanvas({
               ))}
             </select>
           </label>
-          <button
+          <StudioButton
             type="button"
-            disabled={locked}
-            onClick={() => {
-              setNodes([]);
-              setEdges([]);
-              setLoadedId('');
-              setSelectedId(null);
-              setDirty(false);
-              setName('我的檢測流程');
-              setPreview(null);
-              setShowValidation(false);
-            }}
+            onClick={() => void load(selectedPipelineId)}
+            busy={busy === 'load'}
+            disabled={locked || !selectedPipelineId}
           >
-            新增空白流程
-          </button>
+            <Pencil size={15} /> 修改流程
+          </StudioButton>
+          <StudioButton
+            type="button"
+            className="danger-quiet"
+            onClick={() => void deleteSelectedPipeline()}
+            busy={busy === 'delete'}
+            disabled={locked || !selectedPipelineId}
+          >
+            <Trash2 size={15} /> 刪除流程
+          </StudioButton>
           <span className="cf-hint">
             {dirty
               ? '有未保存的修改'
-              : loadedId
-                ? '已保存版本'
-                : '空白畫布，自行加入節點'}
+              : selectedPipelineId && selectedPipelineId !== loadedId
+                ? '所選版本尚未載入，請按修改流程'
+                : loadedId
+                  ? '已保存版本'
+                  : '空白畫布，自行加入節點'}
           </span>
         </div>
         {agentUndo &&
@@ -824,138 +972,35 @@ function PipelineCanvas({
                       <Bot size={14} /> 讓 Agent 修改功能
                     </button>
                   )}
-                  {classificationRules && (
-                    <ClassificationRuleFields
-                      params={{
-                        ...schemaDefaults({ properties: fields }),
-                        ...selected.data.params,
-                      }}
+                  {complexSettings ? (
+                    <ApplicationNodeOperationDialog
+                      key={selected.id}
+                      node={selected}
+                      fields={fields}
+                      project={project}
+                      initialImageId={imageId}
+                      classificationRules={classificationRules}
                       classNames={classNames}
+                      upstreamRoi={upstreamRoi}
+                      disabled={locked}
+                      onApply={(params, selectedImageId) => {
+                        patchSelected({ params });
+                        setImageId(selectedImageId);
+                      }}
+                    />
+                  ) : (
+                    <ApplicationParameterFields
+                      node={selected}
+                      fields={fields}
+                      params={selected.data.params}
                       onChange={(params) => patchSelected({ params })}
+                      classificationRules={false}
+                      classNames={classNames}
+                      image={referenceImage}
+                      upstreamRoi={upstreamRoi}
+                      disabled={locked}
                     />
                   )}
-                  {Object.entries(fields)
-                    .filter(
-                      ([key]) =>
-                        !classificationRules ||
-                        !['routes', 'thresholds', 'default_threshold'].includes(
-                          key,
-                        ),
-                    )
-                    .map(([key, schema]) => {
-                      const value = selected.data.params[key] ?? schema.default;
-                      const change = (next: unknown) =>
-                        patchSelected({
-                          params: { ...selected.data.params, [key]: next },
-                        });
-                      return (
-                        <div className="cf-param" key={`${selected.id}-${key}`}>
-                          <label>
-                            {schema.title ?? key}
-                            {schema.description && (
-                              <small>{schema.description}</small>
-                            )}
-                          </label>
-                          {selected.data.kind === 'detection_roi' &&
-                          key === 'roi' ? (
-                            <DetectionRoiEditor
-                              value={
-                                isDetectionRoi(value)
-                                  ? value
-                                  : { x: 0, y: 0, w: 1, h: 1 }
-                              }
-                              onChange={change}
-                              image={referenceImage}
-                              disabled={locked}
-                            />
-                          ) : schema.type === 'line' ||
-                            schema.format === 'line' ? (
-                            <LineParameterEditor
-                              value={
-                                isLine(value)
-                                  ? value
-                                  : { x1: 0.2, y1: 0.5, x2: 0.8, y2: 0.5 }
-                              }
-                              onChange={change}
-                              image={referenceImage}
-                              roi={upstreamDetectionRoi(
-                                nodes,
-                                edges,
-                                selected.id,
-                              )}
-                              directional={Boolean(fields.direction)}
-                              disabled={locked}
-                            />
-                          ) : schema.enum ? (
-                            <select
-                              aria-label={schema.title ?? key}
-                              value={
-                                ['string', 'number', 'boolean'].includes(
-                                  typeof value,
-                                )
-                                  ? String(value as string | number | boolean)
-                                  : ''
-                              }
-                              onChange={(event) =>
-                                change(
-                                  schema.enum?.find(
-                                    (item) =>
-                                      String(item) === event.target.value,
-                                  ),
-                                )
-                              }
-                            >
-                              <option value="">請選擇</option>
-                              {schema.enum.map((item) => (
-                                <option key={String(item)} value={String(item)}>
-                                  {String(item)}
-                                </option>
-                              ))}
-                            </select>
-                          ) : schema.type === 'boolean' ? (
-                            <input
-                              aria-label={schema.title ?? key}
-                              type="checkbox"
-                              checked={Boolean(value)}
-                              onChange={(event) => change(event.target.checked)}
-                            />
-                          ) : ['number', 'integer'].includes(
-                              schema.type ?? '',
-                            ) ? (
-                            <input
-                              aria-label={schema.title ?? key}
-                              type="number"
-                              min={schema.minimum}
-                              max={schema.maximum}
-                              step={schema.type === 'integer' ? 1 : 'any'}
-                              value={typeof value === 'number' ? value : ''}
-                              onChange={(event) =>
-                                change(
-                                  event.target.value === ''
-                                    ? null
-                                    : Number(event.target.value),
-                                )
-                              }
-                            />
-                          ) : schema.type === 'object' ||
-                            schema.type === 'array' ? (
-                            <StructuredParameterField
-                              key={`${selected.id}-${key}-${selected.data.definition_version}`}
-                              value={value}
-                              schema={schema}
-                              label={schema.title ?? key}
-                              onChange={change}
-                            />
-                          ) : (
-                            <input
-                              aria-label={schema.title ?? key}
-                              value={typeof value === 'string' ? value : ''}
-                              onChange={(event) => change(event.target.value)}
-                            />
-                          )}
-                        </div>
-                      );
-                    })}
                   <button
                     type="button"
                     className="cf-danger"
@@ -1020,6 +1065,9 @@ function PipelineCanvas({
         key={project.id}
         draft={{ project_id: project.id, name, nodes, edges }}
         disabled={locked}
+        onCreateNode={(request) => openEditor(undefined, undefined, request)}
+        createdNodes={agentHandoffComplete ? createdAgentNodes : []}
+        externalNodeRequest={openCustomEditorPrompt}
         onApply={(plan, expected) => {
           if (
             locked ||
@@ -1051,10 +1099,19 @@ function PipelineCanvas({
           key={editorKey}
           projectId={project.id}
           initialDefinition={editingDefinition}
+          initialAgentPrompt={editorAgentPrompt}
           currentFlow={{ name, nodes, edges }}
           upstreamSample={preview as unknown as JsonObject | undefined}
           onClose={() => setShowEditor(false)}
-          onSaved={(saved, saveMode) => {
+          onCandidateBatchReplaced={() => {
+            if (!editorAgentPrompt) return;
+            setCreatedAgentNodes([]);
+            setAgentHandoffComplete(false);
+            setNotice(
+              '已重新生成自訂節點候選。先前保存的節點仍在畫布，請確認是否需要保留。',
+            );
+          }}
+          onSaved={(saved, saveMode, handoffComplete) => {
             setDefinitions((current) => [
               saved,
               ...current.filter(
@@ -1087,6 +1144,22 @@ function PipelineCanvas({
             setNotice(
               `已加入「${saved.name}」v${saved.version}，請在畫布連接節點。`,
             );
+            if (editorAgentPrompt && saved.id && saved.version) {
+              setCreatedAgentNodes((current) => [
+                ...current,
+                {
+                  id: saved.id!,
+                  name: saved.name,
+                  version: saved.version!,
+                  request: editorAgentPrompt,
+                },
+              ]);
+              if (handoffComplete) {
+                setAgentHandoffComplete(true);
+                setEditorAgentPrompt('');
+                setShowEditor(false);
+              }
+            }
           }}
         />
       )}

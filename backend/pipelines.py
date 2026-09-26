@@ -83,6 +83,33 @@ def pipeline_detail(pid, identifier):
     return get_pipeline(pid, identifier)
 
 
+@router.delete('/api/projects/{pid}/pipelines/{identifier}')
+def delete_pipeline(pid, identifier):
+    from .realtime import ACTIVE
+
+    api.load_project(pid)
+    with api.lock:
+        with api.db() as connection:
+            row = connection.execute(
+                'SELECT id FROM pipelines WHERE id=? AND project_id=?', (identifier, pid)
+            ).fetchone()
+            if row is None:
+                raise HTTPException(404, '找不到此專案的檢測流程版本')
+            sessions = connection.execute(
+                'SELECT body FROM realtime_sessions WHERE project_id=?', (pid,)
+            ).fetchall()
+            if any(
+                (session := json.loads(item['body'])).get('pipeline_id') == identifier
+                and session.get('status') in ACTIVE
+                for item in sessions
+            ):
+                raise HTTPException(409, '此流程版本正在檢測，請先停止檢測再刪除')
+            connection.execute(
+                'DELETE FROM pipelines WHERE id=? AND project_id=?', (identifier, pid)
+            )
+    return {'deleted_id': identifier}
+
+
 @router.post('/api/projects/{pid}/pipelines')
 def save_pipeline(pid, body: PipelineCreate):
     api.load_project(pid)

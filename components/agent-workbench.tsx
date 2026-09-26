@@ -263,12 +263,14 @@ export default function AgentWorkbench({
   onApply,
   applicationDraft,
   onApplyApplication,
+  onCreateCustomNode,
 }: {
   project: Project | null;
   disabled: boolean;
   onApply: (plan: AgentPlan, target: Target, name: string) => Promise<void>;
   applicationDraft?: ApplicationDraft | null;
   onApplyApplication: (plan: AgentApplicationPlan) => Promise<void>;
+  onCreateCustomNode: (request: string) => void;
 }) {
   const [config, setConfig] = useState<AgentConfig | null>(null);
   const [prompt, setPrompt] = useState('');
@@ -542,6 +544,11 @@ export default function AgentWorkbench({
         },
       ]);
       if (next.questions.length) {
+        setPlan(null);
+        setApplicationPlan(null);
+        setPreviewOpen(false);
+        setApplicationPreviewOpen(false);
+      } else if (next.custom_node_request) {
         setPlan(null);
         setApplicationPlan(null);
         setPreviewOpen(false);
@@ -857,6 +864,16 @@ export default function AgentWorkbench({
                     <Send size={15} /> 送出回答
                   </StudioButton>
                 </form>
+              )}
+              {turn?.custom_node_request && !turn.questions.length && (
+                <StudioButton
+                  type="button"
+                  className="secondary agent-message-plan"
+                  disabled={busy || disabled || !project}
+                  onClick={() => onCreateCustomNode(turn.custom_node_request!)}
+                >
+                  讓 Agent 建立所需自訂節點 <ArrowRight size={15} />
+                </StudioButton>
               )}
             </>
           )}

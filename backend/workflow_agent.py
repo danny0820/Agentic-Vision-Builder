@@ -246,6 +246,7 @@ class ChatReply(StrictRecipe):
     message: str = Field(min_length=1, max_length=4000)
     recipe: Recipe | None = None
     application_recipe: ApplicationRecipe | None = None
+    custom_node_request: str | None = Field(default=None, max_length=2500)
     questions: list[ClarifyingQuestion] = Field(default_factory=list, max_length=3)
 
     @model_validator(mode='before')
@@ -261,9 +262,17 @@ class ChatReply(StrictRecipe):
             # Never validate/build a speculative graph while requirements are open.
             unique = {q.get('id'): q for q in questions if isinstance(q, dict)}
             return {**value, 'recipe': None, 'application_recipe': None,
+                    'custom_node_request': None,
                     'questions': list(unique.values())[:3],
                     'message': '我需要先確認以下需求，確認清楚後再生成流程。'}
         return value
+
+    @field_validator('custom_node_request')
+    @classmethod
+    def meaningful_node_request(cls, value):
+        if value is not None and not value.strip():
+            raise ValueError('custom_node_request must describe the missing function')
+        return value.strip() if value is not None else None
 
     @field_validator('message')
     @classmethod
@@ -281,6 +290,9 @@ class ChatReply(StrictRecipe):
             raise ValueError('put workflow questions in recipe.questions only')
         if self.recipe is not None and self.application_recipe is not None:
             raise ValueError('choose either train/inference recipe or application_recipe')
+        if self.custom_node_request is not None and (
+                self.recipe is not None or self.application_recipe is not None):
+            raise ValueError('create the missing custom node before proposing a flow')
         return self
 
 
@@ -456,8 +468,9 @@ def chat_system_prompt():
 對概念、操作、標註、訓練、檢測、資料擴增等問題，直接回答；不要為了回答問題而建立或重建流程，recipe 留 null。
 只有對方明確請你建立、調整流程，而且已蒐集清楚必要需求、沒有待確認問題時，才填入 recipe 或 application_recipe。
 不清楚意圖時先在 message 說明，並用 questions 提出具體問題；不要假裝已完成操作。
-只要還有待確認事項，只輸出 message 與 questions，recipe 和 application_recipe 必須同時為 null。
+只要還有待確認事項，只輸出 message 與 questions，recipe、application_recipe 和 custom_node_request 必須同時為 null。
 不得一邊提問一邊生成流程，也不得自行猜測尚未確認的需求。確認目的、輸入、判定／計數規則與預期輸出後再生成；已有明確答案不要重複追問。
+應用需求若會因「碰線或穿越」「每影格或每件一次」「方向」「未辨識時如何處理」等選擇而改變結果，先問最關鍵的 1–3 題；對方已明確說過時直接沿用，不重複追問。
 所有追問統一放 questions；生成流程時 questions 與 recipe.questions 必須是空陣列。
 不要只回覆「請選擇方法」；能回答的部分先回答。不知道的狀態直接說無法確認，請對方提供資訊。
 你能看到本段對話文字、先前驗證過的建議，以及當次參考圖片；不能讀取伺服器檔案、目前專案實際執行狀態或先前圖片原檔。
@@ -698,6 +711,7 @@ def register(app, api):
             history[-1]['assistant'] = chat_reply.message
             turn = {'id': api.uid(), 'message': chat_reply.message, 'plan': plan,
                     'application_plan': application_plan,
+                    'custom_node_request': chat_reply.custom_node_request,
                     'questions': plan['questions'] if plan else [q.model_dump() for q in chat_reply.questions],
                     'provider': reply['provider'], 'model': reply['model']}
             history[-1]['questions'] = turn['questions']

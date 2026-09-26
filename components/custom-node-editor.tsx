@@ -6,6 +6,8 @@ import StudioButton from '@/components/studio-button';
 import { api } from '@/lib/inspection';
 import {
   errorText,
+  isBundledDefinition,
+  type AgentClarifyingQuestion,
   type AgentNodeReply,
   type CustomDefinition,
   type CustomTestResult,
@@ -38,14 +40,22 @@ export default function CustomNodeEditor({
   initialDefinition,
   currentFlow,
   upstreamSample,
+  initialAgentPrompt,
   onSaved,
+  onCandidateBatchReplaced,
   onClose,
 }: {
   projectId: string;
   initialDefinition?: CustomDefinition;
   currentFlow?: Pick<Pipeline, 'name' | 'nodes' | 'edges'>;
   upstreamSample?: JsonObject;
-  onSaved: (definition: CustomDefinition, mode: 'replace' | 'add') => void;
+  initialAgentPrompt?: string;
+  onSaved: (
+    definition: CustomDefinition,
+    mode: 'replace' | 'add',
+    handoffComplete: boolean,
+  ) => void;
+  onCandidateBatchReplaced?: () => void;
   onClose: () => void;
 }) {
   const initial = initialDefinition ?? emptyDefinition;
@@ -71,7 +81,12 @@ export default function CustomNodeEditor({
   );
   const [tests, setTests] = useState(JSON.stringify(initial.tests, null, 2));
   const [testParams, setTestParams] = useState('{}');
-  const [prompt, setPrompt] = useState('');
+  const [prompt, setPrompt] = useState(initialAgentPrompt ?? '');
+  const [lastPrompt, setLastPrompt] = useState(initialAgentPrompt ?? '');
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [answerHistory, setAnswerHistory] = useState<
+    { question: string; answer: string }[]
+  >([]);
   const [sample, setSample] = useState(
     JSON.stringify(upstreamSample ?? {}, null, 2),
   );
@@ -79,6 +94,15 @@ export default function CustomNodeEditor({
   const [error, setError] = useState('');
   const [testResult, setTestResult] = useState<CustomTestResult | null>(null);
   const [agentReply, setAgentReply] = useState<AgentNodeReply | null>(null);
+  const [selectedCandidateIndex, setSelectedCandidateIndex] = useState<
+    number | null
+  >(null);
+  const [savedCandidateIndices, setSavedCandidateIndices] = useState<number[]>(
+    [],
+  );
+  const [previousBatchSaved, setPreviousBatchSaved] = useState(false);
+  const questions: AgentClarifyingQuestion[] = agentReply?.questions ?? [];
+  const hasAnswers = questions.some((question) => answers[question.id]?.trim());
   const [runner, setRunner] = useState<{
     ready: boolean;
     detail: string;
@@ -114,7 +138,11 @@ export default function CustomNodeEditor({
     };
   }
 
-  function choose(candidate: CustomDefinition, primary = true) {
+  function choose(
+    candidate: CustomDefinition,
+    primary = true,
+    candidateIndex: number | null = null,
+  ) {
     const replace = Boolean(initialDefinition && primary);
     setSaveMode(replace ? 'replace' : 'add');
     setDefinition(
@@ -126,8 +154,14 @@ export default function CustomNodeEditor({
               ? (latestVersions[initialDefinition.id] ??
                 initialDefinition.version)
               : undefined,
+            provenance: initialDefinition?.provenance,
           }
-        : candidate,
+        : {
+            ...candidate,
+            id: undefined,
+            version: undefined,
+            provenance: undefined,
+          },
     );
     setParamsSchema(JSON.stringify(candidate.params_schema, null, 2));
     setInputSchema(
@@ -138,27 +172,73 @@ export default function CustomNodeEditor({
     setTests(JSON.stringify(candidate.tests, null, 2));
     setTestResult(null);
     setError('');
+    setSelectedCandidateIndex(candidateIndex);
   }
 
   async function generate() {
     setBusy('agent');
     setError('');
     try {
+      const submittedAnswers = questions
+        .filter((question) => answers[question.id]?.trim())
+        .map((question) => ({
+          question_id: question.id,
+          answer: answers[question.id].trim(),
+        }));
+      const answering = submittedAnswers.length > 0;
+      const requestPrompt = prompt.trim() || lastPrompt;
+      if (!requestPrompt) throw new Error('請先描述需要的節點功能。');
+      const answerContext = answerHistory
+        .map(({ question, answer }) => `${question}\n${answer}`)
+        .join('\n\n')
+        .slice(-6000);
+      const fullPrompt = answerContext
+        ? `${requestPrompt}\n\n先前已確認的需求：\n${answerContext}`
+        : requestPrompt;
+      if (fullPrompt.length > 12000)
+        throw new Error('需求內容太長，請精簡後再請 Agent 建立節點。');
       const reply = await api<AgentNodeReply>(
         `/projects/${projectId}/custom-node-agent`,
         'POST',
         {
-          prompt,
+          prompt: fullPrompt,
           current_flow: currentFlow,
           upstream_sample: objectJson(sample, '上游資料'),
+          previous_questions: answering ? questions : [],
+          answers: submittedAnswers,
           definition:
             definition.name || definition.code !== emptyDefinition.code
               ? readDefinition()
               : undefined,
         },
       );
+      if (!reply.passed && !reply.questions?.length) {
+        setError(reply.error || '產生的節點尚未通過測試，請調整需求後重試。');
+        return;
+      }
+      setLastPrompt(requestPrompt);
+      if (savedCandidateIndices.length) {
+        setPreviousBatchSaved(true);
+        onCandidateBatchReplaced?.();
+      }
+      if (answering)
+        setAnswerHistory((current) =>
+          [
+            ...current,
+            ...questions
+              .filter((question) => answers[question.id]?.trim())
+              .map((question) => ({
+                question: question.question,
+                answer: answers[question.id].trim(),
+              })),
+          ].slice(-12),
+        );
+      setAnswers({});
       setAgentReply(reply);
-      if (reply.definitions[0]) choose(reply.definitions[0]);
+      setSavedCandidateIndices([]);
+      setSelectedCandidateIndex(null);
+      if (reply.passed && !answering && reply.definitions[0])
+        choose(reply.definitions[0], true, 0);
       if (reply.error) setError(reply.error);
     } catch (reason) {
       setError(errorText(reason));
@@ -198,12 +278,38 @@ export default function CustomNodeEditor({
     setError('');
     try {
       const draft = readDefinition();
-      const path = draft.id
+      if (draft.origin === 'agent') {
+        if (!draft.tests.length)
+          throw new Error('Agent 節點必須先有測試案例，才能保存。');
+        const verified = await api<CustomTestResult>(
+          '/custom-nodes/test',
+          'POST',
+          {
+            definition: draft,
+            params: objectJson(testParams, '測試參數'),
+          },
+        );
+        setTestResult(verified);
+        if (!verified.passed)
+          throw new Error(
+            verified.error || 'Agent 節點測試未通過，請修正後再保存。',
+          );
+      }
+      const bundled = isBundledDefinition(draft);
+      const toSave = bundled
+        ? {
+            ...draft,
+            id: undefined,
+            version: undefined,
+            provenance: undefined,
+          }
+        : draft;
+      const path = toSave.id
         ? `/custom-nodes/${draft.id}/versions`
         : '/custom-nodes';
       const saved = await api<CustomDefinition>(path, 'POST', {
-        ...draft,
-        base_version: draft.version,
+        ...toSave,
+        base_version: toSave.version,
       });
       setDefinition(saved);
       if (saved.id && saved.version)
@@ -211,7 +317,23 @@ export default function CustomNodeEditor({
           ...current,
           [saved.id!]: saved.version!,
         }));
-      onSaved(saved, saveMode);
+      const candidates = agentReply?.passed ? agentReply.definitions : [];
+      const savedNow =
+        selectedCandidateIndex === null
+          ? savedCandidateIndices
+          : [...savedCandidateIndices, selectedCandidateIndex];
+      const remaining = candidates
+        .map((_, index) => index)
+        .filter((index) => !savedNow.includes(index));
+      setSavedCandidateIndices(savedNow);
+      onSaved(
+        saved,
+        saveMode,
+        Boolean(initialAgentPrompt) && remaining.length === 0,
+      );
+      if (remaining.length && candidates[remaining[0]])
+        choose(candidates[remaining[0]], remaining[0] === 0, remaining[0]);
+      else setSelectedCandidateIndex(null);
     } catch (reason) {
       setError(errorText(reason));
     } finally {
@@ -257,39 +379,115 @@ export default function CustomNodeEditor({
         <p className="cf-hint">
           目前流程與可用的試跑資料會自動提供給 Agent，建立後會自動測試。
         </p>
-        <StudioButton
-          type="button"
-          onClick={() => void generate()}
-          busy={busy === 'agent'}
-          disabled={busy !== null || !prompt.trim()}
-        >
-          <Bot size={15} />{' '}
-          {busy === 'agent' ? '正在建立並測試…' : '建立／修改功能'}
-        </StudioButton>
+        {!questions.length && (
+          <StudioButton
+            type="button"
+            onClick={() => void generate()}
+            busy={busy === 'agent'}
+            disabled={busy !== null || !prompt.trim()}
+          >
+            <Bot size={15} />{' '}
+            {busy === 'agent' ? '正在建立並測試…' : '建立／修改功能'}
+          </StudioButton>
+        )}
         {agentReply && (
           <div className="cf-agent-reply">
             <p>{agentReply.explanation}</p>
+            {previousBatchSaved && (
+              <p className="cf-warning">
+                上一批已保存的節點仍留在畫布。這次交接只會使用新產生並保存的節點，請檢查畫布是否需要移除舊節點。
+              </p>
+            )}
             <small>
               {agentReply.provider} · {agentReply.model} ·{' '}
-              {agentReply.passed
-                ? '生成後測試通過'
-                : '尚未通過測試，可以補充需求後請 Agent 修改'}
+              {questions.length
+                ? '等待你補充需求'
+                : agentReply.passed
+                  ? '生成後測試通過'
+                  : '尚未通過測試，可以補充需求後請 Agent 修改'}
             </small>
-            <div className="cf-row cf-wrap">
-              {agentReply.definitions.map((candidate, index) => (
-                <button
+            {!!questions.length && (
+              <div className="cf-fields">
+                {questions.map((question) => (
+                  <fieldset key={question.id} disabled={busy !== null}>
+                    <legend>{question.question}</legend>
+                    <div className="cf-row cf-wrap">
+                      {question.options.map((option) => (
+                        <button
+                          type="button"
+                          key={option}
+                          className={
+                            answers[question.id] === option ? 'primary' : ''
+                          }
+                          aria-pressed={answers[question.id] === option}
+                          onClick={() =>
+                            setAnswers((current) => ({
+                              ...current,
+                              [question.id]: option,
+                            }))
+                          }
+                        >
+                          {option}
+                        </button>
+                      ))}
+                    </div>
+                    <label>
+                      其他說明
+                      <textarea
+                        value={answers[question.id] ?? ''}
+                        maxLength={600}
+                        rows={2}
+                        onChange={(event) =>
+                          setAnswers((current) => ({
+                            ...current,
+                            [question.id]: event.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                  </fieldset>
+                ))}
+                <StudioButton
                   type="button"
-                  key={index}
-                  onClick={() => choose(candidate, index === 0)}
+                  className="primary"
+                  onClick={() => void generate()}
+                  busy={busy === 'agent'}
+                  disabled={busy !== null || !hasAnswers}
                 >
-                  {candidate.name || `節點 ${index + 1}`}
-                </button>
-              ))}
-            </div>
-            <details>
-              <summary>測試詳細資料（進階）</summary>
-              <pre>{JSON.stringify(agentReply.tests, null, 2)}</pre>
-            </details>
+                  <Bot size={15} /> 送出回答並繼續
+                </StudioButton>
+              </div>
+            )}
+            {agentReply.passed && !!agentReply.definitions.length && (
+              <>
+                {agentReply.definitions.length > 1 && (
+                  <p>
+                    已保存 {savedCandidateIndices.length}／
+                    {agentReply.definitions.length} 個節點
+                  </p>
+                )}
+                <div className="cf-row cf-wrap">
+                  {agentReply.definitions.map((candidate, index) => (
+                    <button
+                      type="button"
+                      key={index}
+                      disabled={savedCandidateIndices.includes(index)}
+                      aria-pressed={selectedCandidateIndex === index}
+                      onClick={() => choose(candidate, index === 0, index)}
+                    >
+                      {savedCandidateIndices.includes(index) ? '已保存：' : ''}
+                      {candidate.name || `節點 ${index + 1}`}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+            {!!agentReply.tests.length && (
+              <details>
+                <summary>測試詳細資料（進階）</summary>
+                <pre>{JSON.stringify(agentReply.tests, null, 2)}</pre>
+              </details>
+            )}
             {!agentReply.passed &&
               Boolean(
                 agentReply.drafts?.length || agentReply.diagnostics?.length,
@@ -309,7 +507,9 @@ export default function CustomNodeEditor({
                   </pre>
                 </details>
               )}
-            <small>可逐一選擇並保存各節點；加入畫布後由你決定連線。</small>
+            {agentReply.passed && (
+              <small>可逐一選擇並保存各節點；加入畫布後由你決定連線。</small>
+            )}
           </div>
         )}
       </div>
@@ -493,9 +693,22 @@ export default function CustomNodeEditor({
           className="primary"
           onClick={() => void save()}
           busy={busy === 'save'}
-          disabled={busy !== null || !definition.name.trim()}
+          disabled={
+            busy !== null ||
+            !definition.name.trim() ||
+            (Boolean(initialAgentPrompt) &&
+              (questions.length > 0 ||
+                (agentReply?.passed &&
+                  agentReply.definitions.length > 0 &&
+                  selectedCandidateIndex === null)))
+          }
         >
-          <Save size={15} /> 保存{definition.id ? '新版本' : '節點'}
+          <Save size={15} /> 保存
+          {isBundledDefinition(definition)
+            ? '節點副本'
+            : definition.id
+              ? '新版本'
+              : '節點'}
           {saveMode === 'replace' ? '並更新目前節點' : '並加入畫布'}
         </StudioButton>
       </footer>

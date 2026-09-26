@@ -329,6 +329,77 @@
   display: grid;
   gap: 6px;
 }
+.application-node-dialog {
+  width: min(1380px, calc(100vw - 32px));
+  max-width: none !important;
+  max-height: 94dvh;
+  overflow: auto;
+  padding: 24px;
+  background: var(--surface-panel);
+}
+.application-node-dialog-form,
+.application-node-dialog-fields {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.application-node-dialog-fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+.application-node-dialog-fields:has(.application-node-dialog-visual-layout) {
+  display: block;
+}
+.application-node-dialog-visual-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 280px);
+  gap: 20px;
+  align-items: start;
+}
+.application-node-dialog-visual,
+.application-node-dialog-controls {
+  min-width: 0;
+}
+.application-node-dialog-controls {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+}
+.application-node-dialog-complex {
+  display: grid;
+  gap: 16px;
+  margin-top: 20px;
+}
+.application-node-dialog-fields .cf-param-spatial,
+.application-node-dialog-fields .cf-param-complex,
+.application-node-dialog-fields .cf-classification-rules {
+  grid-column: 1 / -1;
+}
+.application-node-dialog .cf-line-editor {
+  width: 100%;
+  max-width: 1120px;
+  margin-inline: auto;
+}
+.application-node-dialog .cf-line-stage {
+  margin-inline: auto;
+}
+.application-node-image-picker {
+  max-width: 480px;
+}
+.application-node-dialog-footer {
+  position: sticky;
+  bottom: -24px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 0 0;
+  background: var(--surface-panel);
+  border-top: 1px solid var(--border);
+}
 .cf-classification-rules,
 .cf-structured-fields,
 .cf-class-rule,
@@ -515,6 +586,12 @@
   border-radius: 8px;
   background: var(--card);
 }
+.cf-realtime button,
+.cf-realtime label,
+.cf-realtime input:not([type='checkbox']),
+.cf-realtime select {
+  font-size: 14px;
+}
 .cf-realtime-controls fieldset {
   padding: 0;
   margin: 0;
@@ -526,7 +603,7 @@
 }
 .cf-session-status {
   min-height: 56px;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--muted-foreground);
 }
 .cf-session-status strong {
@@ -550,6 +627,9 @@
   gap: 16px;
   align-items: start;
 }
+.cf-realtime-grid-empty {
+  grid-template-columns: minmax(0, 1fr);
+}
 .cf-live-preview {
   background: #080a0c;
   border: var(--cf-border);
@@ -565,7 +645,7 @@
 }
 .cf-frame-caption {
   padding: 10px 12px;
-  font-size: 11px;
+  font-size: 14px;
   background: var(--card);
   color: var(--sage);
 }
@@ -608,7 +688,7 @@
 .cf-metric small {
   display: block;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
 .cf-metric strong {
@@ -669,7 +749,7 @@
 }
 .cf-object-list small {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: 13px;
 }
 @media (max-width: 1250px) {
   .cf-builder {
@@ -697,6 +777,21 @@
   }
 }
 @media (max-width: 850px) {
+  .application-node-dialog {
+    padding: 16px;
+  }
+  .application-node-dialog-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .application-node-dialog-visual-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .application-node-dialog-controls {
+    grid-row: 1;
+  }
+  .application-node-dialog-footer {
+    bottom: -16px;
+  }
   .cf-workbench {
     padding: 12px;
   }

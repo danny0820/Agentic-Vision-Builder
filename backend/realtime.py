@@ -25,7 +25,6 @@ ACTIVE = {'starting', 'running', 'stopping'}
 _runtimes = {}
 _frames = {}
 MAX_HISTORY = 30
-MAX_VIDEO_BYTES = 512 * 1024 * 1024
 MAX_EVENT_HISTORY_BYTES = 256 * 1024
 VIDEO_EXTENSIONS = {'.mp4', '.avi', '.mov', '.mkv', '.webm'}
 
@@ -421,12 +420,6 @@ def _public_video(video):
             'source': video.get('source', 'upload')}
 
 
-def _uploaded_video_usage(rows):
-    videos = [json.loads(row['body']) for row in rows]
-    uploads = [video for video in videos if video.get('source', 'upload') == 'upload']
-    return len(uploads), sum(video.get('size', 0) for video in uploads)
-
-
 @router.post('/api/projects/{pid}/realtime')
 def start_session(pid, body: StartRequest):
     with api.lock:
@@ -514,11 +507,6 @@ async def upload_video(pid, file: UploadFile = File(...)):
         raise ValueError('支援 MP4、AVI、MOV、MKV 與 WebM 影片')
     directory = api.project_dir(pid) / 'realtime-videos'
     directory.mkdir(exist_ok=True)
-    with api.db() as connection:
-        rows = connection.execute('SELECT body FROM realtime_videos WHERE project_id=?', (pid,)).fetchall()
-    uploaded_count, uploaded_size = _uploaded_video_usage(rows)
-    if uploaded_count >= 20 or uploaded_size >= 2 * 1024**3:
-        raise ValueError('此專案影片已達 20 段或 2 GiB 上限，請先移除不用的影片')
     identifier = api.uid()
     path = directory / f'{identifier}{extension}'
     size = 0
@@ -526,18 +514,12 @@ async def upload_video(pid, file: UploadFile = File(...)):
         with path.open('wb') as target:
             while chunk := await file.read(1024 * 1024):
                 size += len(chunk)
-                if size > MAX_VIDEO_BYTES:
-                    raise ValueError('單段影片不可超過 512 MiB')
                 target.write(chunk)
         if size == 0:
             raise ValueError('影片檔案不可為空')
         value = {'id': identifier, 'name': Path(file.filename or '').name[:200], 'filename': path.name, 'source': 'upload',
                  'size': size, 'created_at': time.time()}
         with api.db() as connection:
-            rows = connection.execute('SELECT body FROM realtime_videos WHERE project_id=?', (pid,)).fetchall()
-            uploaded_count, uploaded_size = _uploaded_video_usage(rows)
-            if uploaded_count >= 20 or uploaded_size + size > 2 * 1024**3:
-                raise ValueError('此專案影片將超過 20 段或 2 GiB 上限，請先移除不用的影片')
             connection.execute('INSERT INTO realtime_videos VALUES(?,?,?)', (identifier, pid, json.dumps(value, ensure_ascii=False)))
         return _public_video(value)
     except Exception:

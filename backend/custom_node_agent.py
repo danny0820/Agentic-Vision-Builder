@@ -5,16 +5,45 @@ import copy
 import json
 from typing import Literal
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from . import agent_provider
 
-GUIDANCE_VERSION = 'custom-node-abi-2026-09-22.3'
+GUIDANCE_VERSION = 'custom-node-abi-2026-09-25.2'
 ALLOWED_IMPORTS = frozenset({'math', 'collections', 'statistics', 'itertools',
     'functools', 'json', 'copy', 're', 'decimal', 'fractions', 'operator',
     'bisect', 'heapq', 'typing', '__future__'})
 PAYLOAD_FIELDS = frozenset({'frame', 'objects', 'events', 'outputs', 'metrics'})
+
+
+class ClarifyingQuestion(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str = Field(min_length=1, max_length=40, pattern=r'^[a-z][a-z0-9_]*$')
+    question: str = Field(min_length=1, max_length=600)
+    options: list[str] = Field(min_length=2, max_length=4)
+
+    @field_validator('question', 'options')
+    @classmethod
+    def meaningful(cls, value):
+        items = value if isinstance(value, list) else [value]
+        if any(not isinstance(item, str) or not item.strip() or len(item) > 200
+               for item in items) or len(set(items)) != len(items):
+            raise ValueError('問題與選項必須是不同的非空文字，選項最多 200 字')
+        return value
+
+
+class ClarifyingAnswer(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    question_id: str = Field(min_length=1, max_length=40)
+    answer: str = Field(min_length=1, max_length=600)
+
+    @field_validator('answer')
+    @classmethod
+    def meaningful(cls, value):
+        if not value.strip():
+            raise ValueError('回答不可空白')
+        return value.strip()
 
 
 class GenerateRequest(BaseModel):
@@ -26,12 +55,33 @@ class GenerateRequest(BaseModel):
     base_revision: int | None = None
     required_checks: list[Literal['crossing', 'count', 'classification']] = Field(
         default_factory=list, max_length=3)
+    previous_questions: list[ClarifyingQuestion] = Field(default_factory=list, max_length=3)
+    answers: list[ClarifyingAnswer] = Field(default_factory=list, max_length=3)
+
+    @model_validator(mode='after')
+    def known_answers(self):
+        ids = [question.id for question in self.previous_questions]
+        answered = [answer.question_id for answer in self.answers]
+        if len(set(ids)) != len(ids) or len(set(answered)) != len(answered):
+            raise ValueError('問題與回答 ID 不可重複')
+        if set(answered) - set(ids):
+            raise ValueError('回答必須對應這次待確認的問題')
+        return self
 
 
 class GeneratedReply(BaseModel):
     model_config = ConfigDict(extra='forbid')
     explanation: str = Field(min_length=1, max_length=8000)
-    definitions: list[dict] = Field(min_length=1, max_length=4)
+    definitions: list[dict] = Field(default_factory=list, max_length=4)
+    questions: list[ClarifyingQuestion] = Field(default_factory=list, max_length=3)
+
+    @model_validator(mode='after')
+    def choose_questions_or_definitions(self):
+        if bool(self.questions) == bool(self.definitions):
+            raise ValueError('請只提供問題或節點定義，不可同時提供或全部留空')
+        if len({question.id for question in self.questions}) != len(self.questions):
+            raise ValueError('問題 ID 不可重複')
+        return self
 
 
 def system_prompt():
@@ -42,7 +92,17 @@ Python 3.12 原始碼；不要回傳模板 ID、既有節點選項或固定應�
 available_models 與可用的 upstream_sample；你負責產生程式和測試。
 可調參數都須有繁體中文 title 和簡短 description。優先使用數字、文字、開關、enum、
 具名 properties 群組或有 items 的清單，讓介面能以表單呈現；不要要求對方手寫 JSON。
-回覆純 JSON：{"explanation":"用途、接在哪個上游之後及限制", "definitions":[{
+先判斷關鍵需求是否已明確：來源與上游資料、何時觸發、是否同一物件去重、方向或
+分類規則、預期輸出。能依已給資訊和安全預設完成時直接產生節點，不要重複詢問。
+若兩種合理解讀會寫出不同功能（例如「碰線」與「中心跨線」、逐影格數量與累積去重），
+先用 questions 提出 1 到 3 個具體選擇題，附上「還不確定」選項；此時 definitions 必須是空陣列，
+explanation 用日常語言說明為何需要確認，不得先猜測並產生程式。
+previous_questions 與 answers 是前次追問及使用者回答；沿用已確認的條件，不重複詢問。
+問題的 id 使用不同的英文小寫字母、數字與底線，第一個字必須是英文字母。
+回覆純 JSON；需求未明確時格式為：
+{"explanation":"需要確認的原因", "questions":[{"id":"count_rule","question":"如何計數？","options":["框碰線","中心跨線","還不確定"]}],"definitions":[]}。
+需求明確時 questions 必須是空陣列，格式為：
+{"explanation":"用途、接在哪個上游之後及限制", "questions":[], "definitions":[{
 "name":"名稱", "description":"用途", "purpose":"generic|crossing|count|classification",
 "requirements":{"requires":[],"provides":[]},
 "code":"完整 Python 原始碼", "params_schema":{"type":"object","properties":{}},
@@ -74,8 +134,8 @@ payload 沒有 image、detections、predictions、model、tracks 等根欄位，
 需要上游自訂欄位時從 payload.outputs[節點實例 ID] 讀取，並說明該上游依賴。
 track_id 通常是字串，視為不透明身份值，不做 int() 轉換；無 track_id 時不進行跨線計數。
 原始 bbox 為原圖像素。中心穿越用框中心；偵測框碰線則用整個 bbox 與有限線段相交，兩者不可混用。
-每張影格 events 只含這次上游的新事件。檢測 ROI 由內建 detection_roi 在偵測前裁切像素，
-自訂節點只收 JSON，不可聲稱靠偵測後過濾就能讓 ROI 外不執行偵測。
+每張影格 events 只含這次上游的新事件。內建 detection_roi 不裁切送入模型的影格，
+而是在整張影格偵測後只保留完整位於 ROI 內的框；自訂節點只接收過濾後的 JSON 物件。
 outputs/metrics 以節點實例 ID 命名，透過 payload.outputs 與 payload.metrics 讀取上游。
 outputs.objects 可回傳帶有 decision_label、route、reason 等自訂欄位的物件清單，
 平台會保留 object_id/bbox/track_id 和原始 classification。不要偽造模型或 track_id。
@@ -241,9 +301,16 @@ def generate(api, pid, body):
         raise HTTPException(409, '專案已變更，請重新載入後產生節點')
     required = list(dict.fromkeys(body.required_checks))
     models = _models(api, pid)
+    prior_questions = {question.id: question for question in body.previous_questions}
+    answered = [{**answer.model_dump(),
+                 'question': prior_questions[answer.question_id].question,
+                 'options': prior_questions[answer.question_id].options}
+                for answer in body.answers]
     context = {'request': body.prompt, 'current_flow': body.current_flow,
                'upstream_sample': body.upstream_sample,
                'existing_definition': body.definition, 'available_models': models,
+                'previous_questions': [question.model_dump() for question in body.previous_questions],
+                'answers': answered,
                'required_checks': required, 'guidance_version': GUIDANCE_VERSION,
                'prerequisites': prerequisites(required, body.current_flow, models, body.upstream_sample),
                'node_catalog': ['input', 'detection_roi', 'detector', 'tracker', 'object_crop',
@@ -257,6 +324,7 @@ def generate(api, pid, body):
     session = agent_provider.prepare_session(api.ROOT)
     readiness = runner_status()
     definitions, results, explanation, errors, drafts, diagnostics = [], [], '', [], [], []
+    questions = []
     reply, purposes = {}, set()
     attempts, last_reviewable = [], None
     for attempt in range(3):
@@ -281,6 +349,11 @@ def generate(api, pid, body):
                 raise ValueError('Agent 原始碼回覆無效或超過大小限制')
             generated = _parse_reply(reply['text'])
             explanation = generated.explanation
+            if generated.questions:
+                questions = [question.model_dump() for question in generated.questions]
+                attempts.append({'attempt': attempt, 'stage': 'clarification',
+                                 'passed': True, 'errors': []})
+                break
             drafts = copy.deepcopy(generated.definitions)
             for index, raw in enumerate(generated.definitions):
                 tested = {'passed': False, 'results': [], 'error': None, 'elapsed_ms': 0}
@@ -350,7 +423,8 @@ def generate(api, pid, body):
 
     if api.load_project(pid).revision != revision:
         raise HTTPException(409, '產生節點期間專案已變更，請重新載入後再產生')
-    return {'definitions': definitions, 'drafts': drafts, 'explanation': explanation,
+    return {'definitions': definitions, 'questions': questions,
+            'drafts': drafts, 'explanation': explanation,
             'tests': results, 'diagnostics': diagnostics,
             'attempts': attempts,
             'passed': bool(definitions) and not errors, 'error': '\n'.join(errors) or None,

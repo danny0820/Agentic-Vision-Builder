@@ -23,7 +23,7 @@
 | 節點／階段 | 運算位置與實際行為 | 稽核來源 |
 | --- | --- | --- |
 | 影像輸入 `input` | CPU 讀取與解碼 BGR 影像；不是模型計算 | `backend/pipelines.py:preview_pipeline`、`backend/realtime.py:_capture_worker` |
-| 檢測 ROI `detection_roi` | CPU 驗證座標與 NumPy 切片／複製 | `backend/pipeline_runtime.py:PipelineExecutor.process` |
+| 檢測 ROI `detection_roi` | CPU 驗證座標並於整張影格偵測後過濾框；不裁切模型輸入 | `backend/pipeline_runtime.py:PipelineExecutor.process` |
 | 前處理 `preprocess` | CPU OpenCV `cv2.resize(..., INTER_AREA)`；目前只提供尺寸調整 | `backend/pipeline_runtime.py:PipelineExecutor.process` |
 | 物件偵測 `detector` | 呼叫共用 `supervised.load_model`／`supervised.predict`，傳入產物設定的 `device`；GPU 約束由共用模型層執行。方框座標轉換與 JSON 組裝在 CPU | `backend/pipeline_runtime.py:PipelineExecutor.warmup/process` |
 | 物件追蹤 `tracker` | CPU Python 幾何 IoU／距離配對；沒有神經網路或模型權重 | `backend/pipeline_runtime.py:track_objects` |

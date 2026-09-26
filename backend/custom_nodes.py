@@ -132,7 +132,9 @@ def list_definitions(api):
 
 
 def register(app, api):
-    from .application_nodes import seed_definitions
+    from .application_nodes import seed_definitions, standard_definitions
+
+    bundled_ids = frozenset(item['id'] for item in standard_definitions())
 
     with api.db() as connection:
         connection.execute('''CREATE TABLE IF NOT EXISTS custom_node_versions(
@@ -158,6 +160,8 @@ def register(app, api):
             with api.db() as connection:
                 connection.execute('BEGIN IMMEDIATE')
                 if definition_id:
+                    if definition_id in bundled_ids:
+                        raise HTTPException(403, '系統內建節點不可直接修改，請建立副本')
                     row = connection.execute('SELECT MAX(version) AS version FROM custom_node_versions WHERE id=?',
                                              (definition_id,)).fetchone()
                     current = row['version']
@@ -168,6 +172,7 @@ def register(app, api):
                     version = current + 1
                 else:
                     definition_id, version = uuid.uuid4().hex, 1
+                value['provenance'] = {'kind': 'user'}
                 value.update(id=definition_id, version=version, created_at=time.time())
                 connection.execute('INSERT INTO custom_node_versions(id,version,body) VALUES(?,?,?)',
                                    (definition_id, version, json.dumps(value, ensure_ascii=False)))

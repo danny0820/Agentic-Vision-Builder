@@ -82,7 +82,10 @@ export default function DetectionRoiEditor({
     <div className="cf-line-editor">
       <div
         className="cf-line-stage"
-        style={{ aspectRatio: `${width} / ${height}` }}
+        style={{
+          aspectRatio: `${width} / ${height}`,
+          width: `min(100%, ${(width / height) * 64}dvh)`,
+        }}
       >
         {/* eslint-disable-next-line next/no-img-element -- ROI coordinates must match the original reference image. */}
         {image && <img src={image.url} alt={image.name} draggable={false} />}
@@ -120,7 +123,8 @@ export default function DetectionRoiEditor({
         </svg>
       </div>
       <p className="cf-hint">
-        拖曳框選要檢測的範圍。暗色區域不送入物件偵測；重新拖曳即可調整。
+        拖曳框選要顯示偵測框的範圍。模型仍檢測整張影像；只有完整位於 ROI
+        內的框會保留。重新拖曳即可調整。
       </p>
       {!image && (
         <p className="cf-hint">

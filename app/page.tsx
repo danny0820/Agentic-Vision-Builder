@@ -185,12 +185,22 @@ function Studio() {
   const [agentVisited, setAgentVisited] = useState(false);
   const [flowEditor, setFlowEditor] = useState('models');
   const [pipelineVisited, setPipelineVisited] = useState(false);
+  const [pipelineRevision, setPipelineRevision] = useState(0);
   const [realtimeVisited, setRealtimeVisited] = useState(false);
   const [customEditorSignal, setCustomEditorSignal] = useState(0);
+  const [customEditorPrompt, setCustomEditorPrompt] = useState<{
+    projectId: string;
+    value: string;
+  } | null>(null);
   const [applicationDraft, setApplicationDraft] =
     useState<ApplicationDraft | null>(null);
   const [applicationPlan, setApplicationPlan] =
     useState<AgentApplicationPlan | null>(null);
+  const [editPipelineRequest, setEditPipelineRequest] = useState<{
+    projectId: string;
+    id: string;
+    nonce: number;
+  } | null>(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -290,6 +300,10 @@ function Studio() {
   }, [project]);
   const accept = useCallback((value: Project) => {
     const next = normalize(value);
+    if (projectRef.current?.id !== next.id) {
+      setCustomEditorPrompt(null);
+      setCustomEditorSignal(0);
+    }
     setProject(next);
     setFlow(next.workflow);
     setDirty(false);
@@ -1136,8 +1150,10 @@ function Studio() {
               className="secondary"
               disabled={!project || locked}
               onClick={() => {
+                if (!project) return;
                 setFlowEditor('application');
                 setPipelineVisited(true);
+                setCustomEditorPrompt({ projectId: project.id, value: '' });
                 setCustomEditorSignal((value) => value + 1);
                 setTab('flow');
               }}
@@ -1156,6 +1172,14 @@ function Studio() {
                 : null
             }
             onApplyApplication={applyApplicationPlan}
+            onCreateCustomNode={(request) => {
+              if (!project) return;
+              setFlowEditor('application');
+              setPipelineVisited(true);
+              setCustomEditorPrompt({ projectId: project.id, value: request });
+              setCustomEditorSignal((value) => value + 1);
+              setTab('flow');
+            }}
           />
         </div>
       )}
@@ -1166,15 +1190,42 @@ function Studio() {
             project={project}
             disabled={locked}
             active={tab === 'flow' && flowEditor === 'application'}
-            openCustomEditorSignal={customEditorSignal}
+            openCustomEditorSignal={
+              customEditorPrompt?.projectId === project.id
+                ? customEditorSignal
+                : 0
+            }
+            openCustomEditorPrompt={
+              customEditorPrompt?.projectId === project.id
+                ? customEditorPrompt.value
+                : ''
+            }
             applicationPlan={applicationPlan}
+            editPipelineRequest={editPipelineRequest}
+            pipelineRevision={pipelineRevision}
+            onPipelinesChanged={() => setPipelineRevision((value) => value + 1)}
             onDraftChange={setApplicationDraft}
           />
         </div>
       )}
       {realtimeVisited && (
         <div hidden={tab !== 'realtime'}>
-          <RealtimeWorkbench project={project} />
+          <RealtimeWorkbench
+            project={project}
+            pipelineRevision={pipelineRevision}
+            onPipelinesChanged={() => setPipelineRevision((value) => value + 1)}
+            onEditPipeline={(id) => {
+              if (!project) return;
+              setEditPipelineRequest((current) => ({
+                projectId: project.id,
+                id,
+                nonce: (current?.nonce ?? 0) + 1,
+              }));
+              setPipelineVisited(true);
+              setFlowEditor('application');
+              setTab('flow');
+            }}
+          />
         </div>
       )}
       {tab !== 'flow' || flowEditor === 'application' ? null : !project ? (

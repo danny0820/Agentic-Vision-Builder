@@ -28,6 +28,7 @@ from .windows_custom_worker import (ExtendedLimits, SidAndAttributes,
 
 
 _stage_lock = threading.Lock()
+_profile_lock = threading.Lock()
 _manifests = {}
 _kernel = ctypes.WinDLL('kernel32', use_last_error=True)
 _security = ctypes.WinDLL('advapi32', use_last_error=True)
@@ -73,6 +74,17 @@ class Trustee(ctypes.Structure):
 class ExplicitAccess(ctypes.Structure):
     _fields_ = [('permissions', wintypes.DWORD), ('mode', ctypes.c_int),
                 ('inheritance', wintypes.DWORD), ('trustee', Trustee)]
+
+
+class AccessControlList(ctypes.Structure):
+    _fields_ = [('revision', ctypes.c_ubyte), ('reserved', ctypes.c_ubyte),
+                ('size', wintypes.WORD), ('ace_count', wintypes.WORD),
+                ('reserved2', wintypes.WORD)]
+
+
+class AccessDeniedAce(ctypes.Structure):
+    _fields_ = [('type', ctypes.c_ubyte), ('flags', ctypes.c_ubyte),
+                ('size', wintypes.WORD), ('mask', wintypes.DWORD)]
 
 
 class ThreadEntry(ctypes.Structure):
@@ -241,11 +253,29 @@ def _restrict_profile(sid_text, sid, moniker):
     if result:
         raise OSError('Cannot locate isolated AppContainer profile')
     try:
-        completed = subprocess.run([str(Path(os.environ['SystemRoot']) / 'System32' / 'icacls.exe'),
-            location.value, '/deny', f'*{sid_text}:(OI)(CI)(W,D,DC,WDAC,WO)', '/T', '/Q'],
-            capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
-        if completed.returncode:
-            raise OSError('Cannot deny AppContainer profile writes: ' + completed.stderr.decode(errors='replace'))
+        # Repeated /deny /T calls append duplicate ACEs to every profile
+        # directory. Eventually Windows refuses to create another ACL. Check
+        # each existing entry and add a direct deny only where it is missing.
+        with _profile_lock:
+            pending = [Path(location.value)]
+            while pending:
+                path = pending.pop()
+                metadata = path.lstat()
+                if metadata.st_file_attributes & 0x400:
+                    raise ValueError('AppContainer profile 不可含 reparse point')
+                directory = path.is_dir()
+                if not _has_access_ace(path, sid, directory, 1, 0x1d0156):
+                    rights = '(OI)(CI)(W,D,DC,WDAC,WO)' if directory else '(W,D,DC,WDAC,WO)'
+                    completed = subprocess.run([
+                        str(Path(os.environ['SystemRoot']) / 'System32' / 'icacls.exe'),
+                        str(path), '/deny', f'*{sid_text}:{rights}', '/Q'],
+                        capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+                    if completed.returncode or not _has_access_ace(path, sid, directory, 1, 0x1d0156):
+                        raise OSError('Cannot deny AppContainer profile writes: ' + str(path) +
+                                      ': ' + completed.stderr.decode(errors='replace')[:1000])
+                if directory:
+                    with os.scandir(path) as entries:
+                        pending.extend(Path(entry.path) for entry in entries)
     finally:
         ole = ctypes.WinDLL('ole32')
         ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
@@ -289,7 +319,44 @@ def _restrict_profile(sid_text, sid, moniker):
             _kernel.LocalFree(world)
 
 
-def _runtime(sid_text):
+def _has_access_ace(path, sid, directory, ace_type, required_mask):
+    _security.GetNamedSecurityInfoW.argtypes = [wintypes.LPCWSTR, ctypes.c_int,
+        wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p)]
+    _security.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    _security.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD,
+                                ctypes.POINTER(ctypes.c_void_p)]
+    _security.GetAce.restype = wintypes.BOOL
+    _security.EqualSid.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    _security.EqualSid.restype = wintypes.BOOL
+    acl, descriptor = ctypes.c_void_p(), ctypes.c_void_p()
+    error = _security.GetNamedSecurityInfoW(str(path), 1, 4, None, None,
+                                            ctypes.byref(acl), None,
+                                            ctypes.byref(descriptor))
+    if error:
+        raise ctypes.WinError(error)
+    try:
+        if not acl:
+            return False
+        count = ctypes.cast(acl, ctypes.POINTER(AccessControlList)).contents.ace_count
+        for index in range(count):
+            entry = ctypes.c_void_p()
+            _check(_security.GetAce(acl, index, ctypes.byref(entry)))
+            ace = ctypes.cast(entry, ctypes.POINTER(AccessDeniedAce)).contents
+            if (ace.type == ace_type and
+                    (not directory or not ace.flags & 0x10) and
+                    ace.mask & required_mask == required_mask and
+                    (not directory or ace.flags & 0x3 == 0x3) and
+                    _security.EqualSid(ctypes.c_void_p(entry.value + 8), sid)):
+                return True
+        return False
+    finally:
+        if descriptor:
+            _kernel.LocalFree(descriptor)
+
+
+def _runtime(sid_text, sid):
     if sys.version_info[:2] != (3, 12):
         raise ValueError('Windows 自訂節點需要 Python 3.12')
     base = Path(sys.base_prefix).resolve()
@@ -326,7 +393,7 @@ def _runtime(sid_text):
         _plain_path(stage)
         if (stage / '.ready').is_file():
             _verify_runtime(stage, encoded_manifest)
-            _runtime_acl(stage, sid_text)
+            _runtime_acl(stage, sid_text, sid)
             return stage
         temporary = Path(tempfile.mkdtemp(prefix='building-', dir=directory))
         try:
@@ -342,7 +409,7 @@ def _runtime(sid_text):
             (temporary / '.ready').write_text(encoded_manifest, encoding='ascii')
             # Only this newly-created runtime tree gets read/execute access.
             _verify_runtime(temporary, encoded_manifest)
-            _runtime_acl(temporary, sid_text)
+            _runtime_acl(temporary, sid_text, sid, fresh=True)
             try:
                 temporary.rename(stage)
             except FileExistsError:
@@ -393,14 +460,45 @@ def _verify_runtime(stage, encoded_manifest):
         raise ValueError('Windows runner runtime 缺少必要檔案')
 
 
-def _runtime_acl(stage, sid_text):
-    completed = subprocess.run([str(Path(os.environ['SystemRoot']) / 'System32' / 'icacls.exe'),
-        str(stage), '/grant:r', f'*{sid_text}:(OI)(CI)(RX)',
-        '/deny', f'*{sid_text}:(OI)(CI)(W,D,DC,WDAC,WO)', '/T', '/Q'],
-        capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
-    if completed.returncode:
-        raise OSError('Cannot enforce read-only AppContainer runtime access: ' +
-                      completed.stderr.decode(errors='replace')[:1000])
+def _runtime_acl(stage, sid_text, sid, fresh=False):
+    tool = str(Path(os.environ['SystemRoot']) / 'System32' / 'icacls.exe')
+    if fresh:
+        # This tree was just copied and will be discarded if ACL setup fails.
+        completed = subprocess.run([tool, str(stage), '/grant:r',
+            f'*{sid_text}:(OI)(CI)(RX)', '/deny',
+            f'*{sid_text}:(OI)(CI)(W,D,DC,WDAC,WO)', '/T', '/Q'],
+            capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+        if completed.returncode:
+            raise OSError('Cannot enforce read-only AppContainer runtime access: ' +
+                          completed.stderr.decode(errors='replace')[:1000])
+    # A cached stage can be used by many health checks and workflow sessions.
+    # Verify each ACE and repair only a missing one; /deny /T is not idempotent.
+    pending = [stage]
+    while pending:
+        path = pending.pop()
+        metadata = path.lstat()
+        if metadata.st_file_attributes & 0x400:
+            raise ValueError('Windows runner runtime 不可含 reparse point')
+        directory = path.is_dir()
+        grant = _has_access_ace(path, sid, directory, 0, 0x1200a9)
+        deny = _has_access_ace(path, sid, directory, 1, 0x1d0156)
+        if not grant or not deny:
+            command = [tool, str(path)]
+            suffix = '(OI)(CI)' if directory else ''
+            if not grant:
+                command.extend(['/grant:r', f'*{sid_text}:{suffix}(RX)'])
+            if not deny:
+                command.extend(['/deny', f'*{sid_text}:{suffix}(W,D,DC,WDAC,WO)'])
+            completed = subprocess.run(command + ['/Q'], capture_output=True,
+                timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+            if (completed.returncode or
+                    not _has_access_ace(path, sid, directory, 0, 0x1200a9) or
+                    not _has_access_ace(path, sid, directory, 1, 0x1d0156)):
+                raise OSError('Cannot enforce read-only AppContainer runtime access: ' +
+                              str(path) + ': ' + completed.stderr.decode(errors='replace')[:1000])
+        if directory:
+            with os.scandir(path) as entries:
+                pending.extend(Path(entry.path) for entry in entries)
 
 
 class WindowsProcess:
@@ -538,7 +636,7 @@ class WindowsCustomRunner(CustomRunner):
         sid = None
         try:
             sid, sid_text = _sid()
-            self.process = _launch(_runtime(sid_text), sid, sid_text)
+            self.process = _launch(_runtime(sid_text, sid), sid, sid_text)
             for stream, kind in ((self.process.stdout, 'stdout'), (self.process.stderr, 'stderr')):
                 thread = threading.Thread(target=self._reader, args=(stream, kind), daemon=True,
                                           name='custom-node-' + kind)

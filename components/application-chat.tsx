@@ -48,10 +48,21 @@ export default function ApplicationChat({
   draft,
   disabled,
   onApply,
+  onCreateNode,
+  createdNodes,
+  externalNodeRequest,
 }: {
   draft: ApplicationDraft;
   disabled: boolean;
   onApply: (plan: AgentApplicationPlan, expected: string) => boolean;
+  onCreateNode: (request: string) => void;
+  createdNodes?: {
+    id: string;
+    name: string;
+    version: number;
+    request: string;
+  }[];
+  externalNodeRequest?: string;
 }) {
   const [prompt, setPrompt] = useState('');
   const [messages, setMessages] = useState<Message[]>([]);
@@ -62,6 +73,17 @@ export default function ApplicationChat({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [proposal, setProposal] = useState<AgentApplicationPlan | null>(null);
+  const [nodeRequestOverride, setNodeRequestOverride] = useState<{
+    source: string | undefined;
+    value: string | null;
+  } | null>(null);
+  const customNodeRequest =
+    nodeRequestOverride !== null &&
+    nodeRequestOverride.source === externalNodeRequest
+      ? nodeRequestOverride.value
+      : (externalNodeRequest ?? null);
+  const resumeNodes =
+    createdNodes?.filter((node) => node.request === customNodeRequest) ?? [];
   const request = useRef<AbortController | null>(null);
   const latest = useRef({ onApply, disabled });
   const log = useRef<HTMLDivElement>(null);
@@ -76,8 +98,8 @@ export default function ApplicationChat({
     });
   }, [messages, busy]);
 
-  async function send() {
-    const text = prompt.trim();
+  async function send(override?: string) {
+    const text = (override ?? prompt).trim();
     const submittedAnswers = questions
       .filter((question) => answers[question.id]?.trim())
       .map((question) => ({
@@ -119,7 +141,7 @@ export default function ApplicationChat({
       const body = new FormData();
       body.append(
         'prompt',
-        `請只協助修改目前專案的 Application 應用畫布，產生 application_recipe；保留未要求修改的節點與參數。若需求不清楚，請先提問。使用者需求：\n${text}`,
+        `請只協助修改目前專案的 Application 應用畫布；保留未要求修改的節點與參數。若需求不清楚，先以 questions 提問；若確認缺少必要的自訂功能，提供 custom_node_request；條件完整且現有節點足夠時，才產生 application_recipe。使用者需求：\n${text}`,
       );
       body.append('answers', JSON.stringify(submittedAnswers));
       body.append('method', 'auto');
@@ -138,6 +160,10 @@ export default function ApplicationChat({
       setTurnId(reply.id);
       setQuestions(reply.questions);
       setAnswers({});
+      setNodeRequestOverride({
+        source: externalNodeRequest,
+        value: reply.custom_node_request ?? null,
+      });
       const plan = reply.questions.length ? null : reply.application_plan;
       let applied = false;
       if (plan) {
@@ -309,6 +335,28 @@ export default function ApplicationChat({
           }}
         >
           以這份建議取代目前畫布
+        </StudioButton>
+      )}
+      {customNodeRequest && !resumeNodes.length && (
+        <StudioButton
+          type="button"
+          disabled={disabled || busy}
+          onClick={() => onCreateNode(customNodeRequest)}
+        >
+          讓 Agent 建立所需自訂節點
+        </StudioButton>
+      )}
+      {!!resumeNodes.length && (
+        <StudioButton
+          type="button"
+          disabled={disabled || busy}
+          onClick={() =>
+            void send(
+              `已建立並保存自訂節點：${resumeNodes.map((node) => `「${node.name}」（definition_id=${node.id}, version=${node.version}）`).join('、')}。原始需求：${customNodeRequest}。請使用這些節點完成應用流程，並保留畫布上未要求修改的設定。`,
+            )
+          }
+        >
+          使用新節點完成流程
         </StudioButton>
       )}
       <form

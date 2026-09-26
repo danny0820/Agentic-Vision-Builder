@@ -62,6 +62,7 @@ export type AgentChatReply = {
   questions: NonNullable<AgentPlan['questions']>;
   plan: AgentPlan | null;
   application_plan?: AgentApplicationPlan | null;
+  custom_node_request?: string | null;
   provider: AgentProvider;
   model: string;
 };

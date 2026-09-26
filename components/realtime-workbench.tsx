@@ -1,7 +1,16 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Play, RefreshCw, Square, Upload, Video } from 'lucide-react';
+import {
+  Camera,
+  Pencil,
+  Play,
+  RefreshCw,
+  Square,
+  Trash2,
+  Upload,
+  Video,
+} from 'lucide-react';
 import { api, type Project } from '@/lib/inspection';
 import {
   errorText,
@@ -83,7 +92,17 @@ function MetricValues({ values }: { values: Record<string, unknown> }) {
   );
 }
 
-function RealtimePanel({ project }: { project: Project | null }) {
+function RealtimePanel({
+  project,
+  onEditPipeline,
+  pipelineRevision = 0,
+  onPipelinesChanged,
+}: {
+  project: Project | null;
+  onEditPipeline?: (id: string) => void;
+  pipelineRevision?: number;
+  onPipelinesChanged?: () => void;
+}) {
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
   const [pipelineId, setPipelineId] = useState('');
   const [sourceKind, setSourceKind] = useState<'camera' | 'video'>('camera');
@@ -100,15 +119,18 @@ function RealtimePanel({ project }: { project: Project | null }) {
   } | null>(null);
   const imageUrl = useRef<string | null>(null);
   const [busy, setBusy] = useState<
-    'load' | 'start' | 'stop' | 'upload' | 'link' | null
+    'load' | 'start' | 'stop' | 'upload' | 'link' | 'delete' | null
   >(null);
   const [error, setError] = useState('');
   const [now, setNow] = useState(0);
   const uploadRef = useRef<HTMLInputElement>(null);
+  const seenPipelineRevision = useRef(pipelineRevision);
   const active = isActive(session);
   const stale = Boolean(
     display && (!active || now - display.receivedAt > 3000),
   );
+  const eventHistory = session?.event_history ?? [];
+  const showResults = Boolean(display || eventHistory.length);
   const projectId = project?.id;
 
   useEffect(() => {
@@ -186,6 +208,22 @@ function RealtimePanel({ project }: { project: Project | null }) {
     return () => controller.abort();
   }, [projectId]);
 
+  useEffect(() => {
+    if (seenPipelineRevision.current === pipelineRevision) return;
+    seenPipelineRevision.current = pipelineRevision;
+    if (!projectId) return;
+    void api<Pipeline[]>(`/projects/${projectId}/pipelines`)
+      .then((saved) => {
+        setPipelines(saved);
+        setPipelineId((current) =>
+          saved.some((item) => item.id === current)
+            ? current
+            : (saved[0]?.id ?? ''),
+        );
+      })
+      .catch((reason: unknown) => setError(errorText(reason)));
+  }, [pipelineRevision, projectId]);
+
   const sessionId = session?.id;
   useEffect(() => {
     if (!sessionId) return;
@@ -257,6 +295,36 @@ function RealtimePanel({ project }: { project: Project | null }) {
       setPipelines(saved);
       if (!saved.some((item) => item.id === pipelineId))
         setPipelineId(saved[0]?.id ?? '');
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function deleteSelectedPipeline() {
+    if (!project) return;
+    const selectedPipeline = pipelines.find((item) => item.id === pipelineId);
+    if (
+      !selectedPipeline ||
+      !window.confirm(
+        `確定刪除「${selectedPipeline.name}」v${selectedPipeline.version}？此版本將無法再檢測。`,
+      )
+    )
+      return;
+    setBusy('delete');
+    setError('');
+    try {
+      await api(
+        `/projects/${project.id}/pipelines/${selectedPipeline.id}`,
+        'DELETE',
+      );
+      const remaining = pipelines.filter(
+        (item) => item.id !== selectedPipeline.id,
+      );
+      setPipelines(remaining);
+      setPipelineId(remaining[0]?.id ?? '');
+      onPipelinesChanged?.();
     } catch (reason) {
       setError(errorText(reason));
     } finally {
@@ -378,7 +446,6 @@ function RealtimePanel({ project }: { project: Project | null }) {
           <h2>
             <Camera size={23} /> Real-time 即時檢測
           </h2>
-          <p>載入你在畫布建立的流程，使用工作站連接的相機或影片逐格執行。</p>
         </div>
         <div className="cf-row cf-wrap">
           <label className="cf-inline-label">
@@ -403,6 +470,24 @@ function RealtimePanel({ project }: { project: Project | null }) {
             disabled={active || busy !== null}
           >
             <RefreshCw size={14} /> 更新流程清單
+          </StudioButton>
+          {onEditPipeline && (
+            <StudioButton
+              type="button"
+              onClick={() => onEditPipeline(pipelineId)}
+              disabled={!pipelineId || active || busy !== null}
+            >
+              <Pencil size={14} /> 修改流程
+            </StudioButton>
+          )}
+          <StudioButton
+            type="button"
+            className="danger-quiet"
+            onClick={() => void deleteSelectedPipeline()}
+            busy={busy === 'delete'}
+            disabled={!pipelineId || active || busy !== null}
+          >
+            <Trash2 size={14} /> 刪除流程
           </StudioButton>
         </div>
       </header>
@@ -451,11 +536,6 @@ function RealtimePanel({ project }: { project: Project | null }) {
                   }
                 />
               </label>
-              {cameraDriver === 'flir' && (
-                <span className="cf-hint">
-                  使用螺紋檢測系統的 Blackfly 取像設定；此工作站的相機索引為 0。
-                </span>
-              )}
             </>
           ) : (
             <>
@@ -513,9 +593,6 @@ function RealtimePanel({ project }: { project: Project | null }) {
                   ))}
                 </select>
               </label>
-              <span className="cf-hint">
-                本機路徑直接讀取原檔，不受瀏覽器上傳的 512 MiB 單檔限制。
-              </span>
             </>
           )}
         </fieldset>
@@ -539,7 +616,9 @@ function RealtimePanel({ project }: { project: Project | null }) {
             className="danger-quiet"
             onClick={() => void stop()}
             busy={busy === 'stop'}
-            disabled={!active || session?.status === 'stopping' || busy !== null}
+            disabled={
+              !active || session?.status === 'stopping' || busy !== null
+            }
           >
             <Square size={15} />
             {session?.status === 'stopping' ? '停止中' : '停止檢測'}
@@ -556,31 +635,28 @@ function RealtimePanel({ project }: { project: Project | null }) {
           檢測已中止：{session.error}。下方保留最後成功結果。
         </p>
       )}
-      <output className="cf-row cf-wrap cf-session-status">
-        <strong className={active ? 'cf-live' : ''}>
-          {session ? (statusLabel[session.status] ?? session.status) : '待命'}
-        </strong>
-        {session && (
-          <>
-            <span>處理 {session.processed_frames} 幀</span>
-            <span>丟棄 {session.dropped_frames} 幀</span>
-            {display?.payload.node_timings_ms && (
-              <span>
-                本幀流程耗時{' '}
-                {Object.values(display.payload.node_timings_ms)
-                  .reduce((sum, duration) => sum + duration, 0)
-                  .toFixed(1)}{' '}
-                ms
-              </span>
-            )}
-            <span>執行 {Math.round(session.elapsed_ms / 1000)} 秒</span>
-            <small title={session.run_epoch}>
-              工作 {session.run_epoch.slice(0, 8)}
-            </small>
-          </>
-        )}
-      </output>
-      <div className="cf-realtime-grid">
+      {session && (
+        <output className="cf-row cf-wrap cf-session-status">
+          <strong className={active ? 'cf-live' : ''}>
+            {statusLabel[session.status] ?? session.status}
+          </strong>
+          <span>處理 {session.processed_frames} 幀</span>
+          <span>丟棄 {session.dropped_frames} 幀</span>
+          {display?.payload.node_timings_ms && (
+            <span>
+              本幀流程耗時{' '}
+              {Object.values(display.payload.node_timings_ms)
+                .reduce((sum, duration) => sum + duration, 0)
+                .toFixed(1)}{' '}
+              ms
+            </span>
+          )}
+          <span>執行 {Math.round(session.elapsed_ms / 1000)} 秒</span>
+        </output>
+      )}
+      <div
+        className={`cf-realtime-grid${showResults ? '' : ' cf-realtime-grid-empty'}`}
+      >
         <div className="cf-live-preview">
           {display ? (
             <>
@@ -590,8 +666,7 @@ function RealtimePanel({ project }: { project: Project | null }) {
                 alt={`檢測影格 ${display.payload.frame.frame_id}，包含產品框、追蹤編號及分類結果`}
               />
               <div className={`cf-frame-caption ${stale ? 'stale' : ''}`}>
-                影格 #{display.payload.frame.frame_id} · 來源時間{' '}
-                {display.payload.frame.timestamp.toFixed(3)} s
+                影格 #{display.payload.frame.frame_id}
                 {stale && ' · 保留畫面（非即時更新）'}
               </div>
             </>
@@ -602,77 +677,92 @@ function RealtimePanel({ project }: { project: Project | null }) {
               ) : (
                 <Video size={44} />
               )}
-              <p>
-                {active ? '正在準備取像與執行流程…' : '開始檢測後顯示實際影像'}
-              </p>
+              {active && <p>正在準備取像與執行流程…</p>}
             </div>
           )}
         </div>
-        <aside className="cf-live-results">
-          <h3>節點指標</h3>
-          {display && Object.keys(display.payload.metrics).length ? (
-            <MetricValues values={display.payload.metrics} />
-          ) : (
-            <p className="cf-hint">自訂節點輸出的 metrics 會顯示於此。</p>
-          )}
-          <h3>產品</h3>
-          {display?.payload.objects.length ? (
-            <div className="cf-object-list">
-              {display.payload.objects.map((object) => (
-                <div key={object.object_id}>
-                  <strong>
-                    {object.decision_label ??
-                      object.classification?.label ??
-                      object.label}
-                  </strong>
-                  <small>
-                    ID {object.track_id ?? object.object_id} ·{' '}
-                    {Math.round(
-                      (object.classification?.confidence ?? object.confidence) *
-                        100,
-                    )}
-                    %{!object.observed && ' · 暫失觀測'}
-                  </small>
-                  {object.route && <small>分流：{object.route}</small>}
-                  {object.reason && <small>{object.reason}</small>}
+        {showResults && (
+          <aside className="cf-live-results">
+            {display && Object.keys(display.payload.metrics).length > 0 && (
+              <>
+                <h3>節點指標</h3>
+                <MetricValues values={display.payload.metrics} />
+              </>
+            )}
+            {display && display.payload.objects.length > 0 && (
+              <>
+                <h3>產品</h3>
+                <div className="cf-object-list">
+                  {display.payload.objects.map((object) => (
+                    <div key={object.object_id}>
+                      <strong>
+                        {object.decision_label ??
+                          object.classification?.label ??
+                          object.label}
+                      </strong>
+                      <small>
+                        ID {object.track_id ?? object.object_id} ·{' '}
+                        {Math.round(
+                          (object.classification?.confidence ??
+                            object.confidence) * 100,
+                        )}
+                        %{!object.observed && ' · 暫失觀測'}
+                      </small>
+                      {object.route && <small>分流：{object.route}</small>}
+                      {object.reason && <small>{object.reason}</small>}
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          ) : (
-            <p className="cf-hint">目前影格沒有產品。</p>
-          )}
-          <h3>當次事件</h3>
-          {display?.payload.events.length ? (
-            <pre>{JSON.stringify(display.payload.events, null, 2)}</pre>
-          ) : (
-            <p className="cf-hint">此影格沒有事件。</p>
-          )}
-          <details>
-            <summary>
-              近期事件（最多 256 筆）
-              {session?.events_omitted
-                ? ` · 已省略 ${session.events_omitted} 筆`
-                : ''}
-            </summary>
-            <pre>{JSON.stringify(session?.event_history ?? [], null, 2)}</pre>
-          </details>
-          <details>
-            <summary>檢視完整影格輸出</summary>
-            <pre>{JSON.stringify(display?.payload ?? {}, null, 2)}</pre>
-          </details>
-        </aside>
+              </>
+            )}
+            {display && display.payload.events.length > 0 && (
+              <>
+                <h3>當次事件</h3>
+                <pre>{JSON.stringify(display.payload.events, null, 2)}</pre>
+              </>
+            )}
+            {session && eventHistory.length > 0 && (
+              <details>
+                <summary>
+                  近期事件（最多 256 筆）
+                  {session.events_omitted
+                    ? ` · 已省略 ${session.events_omitted} 筆`
+                    : ''}
+                </summary>
+                <pre>{JSON.stringify(eventHistory, null, 2)}</pre>
+              </details>
+            )}
+            {display && (
+              <details>
+                <summary>檢視完整影格輸出</summary>
+                <pre>{JSON.stringify(display.payload, null, 2)}</pre>
+              </details>
+            )}
+          </aside>
+        )}
       </div>
-      <p className="cf-hint">
-        重新開始會建立新工作並清除追蹤與節點狀態。影片依序處理所有影格；相機處理較慢時會丟棄舊影格。節點指標直接呈現快照，不重複累加。
-      </p>
     </section>
   );
 }
 
 export default function RealtimeWorkbench({
   project,
+  onEditPipeline,
+  pipelineRevision,
+  onPipelinesChanged,
 }: {
   project: Project | null;
+  onEditPipeline?: (id: string) => void;
+  pipelineRevision?: number;
+  onPipelinesChanged?: () => void;
 }) {
-  return <RealtimePanel key={project?.id ?? 'none'} project={project} />;
+  return (
+    <RealtimePanel
+      key={project?.id ?? 'none'}
+      project={project}
+      onEditPipeline={onEditPipeline}
+      pipelineRevision={pipelineRevision}
+      onPipelinesChanged={onPipelinesChanged}
+    />
+  );
 }

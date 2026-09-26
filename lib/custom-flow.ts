@@ -19,6 +19,7 @@ export type ParameterSchema = {
 export type CustomDefinition = {
   id?: string;
   version?: number;
+  provenance?: { kind: 'bundled' | 'user'; library?: string };
   name: string;
   description: string;
   code: string;
@@ -30,6 +31,21 @@ export type CustomDefinition = {
   tests: { payload: JsonObject; expected?: JsonObject }[];
   origin?: string;
 };
+const bundledDefinitionIds = new Set([
+  'application-line-crossing',
+  'application-product-count',
+  'application-classification-decision',
+  'application-line-contact-count',
+]);
+
+export function isBundledDefinition(
+  definition: Pick<CustomDefinition, 'id' | 'provenance'> | undefined,
+): boolean {
+  return (
+    definition?.provenance?.kind === 'bundled' ||
+    (definition?.id !== undefined && bundledDefinitionIds.has(definition.id))
+  );
+}
 export type CustomTestResult = {
   passed: boolean;
   results: unknown[];
@@ -37,11 +53,17 @@ export type CustomTestResult = {
   elapsed_ms?: number;
 };
 export type AgentRequiredCheck = 'crossing' | 'count' | 'classification';
+export type AgentClarifyingQuestion = {
+  id: string;
+  question: string;
+  options: string[];
+};
 export type AgentNodeReply = {
   drafts?: JsonObject[];
   diagnostics?: JsonObject[];
   attempts?: JsonObject[];
   definitions: CustomDefinition[];
+  questions?: AgentClarifyingQuestion[];
   explanation: string;
   tests: CustomTestResult[];
   passed: boolean;
@@ -148,7 +170,7 @@ export const pipelineLabels: Record<PipelineKind, string> = {
 };
 export const pipelineDescriptions: Record<PipelineKind, string> = {
   input: '接收單張圖片或相機影格。',
-  detection_roi: '框選檢測區域，只將區域內影像送入物件偵測。',
+  detection_roi: '物件偵測使用整張影像，只保留完整位於 ROI 內的偵測框。',
   detector: '使用既有偵測模型，輸出原圖座標中的產品框。',
   tracker: '追蹤同一件產品，讓碰線或跨線計數避免重複累加。',
   object_crop: '依每個產品框裁切，保留原圖座標與 track_id。',

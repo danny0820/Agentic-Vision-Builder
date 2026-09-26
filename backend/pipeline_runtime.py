@@ -276,7 +276,7 @@ class PipelineExecutor:
                    'objects': [], 'events': [], 'outputs': {}, 'metrics': {}}
         states = copy.deepcopy(self.states)
         current = image
-        image_bounds = [0, 0, width, height]
+        roi_bounds = [0, 0, width, height]
         crops = None
         timings = {}
         for node in self.order:
@@ -285,10 +285,8 @@ class PipelineExecutor:
             identifier, data = node['id'], node['data']
             kind, params = data['kind'], data.get('params', {})
             if kind == 'detection_roi':
-                image_bounds = detection_roi_bounds(params, width, height)
-                left, top, right, bottom = image_bounds
-                current = image[top:bottom, left:right].copy()
-                payload['outputs'][identifier] = {'roi': detection_roi(params), 'bbox': image_bounds[:]}
+                roi_bounds = detection_roi_bounds(params, width, height)
+                payload['outputs'][identifier] = {'roi': detection_roi(params), 'bbox': roi_bounds[:]}
             elif kind == 'preprocess':
                 size = number(params, 'size', 224, 16, 2048, integer=True)
                 if crops is None:
@@ -305,8 +303,8 @@ class PipelineExecutor:
                                                 config.get('device'), iou=params.get('iou', .7),
                                                 **({'loaded_model': self.models[identifier]} if identifier in self.models else {}))
                 raw_height, raw_width = current.shape[:2]
-                left, top, right, bottom = image_bounds
-                scale_x, scale_y = (right-left)/raw_width, (bottom-top)/raw_height
+                scale_x, scale_y = width/raw_width, height/raw_height
+                left, top, right, bottom = roi_bounds
                 objects = []
                 for index, detection in enumerate(prediction['detections']):
                     confidence = float(detection['confidence'])
@@ -315,9 +313,11 @@ class PipelineExecutor:
                     a, b, c, d = [float(v) for v in detection['bbox']]
                     if not all(math.isfinite(value) for value in (a, b, c, d)):
                         continue
-                    box = [max(left, min(right, left + a * scale_x)), max(top, min(bottom, top + b * scale_y)),
-                           max(left, min(right, left + c * scale_x)), max(top, min(bottom, top + d * scale_y))]
+                    box = [max(0, min(width, a * scale_x)), max(0, min(height, b * scale_y)),
+                           max(0, min(width, c * scale_x)), max(0, min(height, d * scale_y))]
                     if box[2] <= box[0] or box[3] <= box[1]:
+                        continue
+                    if box[0] < left or box[1] < top or box[2] > right or box[3] > bottom:
                         continue
                     objects.append({'object_id': f'{frame_id}:{index}', 'observed': True, 'bbox': box,
                                     'confidence': confidence, 'label': detection['name']})
