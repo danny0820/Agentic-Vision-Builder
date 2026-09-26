@@ -216,6 +216,9 @@ def run_training(request):
                 # constructor, before the trainer's later model.to(device).
                 # Keep that forward on the requested GPU as well as training.
                 device = inference_device(str(self.device))
+                if weights is not None:
+                    # Class-name remapping indexes source weights on this device.
+                    weights = weights.to(device)
                 with torch.device(device):
                     return super().get_model(cfg=cfg, weights=weights, verbose=verbose)
 
