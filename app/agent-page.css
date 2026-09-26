@@ -1,80 +1,74 @@
-/* Full-page conversation with read-only previews; full tools stay in their workspaces. */
+/* Full-height Agent page; complete tools stay in their own workspaces. */
 .studio.agent-page {
-  height: 100dvh;
-  min-height: 0;
   display: flex;
   flex-direction: column;
+  height: 100dvh;
+  min-height: 0;
   overflow: hidden;
 }
 .agent-page > .topbar,
-.agent-page > .workspace-title,
-.agent-page > .workspace-navigation {
+.agent-page > .workspace-title {
   flex: 0 0 auto;
 }
-.agent-page > .topbar {
-  min-height: 48px;
-  padding: 6px 22px;
-}
-.agent-page .brand {
-  font-size: 15px;
-}
 .agent-page > .workspace-title {
-  padding: 8px 22px 2px;
+  min-height: 50px;
+  padding-block: 7px;
 }
-.agent-page > .workspace-navigation {
-  margin: 0;
-  padding: 6px 22px;
-  border-bottom: 1px solid var(--border);
+.agent-page .workspace-title button {
+  min-height: 32px;
+  padding-block: 5px;
+  font-size: 12px;
 }
-.agent-page .lifecycle-navigation {
-  margin: 0;
-}
-.agent-page .project-selector > label {
-  margin: 0;
+.agent-page .workspace-title .choice {
+  min-height: 34px;
 }
 .agent-workspace {
-  flex: 1 1 0;
-  min-height: 0;
-  min-width: 0;
   display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
 }
 .agent-workspace[hidden] {
   display: none;
 }
-.agent-page .workspace-title .project-selector {
-  gap: 8px;
-}
-.agent-page .workspace-title .choice {
-  width: min(280px, 100%);
-}
-.agent-page .workspace-title button {
-  min-height: 32px;
-  font-size: 12px;
-}
-.agent-page .workspace-title .muted {
-  font-size: 11px;
-}
+
+/* Read-only previews inside the conversation. */
 .agent-project-summary {
   padding: 20px;
 }
 .agent-project-summary h3 {
-  margin: 0 0 8px;
+  margin: 0 0 6px;
+  font-size: 18px;
 }
 .agent-project-summary p {
   margin: 8px 0 14px;
   font-size: 13px;
 }
+.agent-inline-results {
+  padding: 20px;
+}
+.agent-inline-results > img {
+  display: block;
+  width: 100%;
+  max-height: 340px;
+  margin: 12px 0;
+  object-fit: contain;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--surface-inset);
+}
 .agent-fullscreen .workflow-monitor {
-  border: 0;
-  box-shadow: none;
-  border-radius: 0;
   padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 .agent-fullscreen .monitor-canvas {
   height: clamp(220px, 30dvh, 310px);
 }
 .agent-fullscreen .workflow-monitor > header {
-  padding: 8px 16px 0;
+  padding: 10px 18px 0;
 }
 .agent-fullscreen .workflow-monitor > header h2 {
   display: none;
@@ -82,11 +76,11 @@
 .agent-fullscreen .workflow-monitor > header button,
 .agent-fullscreen .monitor-controls button {
   min-height: 28px;
-  padding: 4px 8px;
-  font-size: 11px;
+  padding: 4px 10px;
+  font-size: 11.5px;
 }
 .agent-fullscreen .monitor-controls {
-  padding: 6px 16px;
+  padding: 6px 18px;
 }
 .agent-fullscreen .monitor-controls label {
   margin: 0;
@@ -97,37 +91,9 @@
 .agent-fullscreen .monitor-body img {
   max-height: 260px;
 }
-.agent-inline-results {
-  padding: 20px;
-}
-.agent-inline-results > img {
-  display: block;
-  width: 100%;
-  max-height: 340px;
-  object-fit: contain;
-  margin: 12px 0;
-}
 @media (max-width: 700px) {
-  .agent-page > .topbar,
-  .agent-page > .workspace-title,
-  .agent-page > .workspace-navigation {
-    padding-inline: 12px;
-  }
-  .agent-page .workspace-title {
-    gap: 8px;
-  }
   .agent-page .workspace-title .project-selector {
     flex-wrap: wrap;
-  }
-  .agent-page .workspace-title .toolbar {
-    align-self: flex-start;
-  }
-  .agent-page .workspace-navigation {
-    overflow-x: auto;
-  }
-  .agent-page .workspace-navigation [role='tablist'] {
-    flex-wrap: nowrap;
-    white-space: nowrap;
   }
   .agent-fullscreen .monitor-body.has-preview {
     grid-template-columns: minmax(0, 1fr);

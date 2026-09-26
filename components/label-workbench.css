@@ -1,10 +1,11 @@
+/* Labeling workbench: dataset library, image stage and annotation controls. */
 .label-workbench {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   width: 100%;
   min-width: 0;
-  padding: 24px;
+  padding: 18px 20px 20px;
   color: var(--foreground);
 }
 .label-heading,
@@ -26,6 +27,13 @@
   font-size: 20px;
 }
 .label-heading h1 svg {
+  box-sizing: content-box;
+  width: 18px;
+  height: 18px;
+  padding: 7px;
+  border: 1px solid var(--gold-line);
+  border-radius: 10px;
+  background: var(--accent);
   color: var(--champagne);
 }
 .label-heading p {
@@ -34,7 +42,7 @@
 }
 .label-workbench button,
 .label-dialog button {
-  min-height: 38px;
+  min-height: 36px;
 }
 .label-workbench button svg,
 .label-dialog button svg {
@@ -43,13 +51,14 @@
 }
 .label-layout {
   display: grid;
-  grid-template-columns: 250px minmax(260px, 1fr) 270px;
+  grid-template-columns: 260px minmax(260px, 1fr) 280px;
   flex: 1;
   min-height: 0;
+  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius-panel);
   background: var(--surface-panel);
-  overflow: hidden;
+  box-shadow: var(--shadow-hairline), var(--shadow-md);
 }
 .label-library,
 .label-inspector,
@@ -60,38 +69,34 @@
 .label-library {
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--border);
+  border-right: 1px solid var(--line-soft);
+  background: var(--surface-sidebar);
 }
 .label-library-top {
-  flex-shrink: 0;
-  padding: 16px 14px 12px;
   display: grid;
-  gap: 13px;
+  flex-shrink: 0;
+  gap: 12px;
+  padding: 16px 14px 12px;
 }
 .label-workbench label,
 .label-dialog label {
   display: grid;
   gap: 7px;
   margin: 0;
-  font-size: 13px;
   color: var(--muted-foreground);
+  font-size: 12.5px;
 }
 .label-workbench input:not([type='checkbox']):not([type='file']),
-.label-dialog input {
-  min-width: 0;
+.label-dialog input:not([type='checkbox']) {
   width: 100%;
-  height: 38px;
-  padding: 8px 10px;
-  border: 1px solid var(--input);
-  border-radius: var(--radius-control);
-  background: var(--surface-inset);
-  color: var(--foreground);
+  min-width: 0;
+  height: 36px;
 }
 .label-workbench .choice,
 .label-dialog .choice {
   width: 100%;
   min-width: 0;
-  min-height: 38px;
+  min-height: 36px;
 }
 .label-workbench .choice > span {
   overflow: hidden;
@@ -100,25 +105,37 @@
 }
 .label-progress {
   gap: 6px;
-  font-size: 12px;
   color: var(--muted-foreground);
+  font-size: 12px;
 }
 .label-progress strong {
-  font-weight: 500;
   color: var(--foreground);
+  font-family: var(--font-display);
+  font-weight: 500;
+  letter-spacing: 0.02em;
 }
 .label-library progress {
+  appearance: none;
   width: 100%;
-  height: 4px;
-  accent-color: var(--champagne);
+  height: 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
 }
 .label-library progress::-webkit-progress-bar {
-  background: var(--surface-inset);
-  border-radius: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
 }
 .label-library progress::-webkit-progress-value {
-  background: var(--champagne);
-  border-radius: 4px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--amber-deep), var(--amber-fill));
+  box-shadow: 0 0 10px var(--glow);
+  transition: width 600ms var(--ease-out);
+}
+.label-library progress::-moz-progress-bar {
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--amber-deep), var(--amber-fill));
 }
 .label-upload-actions {
   display: grid;
@@ -126,8 +143,8 @@
   gap: 6px;
 }
 .label-upload-actions button {
-  padding: 0 7px;
   gap: 5px;
+  padding: 0 8px;
   font-size: 12px;
 }
 .label-import-progress {
@@ -137,20 +154,20 @@
   font-size: 12px;
 }
 .label-library .label-import-track {
+  position: relative;
   appearance: none;
   width: 100%;
-  height: 5px;
-  overflow: hidden;
+  height: 4px;
   border-radius: 4px;
   background: linear-gradient(
-      to right,
+      90deg,
       transparent 30%,
-      var(--champagne) 30% 70%,
+      var(--amber-fill) 45% 55%,
       transparent 70%
     )
-    var(--surface-inset);
+    color-mix(in srgb, var(--foreground) 8%, transparent);
   background-size: 250% 100%;
-  animation: label-import-loading 1.2s ease-in-out infinite alternate;
+  animation: label-import 1.3s var(--ease-in-out) infinite alternate;
 }
 .label-library .label-import-track::-webkit-progress-bar {
   background: transparent;
@@ -158,7 +175,7 @@
 .label-library .label-import-track::-moz-progress-bar {
   background: transparent;
 }
-@keyframes label-import-loading {
+@keyframes label-import {
   from {
     background-position: 100% 0;
   }
@@ -166,21 +183,16 @@
     background-position: 0 0;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .label-library .label-import-track {
-    animation: none;
-    background-position: center;
-  }
-}
 .label-workbench .label-filter {
   display: flex;
+  flex-direction: row;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
+  color: var(--foreground);
 }
 .label-filter input {
   width: 16px;
   height: 16px;
-  accent-color: var(--champagne);
 }
 .label-image-list {
   flex: 1;
@@ -188,99 +200,135 @@
   padding: 0 8px 8px;
 }
 .label-image-item {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   width: 100%;
-  padding: 8px;
+  margin-bottom: 2px;
+  padding: 7px 8px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 11px;
   background: transparent;
+  color: var(--foreground);
   text-align: left;
+  transition:
+    background-color var(--motion-fast),
+    border-color var(--motion-fast);
 }
-.label-image-item:hover {
-  background: var(--surface-control-hover);
+.label-image-item::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 12px;
+  bottom: 12px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--amber-fill);
+  box-shadow: 0 0 8px var(--glow);
+  transform: scaleY(0);
+  transition: transform var(--motion-standard) var(--ease-spring);
+}
+.label-image-item:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
 }
 .label-image-item.active {
-  background: var(--accent);
   border-color: var(--gold-line);
+  background: var(--accent);
+}
+.label-image-item.active::before {
+  transform: scaleY(1);
 }
 .label-image-item img {
   flex-shrink: 0;
   width: 48px;
   height: 48px;
   object-fit: contain;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
   background: var(--surface-inset);
-  border: 1px solid var(--border);
-  border-radius: 4px;
 }
 .label-image-item > span:nth-child(2) {
-  min-width: 0;
-  flex: 1;
   display: grid;
-  gap: 4px;
+  flex: 1;
+  gap: 3px;
+  min-width: 0;
 }
 .label-image-item strong {
-  font-size: 12px;
+  overflow: hidden;
+  font-size: 12.5px;
   font-weight: 500;
   white-space: nowrap;
   text-overflow: ellipsis;
-  overflow: hidden;
 }
 .label-image-item small,
 .label-image-number {
-  font-size: 12px;
   color: var(--muted-foreground);
+  font-size: 11.5px;
+}
+.label-image-number {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
 }
 .label-library-footer {
-  flex-shrink: 0;
   display: grid;
+  flex-shrink: 0;
   gap: 7px;
-  padding: 14px;
-  border-top: 1px solid var(--border);
+  padding: 12px 14px;
+  border-top: 1px solid var(--line-soft);
 }
 .label-library-footer small {
+  color: var(--faint-foreground);
+  font-size: 11.5px;
   text-align: center;
-  color: var(--muted-foreground);
-  font-size: 12px;
 }
 .label-library-footer > button:last-child {
-  margin-top: 5px;
+  margin-top: 4px;
   color: var(--muted-foreground);
 }
+.label-library-footer > button:last-child:hover:not(:disabled) {
+  color: var(--clay);
+}
+
+/* Image stage. */
 .label-viewer {
   display: flex;
   flex-direction: column;
   background: var(--surface-inset);
 }
 .label-current-heading {
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--border);
-  min-height: 60px;
+  min-height: 52px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--surface-panel) 60%, transparent);
 }
 .label-current-heading strong {
+  overflow: hidden;
+  font-family: var(--font-display);
   font-size: 14px;
   font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .label-current-heading output {
   flex-shrink: 0;
-  font-size: 12px;
+  padding: 3px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
   color: var(--muted-foreground);
+  font-size: 11.5px;
 }
 .label-editor {
-  flex: 1;
-  min-height: 0;
   display: flex;
+  flex: 1;
   flex-direction: column;
+  min-height: 0;
 }
 .label-image-tools {
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 4px;
-  flex-wrap: wrap;
-  padding: 8px 12px;
+  padding: 6px 12px;
   color: var(--muted-foreground);
   font-size: 12px;
 }
@@ -288,35 +336,46 @@
   margin-right: auto;
 }
 .label-image-tools button {
-  min-height: 32px;
+  min-height: 30px;
   font-size: 12px;
 }
 .label-zoom {
-  min-width: 36px;
+  min-width: 42px;
+  font-family: var(--font-display);
   text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 .label-image-scroll {
+  position: relative;
   display: grid;
+  flex: 1;
   align-items: safe center;
   justify-items: safe center;
-  flex: 1;
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  position: relative;
+  background:
+    repeating-conic-gradient(
+        color-mix(in srgb, var(--foreground) 3.5%, transparent) 0 25%,
+        transparent 0 50%
+      )
+      0 0 / 20px 20px,
+    var(--surface-inset);
 }
 .label-image-stage {
   position: relative;
   flex: none;
   margin: auto;
+  box-shadow: 0 20px 50px -20px rgb(0 0 0 / 0.7);
 }
 .label-image-stage img {
+  display: block;
   width: 100%;
   height: 100%;
   object-fit: fill;
-  display: block;
   pointer-events: none;
   user-select: none;
+  animation: fade-in 320ms var(--ease-out) both;
 }
 .label-image-stage svg {
   position: absolute;
@@ -329,51 +388,67 @@
   cursor: crosshair;
 }
 .label-outline rect {
-  fill: color-mix(in srgb, var(--champagne) 8%, transparent);
-  stroke: var(--champagne);
+  fill: color-mix(in srgb, var(--amber-fill) 10%, transparent);
+  stroke: var(--amber-fill);
   stroke-width: 2px;
+  transition:
+    fill var(--motion-fast),
+    stroke var(--motion-fast);
+}
+.label-outline:hover rect {
+  fill: color-mix(in srgb, var(--amber-fill) 16%, transparent);
 }
 .label-outline.selected rect {
-  fill: color-mix(in srgb, var(--champagne) 16%, transparent);
-  stroke: var(--ivory);
-  stroke-width: 2px;
+  fill: color-mix(in srgb, var(--amber-fill) 18%, transparent);
+  stroke: #fff;
+  /* Marching ants: one keyframe cycle spans two dash periods. */
+  stroke-dasharray: 5 3;
+  animation: edge-flow 900ms linear infinite;
 }
 .label-outline text {
-  fill: var(--ivory);
-  stroke: var(--ink);
+  fill: #fff;
+  stroke: #08090d;
   stroke-width: 3px;
   paint-order: stroke;
   stroke-linejoin: round;
+  font-family: var(--font-display);
   cursor: pointer;
   user-select: none;
 }
 .label-box-handles rect {
-  fill: var(--ivory);
-  stroke: var(--ink);
+  fill: #fff;
+  stroke: var(--amber-deep);
   stroke-width: 1px;
 }
 .label-canvas-hint {
   margin: 0;
-  padding: 10px 16px;
+  padding: 8px 16px;
   color: var(--muted-foreground);
   font-size: 12px;
   text-align: center;
 }
 .label-navigation {
-  padding: 12px 18px;
-  border-top: 1px solid var(--border);
+  padding: 10px 18px;
+  border-top: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--surface-panel) 60%, transparent);
 }
 .label-navigation span {
-  font-size: 12px;
   color: var(--muted-foreground);
+  font-family: var(--font-display);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
 }
+
+/* Annotation controls. */
 .label-inspector {
   display: flex;
   flex-direction: column;
   gap: 20px;
   padding: 18px 16px;
   overflow-y: auto;
-  border-left: 1px solid var(--border);
+  border-left: 1px solid var(--line-soft);
+  background: var(--surface-sidebar);
 }
 .label-control-section {
   display: grid;
@@ -385,9 +460,14 @@
   font-weight: 600;
 }
 .label-control-section h2 span {
-  margin-left: 5px;
+  margin-left: 6px;
+  padding: 1px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
   color: var(--muted-foreground);
-  font-weight: 400;
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 500;
 }
 .label-add-class {
   display: flex;
@@ -398,7 +478,7 @@
   flex: 1;
 }
 .label-add-class button {
-  width: 38px;
+  width: 36px;
   padding: 0;
 }
 .label-box-list {
@@ -409,9 +489,15 @@
 }
 .label-box-row {
   display: flex;
-  border: 1px solid var(--border);
-  border-radius: 6px;
   min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-control);
+  transition:
+    border-color var(--motion-fast),
+    background-color var(--motion-fast);
+  animation: rise-in 280ms var(--ease-out) both;
 }
 .label-box-row.selected {
   border-color: var(--champagne);
@@ -421,13 +507,20 @@
   flex: 1;
   min-width: 0;
   padding: 7px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  overflow: hidden;
   text-align: left;
   white-space: nowrap;
-  overflow: hidden;
   text-overflow: ellipsis;
 }
 .label-box-row > button:last-child {
   padding: 0 8px;
+  border-radius: 0;
+}
+.label-box-row > button:last-child:hover:not(:disabled) {
+  color: var(--clay);
 }
 .label-box-fields {
   display: grid;
@@ -440,8 +533,8 @@
   gap: 12px 8px;
 }
 .label-muted {
-  color: var(--muted-foreground);
   margin: 0;
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 .label-save-actions {
@@ -452,128 +545,222 @@
   min-height: 42px;
 }
 .label-inspector-footer {
-  margin-top: auto;
-  padding-top: 16px;
-  border-top: 1px solid var(--border);
   display: grid;
   gap: 4px;
+  margin-top: auto;
+  padding-top: 16px;
+  border-top: 1px solid var(--line-soft);
 }
 .label-inspector-footer button {
   color: var(--muted-foreground);
 }
 .label-binary-controls {
-  gap: 14px;
+  gap: 12px;
 }
 .label-binary-controls > button {
-  min-height: 60px;
+  min-height: 64px;
+  border-radius: 14px;
+  font-family: var(--font-display);
   font-size: 17px;
+  letter-spacing: 0.04em;
 }
 .label-binary-controls .label-normal {
-  background: var(--sage);
-  border-color: var(--sage);
-  color: var(--ink);
+  border-color: color-mix(in srgb, var(--sage) 70%, #000);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--sage) 85%, #fff),
+    var(--sage)
+  );
+  color: #04150e;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.35),
+    0 12px 26px -14px var(--sage);
 }
 .label-binary-controls .label-normal:not(:disabled):hover {
-  background: color-mix(in srgb, var(--sage) 85%, var(--ivory));
-  border-color: var(--sage);
+  filter: brightness(1.05);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.35),
+    0 16px 30px -12px var(--sage);
 }
 .label-binary-controls .label-anomaly {
+  border-color: color-mix(in srgb, var(--clay) 55%, transparent);
+  background: color-mix(in srgb, var(--clay) 7%, transparent);
   color: var(--clay);
-  border-color: color-mix(in srgb, var(--clay) 60%, transparent);
 }
 .label-binary-controls .label-anomaly:not(:disabled):hover {
-  background: color-mix(in srgb, var(--clay) 12%, var(--graphite));
-  color: var(--clay);
   border-color: var(--clay);
+  background: color-mix(in srgb, var(--clay) 14%, transparent);
+  color: var(--clay);
+}
+.label-class-buttons {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin-block: 12px 20px;
+  padding: 0;
+  border: 0;
+}
+.label-class-buttons > button {
+  justify-content: flex-start;
+  min-height: 44px;
+  white-space: normal;
+  text-align: left;
+}
+.label-class-buttons > button span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.label-class-buttons > button[aria-pressed='true'] {
+  border-color: var(--champagne);
+  background: var(--accent);
+  color: var(--accent-foreground);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--champagne) 10%, transparent);
+}
+.label-current-status {
+  color: var(--muted-foreground);
+  font-size: 13px;
+  text-align: center;
+}
+
+/* Feedback, empty states and dialogs. */
+.label-feedback {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 9px 12px 9px 14px;
+  border: 1px solid color-mix(in srgb, var(--sage) 30%, transparent);
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--sage) 8%, transparent);
+  color: var(--sage);
+  font-size: 13px;
+  animation: drop-in 320ms var(--ease-out) both;
+}
+.label-feedback > span {
+  flex: 1;
+  max-height: 110px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.label-feedback.error {
+  border-color: color-mix(in srgb, var(--clay) 35%, transparent);
+  background: color-mix(in srgb, var(--clay) 8%, transparent);
+  color: var(--clay);
+}
+.label-feedback > button {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  color: inherit;
 }
 .label-dialog-error {
   margin: 0;
   padding: 10px 12px;
-  color: var(--clay);
   border: 1px solid color-mix(in srgb, var(--clay) 35%, transparent);
   border-radius: var(--radius-control);
-  overflow-wrap: anywhere;
-}
-.label-current-status {
-  font-size: 13px;
-  color: var(--muted-foreground);
-  text-align: center;
-}
-.label-feedback {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 10px 14px;
-  border: 1px solid var(--border);
-  background: var(--surface-panel);
-  border-radius: 6px;
-  font-size: 13px;
-  min-width: 0;
-}
-.label-feedback > span {
-  flex: 1;
-  overflow-wrap: anywhere;
-  max-height: 110px;
-  overflow-y: auto;
-}
-.label-feedback.error {
-  border-color: color-mix(in srgb, var(--clay) 35%, transparent);
   color: var(--clay);
-}
-.label-feedback > button {
-  min-height: 28px;
-  height: 28px;
-  width: 28px;
-  padding: 0;
+  overflow-wrap: anywhere;
 }
 .label-empty {
-  flex: 1;
-  min-height: 300px;
   display: flex;
+  flex: 1;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  flex-direction: column;
   gap: 14px;
+  min-height: 300px;
   padding: 32px;
-  text-align: center;
   color: var(--muted-foreground);
+  text-align: center;
+}
+.label-empty > svg {
+  box-sizing: content-box;
+  padding: 16px;
+  border: 1px solid var(--gold-line);
+  border-radius: 18px;
+  background: radial-gradient(
+    circle at 50% 30%,
+    color-mix(in srgb, var(--champagne) 22%, transparent),
+    color-mix(in srgb, var(--champagne) 6%, transparent)
+  );
+  color: var(--champagne);
+  box-shadow: 0 16px 40px -18px var(--glow);
+  animation: breathe 3.6s var(--ease-in-out) infinite;
 }
 .label-empty h2 {
-  font-size: 18px;
   margin: 0;
+  font-size: 18px;
 }
 .label-empty p {
   margin: 0;
 }
 .label-first-use {
+  position: relative;
   min-height: 500px;
-  border: 1px dashed var(--border);
+  border: 1px dashed var(--line-strong);
   border-radius: var(--radius-panel);
+  background:
+    radial-gradient(
+      60% 50% at 50% 45%,
+      color-mix(in srgb, var(--champagne) 6%, transparent),
+      transparent 70%
+    ),
+    color-mix(in srgb, var(--surface-panel) 40%, transparent);
+}
+.label-first-use::after {
+  content: '';
+  position: absolute;
+  --reticle-inset: 18px;
+  inset: var(--reticle-inset);
+  pointer-events: none;
+  color: var(--gold-line);
+  background: var(--reticle);
+  background-repeat: no-repeat;
+  animation: reticle-lock 700ms var(--ease-out) both;
 }
 .label-list-empty {
   padding: 24px 8px;
-  text-align: center;
   color: var(--muted-foreground);
   font-size: 13px;
+  text-align: center;
 }
 .label-dialog {
-  width: min(440px, calc(100vw - 32px));
+  width: min(460px, calc(100vw - 32px));
   max-width: none !important;
 }
 .label-dialog form {
   display: grid;
-  gap: 20px;
+  gap: 18px;
 }
 .label-dialog label {
   color: var(--foreground);
 }
+.label-class-setup {
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-card);
+}
+.label-class-setup legend {
+  padding-inline: 6px;
+  color: var(--foreground);
+}
+.label-class-name-fields {
+  display: grid;
+  gap: 12px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 8px 2px;
+}
+
 @media (min-width: 1001px) {
   .label-workbench {
-    /* Shared app bar (56px) plus navigation and margins (66px). */
-    height: calc(100dvh - 122px);
+    height: calc(100dvh - var(--topbar-height));
     min-height: 560px;
     gap: 12px;
-    padding-block: 12px 18px;
+    padding-block: 14px 18px;
   }
   .label-heading,
   .label-feedback {
@@ -582,39 +769,24 @@
   .label-workbench > .label-empty {
     min-height: 0;
   }
-  .label-current-heading {
-    min-height: 48px;
-    padding-block: 10px;
-  }
-  .label-image-tools {
-    padding-block: 5px;
-  }
-  .label-navigation {
-    padding-block: 9px;
-  }
-  .label-canvas-hint {
-    padding-block: 7px;
-  }
-  .label-library-top {
-    gap: 10px;
-    padding-block: 12px;
-  }
-  .label-library-footer {
-    padding-block: 10px;
-  }
 }
 @media (max-width: 1200px) {
   .label-workbench {
-    padding-inline: 18px;
+    padding-inline: 16px;
   }
   .label-layout {
-    grid-template-columns: 218px minmax(250px, 1fr) 240px;
+    grid-template-columns: 224px minmax(250px, 1fr) 248px;
   }
   .label-library-top {
     padding: 14px 10px;
   }
   .label-inspector {
     padding: 16px 12px;
+  }
+}
+@media (max-width: 1080px) and (min-width: 1001px) {
+  .label-workbench {
+    height: calc(100dvh - var(--topbar-height) - 50px);
   }
 }
 @media (max-width: 1000px) {
@@ -632,9 +804,9 @@
     height: 620px;
   }
   .label-inspector {
-    border-left: 0;
-    border-top: 1px solid var(--border);
     max-height: 500px;
+    border-top: 1px solid var(--line-soft);
+    border-left: 0;
   }
 }
 @media (max-width: 640px) {
@@ -642,8 +814,11 @@
     padding: 12px;
   }
   .label-heading {
-    align-items: flex-start;
     flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .label-heading h1 {
+    font-size: 18px;
   }
   .label-layout {
     grid-template-columns: minmax(0, 1fr);
@@ -652,10 +827,7 @@
     grid-row: auto;
     max-height: 390px;
     border-right: 0;
-    border-bottom: 1px solid var(--border);
-  }
-  .label-library-top {
-    gap: 10px;
+    border-bottom: 1px solid var(--line-soft);
   }
   .label-image-list {
     min-height: 80px;
@@ -673,52 +845,7 @@
   .label-viewer {
     height: 520px;
   }
-  .label-heading h1 {
-    font-size: 18px;
-  }
   .label-image-tools {
     gap: 2px;
   }
-}
-
-.label-class-setup {
-  min-width: 0;
-  margin: 0;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-}
-.label-class-setup legend {
-  padding-inline: 6px;
-  color: var(--foreground);
-}
-.label-class-name-fields {
-  display: grid;
-  gap: 12px;
-  max-height: 240px;
-  overflow-y: auto;
-  padding: 8px 2px;
-}
-.label-class-buttons {
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  display: grid;
-  gap: 8px;
-  margin-block: 12px 20px;
-}
-.label-class-buttons > button {
-  justify-content: flex-start;
-  min-height: 44px;
-  white-space: normal;
-  text-align: left;
-}
-.label-class-buttons > button span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.label-class-buttons > button[aria-pressed='true'] {
-  border-color: var(--primary);
-  color: var(--accent-foreground);
-  background: var(--accent);
 }

@@ -32,9 +32,10 @@ export default function ThemeToggle() {
   }, [theme]);
 
   const label = theme === 'dark' ? '切換淺色主題' : '切換深色主題';
+  // Both icons stay mounted so CSS can cross-fade them with the theme class.
   return (
     <StudioButton
-      className="secondary"
+      className="theme-toggle"
       aria-label={label}
       title={label}
       onClick={() => {
@@ -48,8 +49,8 @@ export default function ThemeToggle() {
         window.dispatchEvent(new Event(changeEvent));
       }}
     >
-      {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
-      {theme === 'dark' ? '淺色主題' : '深色主題'}
+      <Sun className="theme-icon-sun" size={16} aria-hidden />
+      <Moon className="theme-icon-moon" size={16} aria-hidden />
     </StudioButton>
   );
 }

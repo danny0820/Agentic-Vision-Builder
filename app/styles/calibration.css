@@ -1,0 +1,291 @@
+/* Calibration review attached to a node, plus its expanded dialog. */
+.calibration-node-preview {
+  container: calibration-preview / inline-size;
+  width: min(460px, var(--node-preview-max-width, 460px), calc(100vw - 32px));
+  max-height: min(
+    560px,
+    var(--node-preview-max-height, 560px),
+    calc(100dvh - 48px)
+  );
+  overflow-y: auto;
+}
+.calibration-review-grid {
+  display: grid;
+  gap: 12px;
+}
+.calibration-visual,
+.calibration-controls {
+  min-width: 0;
+}
+@container calibration-preview (min-width: 380px) {
+  .calibration-review-grid.has-thresholds {
+    grid-template-columns: minmax(0, 1fr) 180px;
+  }
+  .calibration-controls .calibration-threshold {
+    grid-template-columns: minmax(0, 1fr) 80px;
+  }
+}
+.calibration-view-options {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 8px;
+  padding: 3px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-inset);
+}
+.calibration-view-options button {
+  flex: 1;
+}
+.calibration-node-preview .calibration-view-options button {
+  border-color: transparent;
+  background: transparent;
+}
+.calibration-node-preview button[aria-pressed='true'],
+.calibration-node-preview
+  .calibration-view-options
+  button[aria-pressed='true'] {
+  color: var(--champagne);
+  background: var(--accent);
+  border-color: var(--gold-line);
+}
+.calibration-image-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 170px;
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-inset);
+}
+.calibration-image-stage img {
+  width: 100%;
+  height: 170px;
+  object-fit: contain;
+}
+.calibration-image-caption {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 6px 0;
+  font-variant-numeric: tabular-nums;
+}
+.calibration-image-caption > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.calibration-image-caption > output {
+  flex-shrink: 0;
+  color: var(--champagne);
+  font-family: var(--font-display);
+}
+.calibration-thumbnails {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  margin: 8px 0;
+  padding-bottom: 4px;
+}
+.calibration-thumbnails button {
+  display: grid;
+  flex: 0 0 56px;
+  width: 56px;
+  gap: 2px;
+  padding: 3px;
+}
+.calibration-thumbnails img {
+  width: 48px;
+  height: 36px;
+  object-fit: contain;
+  border-radius: 5px;
+}
+.calibration-thumbnails span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.calibration-threshold {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 100px;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 8px;
+}
+.calibration-node-preview input[type='number'] {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  min-height: 30px;
+  padding: 4px 6px;
+  font-size: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.calibration-threshold input[type='range'] {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-width: 0;
+  height: 20px;
+  padding: 0;
+}
+.calibration-hint {
+  margin: 8px 0 0;
+  line-height: 1.5;
+}
+.calibration-window-actions {
+  display: flex;
+  gap: 6px;
+}
+.calibration-dialog[data-slot='dialog-content'] {
+  width: min(1360px, calc(100vw - 48px));
+  max-width: min(1360px, calc(100vw - 48px));
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+  gap: 0;
+  padding: 22px;
+  border-color: var(--gold-line);
+}
+.calibration-node-preview.is-expanded {
+  width: 100%;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  background: transparent;
+  backdrop-filter: none;
+  box-shadow: none;
+  font-size: 13px;
+  animation: none;
+}
+.calibration-node-preview:has(.anomaly-score-chart) .calibration-review-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+@container calibration-preview (min-width: 800px) {
+  .calibration-node-preview.is-expanded
+    .calibration-review-grid.has-thresholds {
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+    gap: 20px;
+  }
+  .is-expanded .calibration-image-stage,
+  .is-expanded .calibration-image-stage img {
+    height: clamp(260px, 44dvh, 520px);
+  }
+  .is-expanded .calibration-threshold-fields {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px 16px;
+  }
+}
+
+/* Anomaly score chart. */
+.anomaly-score-chart {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--surface-inset);
+}
+.anomaly-chart-heading,
+.anomaly-chart-caption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 12px;
+  font-variant-numeric: tabular-nums;
+}
+.anomaly-chart-heading strong {
+  font-family: var(--font-display);
+}
+.anomaly-chart-heading span {
+  color: var(--muted-foreground);
+}
+.anomaly-chart-caption {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.anomaly-chart-scroll {
+  overflow-x: auto;
+}
+.anomaly-score-chart svg {
+  display: block;
+  width: 100%;
+  min-width: 480px;
+  height: auto;
+  margin: 6px 0;
+}
+.anomaly-score-chart svg text {
+  font-family: var(--font-display);
+  font-size: 12px;
+  fill: var(--muted-foreground);
+}
+.chart-grid line {
+  stroke: var(--line-soft);
+  stroke-width: 1;
+}
+.chart-threshold-line {
+  stroke: var(--champagne);
+  stroke-width: 2;
+  stroke-dasharray: 6 4;
+  filter: drop-shadow(0 0 4px var(--glow));
+}
+.chart-threshold-handle {
+  cursor: ew-resize;
+  touch-action: none;
+}
+.chart-threshold-handle[aria-disabled='true'] {
+  cursor: default;
+}
+.chart-threshold-target,
+.chart-point-target {
+  fill: transparent;
+}
+.chart-threshold-label {
+  fill: var(--surface-control);
+  stroke: var(--gold-line);
+}
+.chart-threshold-handle text {
+  fill: var(--champagne);
+  pointer-events: none;
+}
+.chart-threshold-handle:focus-visible .chart-threshold-label,
+.chart-threshold-handle.is-dragging .chart-threshold-label {
+  stroke: var(--champagne);
+  stroke-width: 2;
+}
+.chart-image-point {
+  cursor: pointer;
+}
+.chart-point-dot {
+  transition:
+    r var(--motion-standard) var(--ease-spring),
+    stroke-width var(--motion-fast);
+}
+.chart-image-point.is-ok .chart-point-dot {
+  fill: var(--sage);
+}
+.chart-image-point.is-ng .chart-point-dot {
+  fill: var(--clay);
+}
+.chart-image-point:hover .chart-point-dot {
+  stroke: var(--foreground);
+  stroke-width: 1.5;
+}
+.chart-image-point.is-selected .chart-point-dot,
+.chart-image-point:focus-visible .chart-point-dot {
+  stroke: var(--foreground);
+  stroke-width: 2.5;
+}
+.chart-missing {
+  margin: 8px 0 0;
+}
+@media (max-width: 760px) {
+  .calibration-dialog[data-slot='dialog-content'] {
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    max-height: calc(100dvh - 24px);
+    padding: 12px;
+  }
+}

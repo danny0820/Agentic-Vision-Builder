@@ -1,5 +1,7 @@
-/* The full-page conversation is opt-in; compact application chats keep their UI. */
+/* Full-page conversation. Compact application chats keep the shared styles. */
 .agent-workbench.agent-chat-shell.agent-fullscreen {
+  position: relative;
+  isolation: isolate;
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -7,40 +9,37 @@
   margin: 0;
   border: 0;
   border-radius: 0;
-  background: var(--surface-panel);
+  background: transparent;
   box-shadow: none;
 }
+/* A soft lens flare hangs behind the conversation. */
+.agent-fullscreen::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  top: -260px;
+  left: 50%;
+  width: min(1100px, 120%);
+  height: 620px;
+  translate: -50% 0;
+  pointer-events: none;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--champagne) 11%, transparent),
+    color-mix(in srgb, var(--champagne) 3%, transparent) 55%,
+    transparent
+  );
+  animation: breathe 9s var(--ease-in-out) infinite;
+}
 .agent-chat-shell.agent-fullscreen .agent-heading {
-  padding: 8px 24px;
   gap: 16px;
-  border-bottom-color: var(--line-soft);
+  padding: 9px 24px;
+  border-bottom: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--surface-panel) 45%, transparent);
+  backdrop-filter: blur(14px);
 }
 .agent-fullscreen .agent-heading h1 {
-  font-size: 16px;
-  line-height: 1.3;
-}
-.agent-fullscreen .agent-identity {
-  gap: 10px;
-}
-.agent-fullscreen .agent-avatar {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-}
-.agent-fullscreen .agent-avatar svg {
-  width: 19px;
-  height: 19px;
-}
-.agent-fullscreen .agent-header-actions {
-  gap: 8px;
-}
-.agent-fullscreen .agent-header-actions button {
-  min-height: 34px;
-  padding: 6px 10px;
-  font-size: 12px;
-}
-.agent-fullscreen .agent-identity .agent-activity {
-  margin-top: 3px;
+  font-size: 15px;
 }
 .agent-fullscreen .agent-activity-label {
   line-height: 1.35;
@@ -49,165 +48,320 @@
 .agent-fullscreen .agent-activity[data-tone='success'] small {
   display: none;
 }
-.agent-fullscreen .agent-identity .agent-activity small {
-  margin-top: 2px;
-  -webkit-line-clamp: 1;
-}
 .agent-fullscreen .agent-work-activities {
   align-items: flex-start;
-  gap: 6px;
-  padding: 5px 24px;
-  background: var(--surface-panel);
-}
-.agent-fullscreen .agent-work-activities > .agent-work-status {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 100%;
-}
-.agent-fullscreen .agent-work-status > .agent-activity {
-  align-items: center;
-  padding: 4px 9px;
-  border-radius: 14px;
-}
-.agent-fullscreen .agent-work-status .agent-activity > svg {
-  margin-top: 0;
-}
-.agent-fullscreen .agent-work-status .agent-activity > div {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 2px 8px;
-}
-.agent-fullscreen .agent-work-status .agent-activity small {
-  margin: 0;
-  line-height: 1.4;
+  padding: 6px 24px;
+  background: color-mix(in srgb, var(--surface-panel) 35%, transparent);
 }
 .agent-fullscreen > .agent-muted {
   margin: 0;
   padding: 8px 24px;
 }
 .agent-fullscreen .agent-chat-log {
-  padding: 28px 24px 32px;
-  background: var(--surface-panel);
+  padding: 28px 24px 36px;
   scrollbar-gutter: stable;
   overflow-anchor: none;
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 28px,
+    #000 calc(100% - 20px),
+    transparent
+  );
 }
 .agent-fullscreen .agent-message-stream {
-  width: min(860px, 100%);
+  width: min(820px, 100%);
   margin-inline: auto;
 }
 .agent-fullscreen .agent-chat-message {
   font-size: 15px;
   line-height: 1.85;
-  box-shadow: none;
 }
 .agent-fullscreen .agent-chat-message.assistant {
   width: 100%;
   max-width: 100%;
-  padding: 14px 0;
-  margin: 0 0 20px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-.agent-fullscreen .agent-chat-message.assistant::before {
-  content: none;
+  margin: 0 0 22px;
+  padding: 6px 0;
 }
 .agent-fullscreen .agent-chat-message.user {
-  margin: 12px 0 20px auto;
-  max-width: min(78%, 680px);
-  padding: 12px 18px;
-  border: 0;
-  border-radius: 20px;
-  background: var(--surface-control);
+  max-width: min(78%, 660px);
+  margin: 12px 0 22px auto;
 }
-.agent-fullscreen .agent-chat-speaker {
-  color: var(--muted-foreground);
-  font-size: 11px;
-}
+
+/* Welcome hero. */
 .agent-fullscreen .agent-chat-message.agent-welcome {
+  width: 100%;
+  margin-bottom: 8px;
+  padding: clamp(18px, 6dvh, 72px) 0 10px;
   text-align: center;
-  padding: clamp(22px, 6dvh, 70px) 0 16px;
-  margin-bottom: 18px;
+  animation: none;
 }
 .agent-fullscreen .agent-welcome .agent-chat-speaker {
   display: none;
 }
 .agent-fullscreen .agent-welcome h2 {
   margin: 0 0 12px;
-  color: var(--foreground);
-  font-size: clamp(24px, 3.2vw, 36px);
+  font-size: clamp(26px, 3.3vw, 40px);
   font-weight: 600;
-  letter-spacing: -0.03em;
-  line-height: 1.3;
+  letter-spacing: -0.005em;
+  line-height: 1.25;
+  color: transparent;
+  background: linear-gradient(
+    180deg,
+    var(--foreground) 35%,
+    color-mix(in srgb, var(--foreground) 55%, var(--muted-foreground))
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: rise-in 760ms 140ms var(--ease-out) both;
 }
 .agent-fullscreen .agent-welcome p {
   color: var(--muted-foreground);
-  font-size: 14px;
+  font-size: 14.5px;
+  animation: rise-in 760ms 240ms var(--ease-out) both;
 }
+
+/* The aperture emblem. */
+.lens-emblem {
+  position: relative;
+  display: block;
+  width: 112px;
+  height: 112px;
+  margin: 0 auto 26px;
+  animation: pop-in 900ms var(--ease-out) both;
+}
+.lens-emblem::before {
+  content: '';
+  position: absolute;
+  inset: 14%;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 50% 40%,
+    color-mix(in srgb, var(--amber-fill) 34%, transparent),
+    transparent 70%
+  );
+  filter: blur(14px);
+  animation: breathe 4.2s var(--ease-in-out) infinite;
+}
+.lens-emblem svg {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* Only animated parts pivot on the lens center; the blade group keeps its
+   own transform attribute. */
+.lens-ticks,
+.lens-scan,
+.lens-blades,
+.lens-pupil {
+  transform-box: view-box;
+  transform-origin: 60px 60px;
+}
+.lens-ticks {
+  stroke: var(--line-strong);
+  stroke-width: 1.3;
+  stroke-dasharray: 1.2 6;
+  animation: spin 80s linear infinite;
+}
+.lens-track {
+  stroke: var(--line-soft);
+  stroke-width: 1;
+}
+.lens-scan {
+  stroke: var(--champagne);
+  stroke-width: 1.8;
+  stroke-dasharray: 42 241;
+  filter: drop-shadow(0 0 4px var(--glow));
+  animation: spin 3.6s var(--ease-in-out) infinite;
+}
+.lens-blades {
+  stroke: var(--champagne);
+  stroke-width: 0.85;
+  animation: iris 9s var(--ease-in-out) infinite;
+}
+.lens-pupil {
+  fill: var(--amber-bright);
+  filter: drop-shadow(0 0 6px var(--amber-fill));
+  animation: breathe 2.6s var(--ease-in-out) infinite;
+}
+
+/* Suggestions. */
 .agent-fullscreen .agent-suggestions {
-  margin: 20px 0 32px;
+  margin: 22px 0 30px;
 }
-.agent-fullscreen .agent-suggestions-heading {
+.agent-suggestions-heading,
+.agent-suggestions-heading h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.agent-suggestions-heading {
+  flex-wrap: wrap;
   justify-content: center;
   margin-bottom: 16px;
+  animation: fade-in 600ms 320ms var(--ease-out) both;
 }
-.agent-fullscreen .agent-suggestions-heading h2 {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--muted-foreground);
+.agent-suggestions-heading h2 {
+  margin: 0;
+  color: var(--faint-foreground);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
 }
-.agent-fullscreen .agent-suggestions-heading > span {
+.agent-suggestions-heading h2 svg {
+  width: 14px;
+  height: 14px;
+  color: var(--champagne);
+}
+.agent-suggestions-heading > span {
   display: none;
 }
-.agent-fullscreen .agent-suggestion-grid {
+.agent-suggestion-grid {
+  display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
-.agent-fullscreen .agent-suggestion {
-  min-height: 90px;
-  padding: 15px;
-  gap: 10px;
-  font-size: 13px;
-  font-weight: 400;
-  border-color: var(--border);
-  border-radius: 14px;
-  box-shadow: none;
-}
-.agent-fullscreen .agent-suggestion-badge {
-  flex-basis: 30px;
-  height: 30px;
-}
-.agent-fullscreen .agent-more-examples {
-  margin-top: 16px;
-}
-.agent-fullscreen .agent-more-examples > summary {
-  display: flex;
-  justify-content: center;
+.agent-suggestion {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 84px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--surface-panel) 78%, transparent);
+  backdrop-filter: blur(10px);
+  color: var(--foreground);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.55;
+  text-align: left;
+  box-shadow: var(--shadow-hairline), var(--shadow-sm);
+  transition:
+    transform var(--motion-standard) var(--ease-out),
+    border-color var(--motion-fast),
+    box-shadow var(--motion-standard) var(--ease-out);
+  animation: rise-in 640ms var(--ease-out) both;
+}
+.agent-suggestion-grid > :nth-child(1) {
+  animation-delay: 360ms;
+}
+.agent-suggestion-grid > :nth-child(2) {
+  animation-delay: 440ms;
+}
+.agent-suggestion-grid > :nth-child(3) {
+  animation-delay: 520ms;
+}
+.agent-suggestion-grid > :nth-child(n + 4) {
+  animation-delay: 80ms;
+}
+/* Spotlight from the badge corner on hover. */
+.agent-suggestion::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: radial-gradient(
+    260px circle at 0% 0%,
+    color-mix(in srgb, var(--champagne) 14%, transparent),
+    transparent 62%
+  );
+  opacity: 0;
+  transition: opacity var(--motion-slow) var(--ease-out);
+}
+.agent-suggestion:hover:not(:disabled) {
+  transform: translateY(-3px);
+  border-color: var(--gold-line);
+  box-shadow:
+    var(--shadow-hairline),
+    0 20px 44px -22px var(--glow);
+}
+.agent-suggestion:hover:not(:disabled)::before {
+  opacity: 1;
+}
+.agent-suggestion:not(:disabled):active {
+  transform: translateY(-1px) scale(0.985);
+}
+.agent-suggestion:disabled {
+  opacity: 0.55;
+}
+.agent-suggestion > svg {
+  color: var(--faint-foreground);
+  transition:
+    transform var(--motion-standard) var(--ease-spring),
+    color var(--motion-fast);
+}
+.agent-suggestion:hover:not(:disabled) > svg {
+  color: var(--champagne);
+  transform: translateX(3px);
+}
+.agent-suggestion-badge {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--gold-line);
+  border-radius: 11px;
+  background: radial-gradient(
+    circle at 50% 25%,
+    color-mix(in srgb, var(--champagne) 22%, transparent),
+    color-mix(in srgb, var(--champagne) 6%, transparent)
+  );
+  color: var(--champagne);
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 600;
+}
+.agent-more-examples {
+  margin-top: 14px;
+}
+.agent-more-examples > summary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 6px;
+  width: fit-content;
+  margin: 0 auto;
+  padding: 6px 12px;
+  border-radius: 999px;
   color: var(--muted-foreground);
   font-size: 12px;
   list-style: none;
+  animation: fade-in 600ms 600ms var(--ease-out) both;
 }
-.agent-fullscreen .agent-more-examples > summary::-webkit-details-marker {
+.agent-more-examples > summary:hover {
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+}
+.agent-more-examples > summary::-webkit-details-marker {
   display: none;
 }
-.agent-fullscreen .agent-more-examples[open] > summary svg {
+.agent-more-examples > summary svg {
+  transition: transform var(--motion-standard) var(--ease-out);
+}
+.agent-more-examples[open] > summary svg {
   transform: rotate(180deg);
 }
-.agent-fullscreen .agent-more-examples .agent-suggestion-grid {
+.agent-more-examples .agent-suggestion-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   margin-top: 10px;
 }
-.agent-fullscreen .agent-more-examples .agent-suggestion {
-  min-height: 58px;
+.agent-more-examples .agent-suggestion {
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-height: 56px;
+  padding: 12px 16px;
 }
-.agent-fullscreen .agent-chat-typing,
-.agent-fullscreen .agent-questions {
-  margin-left: 0;
-}
+
+/* Workspace previews opened from the conversation. */
 .agent-fullscreen .agent-tool-panels {
   width: min(1100px, 100%);
   min-width: 0;
@@ -216,10 +370,12 @@
 .agent-fullscreen .agent-tool-card {
   min-width: 0;
   margin: 24px 0 8px;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--surface-panel);
   overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-hairline), var(--shadow-md);
+  animation: pop-in 460ms var(--ease-out) both;
 }
 .agent-fullscreen .agent-tool-card[hidden] {
   display: none;
@@ -229,19 +385,29 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--border);
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--line-soft);
 }
 .agent-fullscreen .agent-tool-header > div {
   min-width: 0;
 }
 .agent-fullscreen .agent-tool-header h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
   margin: 0;
-  font-size: 16px;
-  font-weight: 600;
+  font-size: 15px;
+}
+.agent-fullscreen .agent-tool-header h2::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--amber-fill);
+  box-shadow: 0 0 10px var(--glow);
 }
 .agent-fullscreen .agent-tool-header p {
-  margin: 5px 0 0;
+  margin: 4px 0 0;
   color: var(--muted-foreground);
   font-size: 12px;
   line-height: 1.6;
@@ -260,95 +426,185 @@
 .agent-fullscreen .agent-tool-toolbar {
   display: flex;
   flex: 0 0 auto;
-  align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  width: min(860px, 100%);
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: min(820px, 100%);
   margin-inline: auto;
-  padding: 10px 20px 0;
-  background: var(--surface-panel);
+  padding: 8px 20px 0;
 }
 .agent-fullscreen .agent-tool-toolbar button {
-  min-height: 34px;
-  border-radius: 18px;
-  padding: 6px 12px;
+  gap: 6px;
+  min-height: 30px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-panel) 72%, transparent);
+  backdrop-filter: blur(8px);
   font-size: 12px;
+  font-weight: 500;
 }
-.agent-fullscreen .agent-tool-toolbar button[aria-expanded='true'] {
-  color: var(--primary);
-  background: var(--accent);
-  border-color: var(--gold-line);
+.agent-fullscreen .agent-tool-toolbar button svg {
+  transition: transform var(--motion-standard) var(--ease-out);
 }
 .agent-fullscreen .agent-tool-toolbar button[aria-expanded='true'] svg {
   transform: rotate(180deg);
 }
+
+/* Floating composer capsule. */
 .agent-fullscreen .agent-request {
-  width: min(860px, 100%);
+  width: min(820px, 100%);
   margin-inline: auto;
-  padding: 10px 20px max(10px, env(safe-area-inset-bottom));
-  border-top: 0;
-  background: var(--surface-panel);
+  padding: 10px 20px max(12px, env(safe-area-inset-bottom));
 }
 .agent-fullscreen .agent-composer-row {
-  padding: 10px;
-  gap: 8px;
+  position: relative;
+  isolation: isolate;
+  gap: 6px;
+  padding: 7px;
   border: 1px solid var(--line-strong);
   border-radius: 22px;
-  background: var(--surface-control);
+  background: color-mix(in srgb, var(--surface-raised) 88%, transparent);
+  backdrop-filter: blur(18px) saturate(1.3);
+  box-shadow: var(--shadow-hairline), var(--shadow-lg);
+  transition:
+    border-color var(--motion-standard),
+    box-shadow var(--motion-slow) var(--ease-out);
+}
+.agent-fullscreen .agent-composer-row:focus-within {
+  border-color: var(--gold-line);
+  box-shadow:
+    var(--shadow-hairline),
+    0 0 0 4px color-mix(in srgb, var(--champagne) 9%, transparent),
+    0 26px 60px -26px var(--glow);
+}
+.agent-fullscreen .agent-composer-tools {
+  align-self: flex-end;
+  padding-bottom: 4px;
 }
 .agent-fullscreen .agent-composer-field textarea {
+  min-height: 44px;
+  padding: 11px 8px;
+  border: 0;
   background: transparent;
-  border-color: transparent;
-  min-height: 48px;
-  height: 54px;
+  box-shadow: none;
+  font-size: 14.5px;
+}
+.agent-fullscreen .agent-composer-field textarea:focus-visible {
+  box-shadow: none;
+}
+/* In the capsule the thinking ring wraps the whole composer. */
+.agent-fullscreen .agent-composer-field[data-thinking='true']::before,
+.agent-fullscreen .agent-composer-field[data-thinking='true']::after {
+  display: none;
+}
+.agent-fullscreen
+  .agent-composer-row:has(.agent-composer-field[data-thinking='true'])::before,
+.agent-fullscreen
+  .agent-composer-row:has(.agent-composer-field[data-thinking='true'])::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 24px;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--orbit-angle),
+    transparent 0deg,
+    var(--amber-fill) 55deg,
+    var(--amber-bright) 85deg,
+    transparent 125deg,
+    transparent 180deg,
+    var(--amber-fill) 235deg,
+    var(--amber-bright) 265deg,
+    transparent 305deg
+  );
+  animation: orbit 2.8s linear infinite;
+}
+.agent-fullscreen
+  .agent-composer-row:has(.agent-composer-field[data-thinking='true'])::before {
+  z-index: 2;
+  padding: 2px;
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}
+.agent-fullscreen
+  .agent-composer-row:has(.agent-composer-field[data-thinking='true'])::after {
+  z-index: -1;
+  filter: blur(14px);
+  opacity: 0.45;
 }
 .agent-fullscreen .agent-generate {
   flex-basis: 44px;
   width: 44px;
   min-height: 44px;
-  border-radius: 14px;
+  border-radius: 15px;
 }
 .agent-fullscreen .agent-composer-hint {
-  margin-top: 0;
-  font-size: 10px;
+  margin-top: -2px;
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+}
+
+@media (max-width: 680px) {
+  .agent-suggestion-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .agent-suggestion {
+    min-height: 60px;
+  }
 }
 @media (max-width: 720px) {
   .agent-chat-shell.agent-fullscreen .agent-heading {
-    padding: 8px 14px;
     align-items: flex-start;
+    padding: 8px 14px;
   }
   .agent-fullscreen .agent-chat-log {
     padding: 18px 14px 22px;
   }
   .agent-fullscreen .agent-work-activities {
-    padding-inline: 14px;
     max-height: 100px;
+    padding-inline: 14px;
   }
   .agent-fullscreen .agent-chat-message.agent-welcome {
-    padding-block: 24px 12px;
+    padding-block: 18px 10px;
   }
-  .agent-fullscreen .agent-suggestion-grid {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
+  .lens-emblem {
+    width: 84px;
+    height: 84px;
+    margin-bottom: 18px;
   }
-  .agent-fullscreen .agent-suggestion {
-    min-height: 58px;
-  }
-  .agent-fullscreen .agent-more-examples .agent-suggestion-grid {
+  .agent-more-examples .agent-suggestion-grid {
     grid-template-columns: minmax(0, 1fr);
   }
   .agent-fullscreen .agent-tool-header {
-    padding: 12px;
     align-items: flex-start;
+    padding: 12px;
   }
   .agent-fullscreen .agent-tool-toolbar,
   .agent-fullscreen .agent-request {
     padding-inline: 10px;
   }
-  .agent-fullscreen .agent-composer-tools {
-    flex-direction: row;
-  }
   .agent-fullscreen .agent-chat-message.user {
     max-width: 90%;
+  }
+  .agent-header-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-fullscreen
+    .agent-composer-row:has(
+      .agent-composer-field[data-thinking='true']
+    )::before,
+  .agent-fullscreen
+    .agent-composer-row:has(
+      .agent-composer-field[data-thinking='true']
+    )::after {
+    animation: none;
   }
 }

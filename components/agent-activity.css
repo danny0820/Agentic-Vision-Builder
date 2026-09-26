@@ -1,13 +1,17 @@
+/* Activity chips report real work state; tone drives color only. */
 .agent-activity {
   display: flex;
   align-items: flex-start;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
-  padding: 7px 10px;
-  border: 1px solid var(--border);
-  border-radius: 9px;
+  padding: 7px 11px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-panel) 80%, transparent);
   color: var(--muted-foreground);
-  background: var(--surface-panel);
+  transition:
+    color var(--motion-standard),
+    border-color var(--motion-standard);
 }
 .agent-activity > svg {
   flex: 0 0 auto;
@@ -23,33 +27,26 @@
 }
 .agent-activity small {
   display: block;
-  margin-top: 3px;
+  margin-top: 2px;
+  color: var(--muted-foreground);
   font-size: 11px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
 .agent-activity[data-tone='working'] {
-  color: var(--primary);
+  color: var(--champagne);
+  border-color: var(--gold-line);
 }
 .agent-activity[data-tone='success'] {
   color: var(--sage);
 }
+.agent-activity[data-tone='warning'] {
+  color: var(--warning);
+}
 .agent-activity[data-tone='error'] {
   color: var(--destructive);
-}
-.agent-activity small {
-  color: var(--muted-foreground);
+  border-color: color-mix(in srgb, var(--clay) 30%, transparent);
 }
 .agent-activity-spinner {
-  animation: agent-activity-spin 1.2s linear infinite;
-}
-@keyframes agent-activity-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .agent-activity-spinner {
-    animation: none;
-  }
+  animation: spin 1.1s linear infinite;
 }

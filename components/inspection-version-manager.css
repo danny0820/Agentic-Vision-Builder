@@ -1,16 +1,18 @@
+/* Saved inspection versions. */
 .inspection-version-manager {
   max-height: 85dvh;
 }
 .inspection-version-list {
-  overflow-y: auto;
   min-height: 0;
+  overflow-y: auto;
 }
 .inspection-version-row {
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 14px 0;
-  border-bottom: 1px solid var(--border);
+  padding: 14px 4px;
+  border-bottom: 1px solid var(--line-soft);
+  animation: rise-in 360ms var(--ease-out) both;
 }
 .inspection-version-row > div {
   flex: 1;
@@ -19,6 +21,7 @@
 }
 .inspection-version-row strong {
   display: block;
+  font-family: var(--font-display);
 }
 .inspection-version-row small {
   display: block;

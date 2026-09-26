@@ -1,3 +1,4 @@
+/* Detection overlays drawn over calibration previews. */
 .calibration-detection-preview {
   position: relative;
   width: 100%;
@@ -21,7 +22,7 @@
   pointer-events: none;
 }
 .calibration-detection-preview rect {
-  fill: none;
+  fill: color-mix(in srgb, var(--champagne) 8%, transparent);
   stroke: var(--champagne);
   stroke-width: 2;
 }
@@ -30,6 +31,7 @@
   stroke: var(--ink);
   stroke-width: 2;
   paint-order: stroke;
+  font-family: var(--font-display);
 }
 .calibration-recognition {
   margin: 6px 0;

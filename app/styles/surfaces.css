@@ -1,0 +1,359 @@
+/* Panels, notices, dialogs and floating surfaces. */
+.panel {
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background:
+    linear-gradient(180deg, var(--panel-sheen), transparent 140px),
+    var(--surface-panel);
+  box-shadow: var(--shadow-hairline), var(--shadow-md);
+}
+.toolbar,
+.section-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.toolbar {
+  flex-wrap: wrap;
+}
+.section-row {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.section-row h2 {
+  margin: 0;
+}
+.section-row > span {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+/* Notices carry a filament on their leading edge. */
+.notice {
+  position: relative;
+  display: block;
+  padding: 10px 14px 10px 16px;
+  border: 1px solid var(--gold-line);
+  border-radius: var(--radius-card);
+  background: linear-gradient(
+    100deg,
+    color-mix(in srgb, var(--champagne) 12%, transparent),
+    color-mix(in srgb, var(--champagne) 4%, transparent) 70%
+  );
+  color: color-mix(in srgb, var(--champagne) 82%, var(--foreground));
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  animation: drop-in 320ms var(--ease-out) both;
+}
+.notice::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: currentColor;
+  box-shadow: 0 0 10px currentColor;
+}
+:root.light .notice {
+  color: var(--warning);
+}
+.notice.error {
+  color: var(--clay);
+  border-color: color-mix(in srgb, var(--clay) 36%, transparent);
+  background: linear-gradient(
+    100deg,
+    color-mix(in srgb, var(--clay) 12%, transparent),
+    color-mix(in srgb, var(--clay) 3%, transparent) 70%
+  );
+}
+.dismissible-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dismissible-notice > output {
+  min-width: 0;
+}
+.dismissible-notice > button {
+  flex-shrink: 0;
+  color: inherit;
+}
+.verdict {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px 3px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface-control);
+  color: var(--foreground);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.verdict::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.85;
+}
+.verdict.OK {
+  color: var(--sage);
+  background: color-mix(in srgb, var(--sage) 12%, transparent);
+  border-color: color-mix(in srgb, var(--sage) 32%, transparent);
+}
+.verdict.NG {
+  color: var(--clay);
+  background: color-mix(in srgb, var(--clay) 12%, transparent);
+  border-color: color-mix(in srgb, var(--clay) 32%, transparent);
+}
+.verdict.recognition {
+  color: var(--champagne);
+  background: var(--accent);
+  border-color: var(--gold-line);
+}
+
+/* Empty states: an instrument waiting for a subject. */
+.empty-state {
+  min-height: 320px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 32px;
+  text-align: center;
+  color: var(--muted-foreground);
+}
+.empty-state > svg {
+  box-sizing: content-box;
+  width: 30px;
+  height: 30px;
+  padding: 16px;
+  border: 1px solid var(--gold-line);
+  border-radius: 18px;
+  background: radial-gradient(
+    circle at 50% 30%,
+    color-mix(in srgb, var(--champagne) 22%, transparent),
+    color-mix(in srgb, var(--champagne) 6%, transparent)
+  );
+  color: var(--champagne);
+  box-shadow: 0 16px 40px -18px var(--glow);
+  animation: breathe 3.6s var(--ease-in-out) infinite;
+}
+.empty-state h1,
+.empty-state h2 {
+  margin: 4px 0 0;
+}
+.empty-state p {
+  max-width: 430px;
+  margin: 0;
+}
+
+/* Dialogs lift out of a blurred bench. */
+[data-slot='dialog-overlay'],
+[data-slot='alert-dialog-overlay'] {
+  background: var(--surface-overlay);
+  backdrop-filter: blur(6px) saturate(1.2);
+}
+[data-slot='dialog-overlay'][data-open],
+[data-slot='alert-dialog-overlay'][data-open] {
+  animation: fade-in 260ms var(--ease-out) both;
+}
+[data-slot='dialog-overlay'][data-closed],
+[data-slot='alert-dialog-overlay'][data-closed] {
+  animation: fade-in 160ms ease-in reverse both;
+}
+[data-slot='dialog-content'],
+[data-slot='alert-dialog-content'] {
+  padding: 22px;
+  gap: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 18px;
+  background:
+    linear-gradient(180deg, var(--panel-sheen), transparent 220px),
+    var(--surface-raised);
+  color: var(--foreground);
+  box-shadow:
+    var(--shadow-hairline),
+    0 0 0 1px rgb(0 0 0 / 0.2),
+    var(--shadow-lg);
+}
+[data-slot='dialog-content'][data-open],
+[data-slot='alert-dialog-content'][data-open] {
+  animation: pop-in 420ms var(--ease-out) both;
+}
+[data-slot='dialog-content'][data-closed],
+[data-slot='alert-dialog-content'][data-closed] {
+  animation: pop-out 160ms ease-in both;
+}
+[data-slot='dialog-title'],
+[data-slot='alert-dialog-title'] {
+  color: var(--foreground);
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.35;
+}
+[data-slot='dialog-description'],
+[data-slot='alert-dialog-description'] {
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1.65;
+}
+[data-slot='dialog-close'] {
+  top: 14px;
+  right: 14px;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+  color: var(--muted-foreground);
+  transition:
+    transform var(--motion-standard) var(--ease-spring),
+    color var(--motion-fast),
+    border-color var(--motion-fast),
+    background-color var(--motion-fast);
+}
+[data-slot='dialog-close']:hover {
+  border-color: var(--gold-line);
+  background: var(--surface-control-hover);
+  color: var(--champagne);
+  transform: rotate(90deg);
+}
+/* Footers bleed to the dialog edges, matching the 22px content padding. */
+[data-slot='dialog-footer'],
+[data-slot='alert-dialog-footer'] {
+  margin: 6px -22px -22px;
+  padding: 14px 22px;
+  border-color: var(--line-soft);
+  border-radius: 0 0 18px 18px;
+  background: color-mix(in srgb, var(--surface-inset) 60%, transparent);
+}
+[data-slot='alert-dialog-action'] {
+  border-color: var(--clay);
+  background: var(--clay);
+  color: #1b0706;
+}
+[data-slot='alert-dialog-action']:hover {
+  filter: brightness(1.06);
+}
+[data-slot='dialog-content'] form > label:first-child {
+  margin-top: 4px;
+}
+
+/* Tooltips and node help. */
+[data-slot='tooltip-content'] {
+  border-radius: 9px;
+}
+.node-help-popup {
+  display: block;
+  width: 320px;
+  max-width: calc(100vw - 32px);
+  padding: 14px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface-raised) 92%, transparent);
+  backdrop-filter: blur(16px) saturate(1.3);
+  color: var(--foreground);
+  font-size: 13px;
+  line-height: 1.6;
+  box-shadow: var(--shadow-hairline), var(--shadow-lg);
+}
+.node-help-popup[data-open] {
+  animation: float-in 200ms var(--ease-out) both;
+}
+.node-help-popup[data-closed] {
+  animation: fade-in 120ms ease-in reverse both;
+}
+/* The glass card floats clear of its trigger, so the solid arrow is hidden. */
+.node-help-popup > svg,
+.node-help-popup > .rotate-45 {
+  display: none;
+}
+.node-help-popup > strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-family: var(--font-display);
+  font-size: 14px;
+}
+.node-help-popup > strong::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber-fill);
+  box-shadow: 0 0 8px var(--glow);
+}
+.node-help-popup [role='note'] {
+  margin: 10px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+  color: var(--warning);
+  font-size: 12px;
+}
+.node-description {
+  font-size: 13px;
+  line-height: 1.6;
+}
+.node-description p {
+  margin: 0 0 10px;
+  color: color-mix(in srgb, var(--foreground) 86%, var(--muted-foreground));
+}
+.node-description dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 10px;
+  margin: 0;
+}
+.node-description dt {
+  align-self: start;
+  padding: 1px 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.node-description dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.node-help-trigger {
+  width: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: help;
+}
+.node-help-trigger:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+
+/* Tables inside dialogs and panels. */
+[data-slot='table-head'] {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  background: var(--surface-inset);
+}
+[data-slot='table-cell'] {
+  padding-block: 14px;
+  font-size: 13px;
+}

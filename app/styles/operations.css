@@ -1,0 +1,529 @@
+/* Node operation dialogs, image stages and job results. */
+.image-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.image-tools > span:first-child {
+  margin-right: auto;
+}
+.image-tools button {
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+/* Fit images within the viewport, without feeding their intrinsic size
+   back into the surrounding inspector's layout. */
+.image-scroll {
+  display: grid;
+  place-items: safe center;
+  height: clamp(240px, 60dvh, 640px);
+  min-width: 0;
+  overflow: auto;
+  contain: size;
+  scrollbar-gutter: stable;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-card);
+  background:
+    repeating-conic-gradient(
+        color-mix(in srgb, var(--foreground) 3.5%, transparent) 0 25%,
+        transparent 0 50%
+      )
+      0 0 / 18px 18px,
+    var(--surface-inset);
+}
+.image-stage {
+  position: relative;
+  min-width: 0;
+  flex-shrink: 0;
+}
+.image-stage > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  object-fit: fill;
+}
+.image-stage svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.node-operation-dialog {
+  width: min(680px, calc(100vw - 32px));
+  max-width: none !important;
+  max-height: 94dvh;
+  overflow: auto;
+  padding: 24px;
+}
+.node-operation-dialog.operation-wide {
+  width: min(1380px, calc(100vw - 32px));
+}
+.node-operation-dialog:has(.operation-region-layout) {
+  grid-template-rows: auto auto minmax(0, 1fr);
+  overflow: hidden;
+}
+.node-operation-form {
+  min-width: 0;
+}
+.node-operation-form:has(> .operation-region-layout) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.node-operation-form label {
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+}
+.node-operation-form input:not([type='checkbox']):not([type='radio']),
+.node-operation-form select {
+  width: 100%;
+  min-width: 0;
+}
+.node-operation-form small {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.operation-region-layout {
+  display: grid;
+  min-height: 0;
+  overflow: auto;
+  grid-template-columns: minmax(0, 1fr) minmax(
+      220px,
+      min(var(--pane-right, 300px), 42%)
+    );
+  gap: 24px;
+}
+.operation-canvas,
+.operation-region-settings,
+.operation-gallery {
+  position: relative;
+  min-width: 0;
+}
+.operation-region-settings,
+.operation-gallery {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-panel);
+  background: var(--surface-sidebar);
+}
+.operation-gallery {
+  gap: 16px;
+}
+.operation-editor {
+  min-width: 0;
+  margin-top: 12px;
+  padding: 0;
+  border: 0;
+}
+.operation-editor .image-scroll {
+  height: clamp(280px, 58dvh, 720px);
+}
+.operation-coordinates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.operation-coordinates label {
+  margin: 0;
+}
+.operation-region-settings > h3,
+.operation-region-settings > p {
+  margin: 0;
+}
+.operation-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.operation-region-preview svg {
+  display: block;
+  width: 100%;
+  height: 180px;
+  margin-top: 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-inset);
+}
+.operation-region-preview figcaption,
+.operation-reference-preview figcaption {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.operation-empty {
+  display: grid;
+  place-content: center;
+  min-height: 260px;
+  padding: 40px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-panel);
+  background: var(--surface-inset);
+  color: var(--muted-foreground);
+  text-align: center;
+}
+.operation-input-layout {
+  display: grid;
+  grid-template-columns: minmax(
+      180px,
+      min(var(--pane-left, 300px), 42%)
+    ) minmax(0, 1fr);
+  gap: 24px;
+}
+.operation-image-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 52dvh;
+  overflow: auto;
+}
+.image-list-item {
+  position: relative;
+  min-width: 0;
+}
+.image-list-item > .image-select {
+  width: 100%;
+  padding-right: 38px;
+}
+.operation-image-list .image-select {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: 11px;
+  background: var(--surface-control);
+  color: var(--foreground);
+  text-align: left;
+  transition:
+    border-color var(--motion-fast),
+    background-color var(--motion-fast),
+    transform var(--motion-standard) var(--ease-out);
+}
+.operation-image-list .image-select:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--champagne) 40%, var(--line-strong));
+  background: var(--surface-control-hover);
+}
+.operation-image-list .image-select[aria-pressed='true'] {
+  border-color: var(--champagne);
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--champagne) 10%, transparent);
+}
+.operation-image-list img {
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  object-fit: contain;
+  border-radius: 7px;
+  background: var(--surface-inset);
+}
+.operation-image-list span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.image-list-item > .image-remove {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--surface-control);
+  color: var(--muted-foreground);
+  cursor: pointer;
+  opacity: 0.7;
+  transition:
+    opacity var(--motion-fast),
+    color var(--motion-fast),
+    border-color var(--motion-fast),
+    background-color var(--motion-fast);
+}
+.image-list-item:hover > .image-remove,
+.image-list-item > .image-remove:focus-visible {
+  opacity: 1;
+}
+.image-list-item > .image-remove:hover:not(:disabled) {
+  color: var(--clay);
+  border-color: color-mix(in srgb, var(--clay) 60%, transparent);
+  background: color-mix(in srgb, var(--clay) 12%, var(--surface-control));
+}
+.operation-input-preview img {
+  display: block;
+  width: 100%;
+  height: 60dvh;
+  object-fit: contain;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-card);
+  background: var(--surface-inset);
+}
+.operation-input-preview p {
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+.operation-fields {
+  display: grid;
+  gap: 20px;
+  padding-top: 8px;
+}
+.operation-checkbox {
+  display: flex !important;
+  flex-direction: row;
+  align-items: center;
+  gap: 9px;
+}
+.operation-reference-preview img {
+  width: 100%;
+  height: 35dvh;
+  object-fit: contain;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-card);
+  background: var(--surface-inset);
+}
+.operation-footer {
+  display: flex;
+  flex-shrink: 0;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line-soft);
+}
+.operation-footer p {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.operation-error {
+  color: var(--destructive);
+}
+.operation-summary {
+  overflow-wrap: anywhere;
+}
+
+/* Job history and per-image results. */
+.lifecycle-results-dialog {
+  width: min(1100px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+}
+.lifecycle-results-dialog .section-row {
+  justify-content: space-between;
+  margin-top: 18px;
+}
+.lifecycle-results-dialog .section-row h2,
+.lifecycle-results-dialog .section-row h3 {
+  font-size: 15px;
+}
+.result-thumbs {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding: 4px 2px 14px;
+}
+.lifecycle-results-dialog .result-thumbs {
+  max-height: 220px;
+  overflow: auto;
+}
+.result-thumb {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  gap: 6px;
+  width: 124px;
+  padding: 6px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--surface-control);
+  color: var(--foreground);
+  text-align: left;
+  transition:
+    transform var(--motion-standard) var(--ease-out),
+    border-color var(--motion-fast),
+    background-color var(--motion-fast),
+    box-shadow var(--motion-standard) var(--ease-out);
+}
+.result-thumb:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--champagne) 40%, var(--line-strong));
+  box-shadow: var(--shadow-md);
+}
+.result-thumb.active {
+  border-color: var(--champagne);
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--champagne) 12%, transparent);
+}
+.result-thumb img {
+  width: 100%;
+  height: 76px;
+  object-fit: cover;
+  border-radius: 8px;
+}
+.result-thumb small {
+  width: 100%;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.lifecycle-result-image {
+  position: relative;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-panel);
+  background: var(--surface-inset);
+}
+.lifecycle-result-image::after {
+  content: '';
+  position: absolute;
+  --reticle-inset: 6px;
+  inset: var(--reticle-inset);
+  pointer-events: none;
+  color: color-mix(in srgb, var(--champagne) 70%, transparent);
+  background: var(--reticle);
+  background-repeat: no-repeat;
+  animation: reticle-lock 520ms var(--ease-out) both;
+}
+.lifecycle-result-image img {
+  width: 100%;
+  height: min(48vh, 540px);
+  object-fit: contain;
+  animation: fade-in 360ms var(--ease-out) both;
+}
+.lifecycle-result-image figcaption {
+  padding: 8px 4px 0;
+  color: var(--muted-foreground);
+  font-family: var(--font-display);
+  font-size: 12.5px;
+}
+.lifecycle-results-dialog table,
+.lifecycle-results-dialog details table {
+  width: 100%;
+  margin-top: 8px;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: left;
+}
+.lifecycle-results-dialog th {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+}
+.lifecycle-results-dialog th,
+.lifecycle-results-dialog td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.lifecycle-results-dialog details {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-card);
+}
+.inspection-report {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+/* Image pickers and dataset tables. */
+.flow-image-picker {
+  margin: 12px 0;
+}
+.flow-image-picker summary {
+  padding: 8px 0;
+  cursor: pointer;
+}
+.flow-image-options {
+  max-height: 220px;
+  overflow-y: auto;
+}
+.flow-image-options label {
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+.classification-dataset-table {
+  overflow-x: auto;
+}
+.classification-dataset-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+.classification-dataset-table th,
+.classification-dataset-table td {
+  padding: 0.4rem;
+  border-bottom: 1px solid var(--line-soft);
+  text-align: right;
+}
+.classification-dataset-table th:first-child {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.classification-dataset-table caption {
+  margin-bottom: 0.4rem;
+  text-align: left;
+}
+.classification-dataset-ratio {
+  display: block;
+  margin-bottom: 0.35rem;
+}
+
+@media (max-width: 800px) {
+  .image-scroll {
+    height: 55dvh;
+  }
+  .node-operation-dialog {
+    padding: 18px;
+  }
+  .operation-region-layout,
+  .operation-input-layout {
+    display: flex;
+    flex-direction: column;
+  }
+  .operation-region-settings,
+  .operation-gallery {
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .operation-editor .image-scroll {
+    height: 48dvh;
+  }
+  .operation-gallery .operation-image-list {
+    max-height: 180px;
+  }
+  .operation-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .operation-footer .operation-buttons {
+    justify-content: flex-end;
+  }
+  .lifecycle-results-dialog .section-row {
+    flex-wrap: wrap;
+  }
+}

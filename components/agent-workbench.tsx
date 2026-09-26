@@ -44,6 +44,7 @@ import type {
 import { pipelineLabels } from '@/lib/custom-flow';
 import { Choice } from '@/components/inspection-controls';
 import NodeIcon from '@/components/node-icon';
+import LensEmblem from '@/components/lens-emblem';
 import StudioButton from '@/components/studio-button';
 import {
   Dialog,
@@ -883,6 +884,7 @@ export default function AgentWorkbench({
                 <span className="agent-chat-speaker">AI 檢測助理</span>
                 {panels ? (
                   <>
+                    <LensEmblem />
                     <h2>想建立什麼視覺應用？</h2>
                     <p>從你的需求開始，一起準備資料、建立流程並驗證結果。</p>
                   </>

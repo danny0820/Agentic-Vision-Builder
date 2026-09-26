@@ -1,0 +1,495 @@
+/* Studio shell: atmosphere, command bar, context bar and view transitions. */
+.studio {
+  position: relative;
+  isolation: isolate;
+  min-height: 100dvh;
+  background:
+    radial-gradient(
+      1100px 520px at 8% -12%,
+      color-mix(in srgb, var(--champagne) 8%, transparent),
+      transparent 64%
+    ),
+    radial-gradient(
+      900px 620px at 104% 112%,
+      color-mix(in srgb, var(--signal) 5%, transparent),
+      transparent 62%
+    ),
+    var(--ink);
+}
+/* Calibration grid, fading out from the top of the bench. */
+.studio::before,
+.studio::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+.studio::before {
+  background-image:
+    linear-gradient(var(--grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(
+    ellipse 90% 70% at 50% 0%,
+    #000 10%,
+    transparent 78%
+  );
+}
+.studio::after {
+  background-image: var(--grain);
+  opacity: 0.035;
+  mix-blend-mode: overlay;
+}
+:root.light .studio::after {
+  opacity: 0.05;
+  mix-blend-mode: multiply;
+}
+
+/* Command bar. */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  height: var(--topbar-height);
+  padding: 0 20px;
+  border-bottom: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--surface-panel) 76%, transparent);
+  backdrop-filter: blur(20px) saturate(1.4);
+  animation: drop-in 520ms var(--ease-out) both;
+}
+/* Measurement ticks along the lower edge. */
+.topbar::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 4px;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--line-strong) 0 1px,
+    transparent 1px 10px
+  );
+  mask-image: linear-gradient(
+    90deg,
+    transparent,
+    #000 18%,
+    #000 82%,
+    transparent
+  );
+  opacity: 0.55;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  justify-self: start;
+  color: var(--foreground);
+}
+.brand-mark {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: radial-gradient(
+    circle at 50% 30%,
+    var(--amber-bright),
+    var(--amber-fill) 52%,
+    var(--amber-deep)
+  );
+  color: var(--primary-foreground);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.45),
+    inset 0 -2px 6px rgb(0 0 0 / 0.18),
+    0 8px 20px -10px var(--glow);
+}
+.brand-mark svg {
+  transition: transform 700ms var(--ease-spring);
+}
+.brand:hover .brand-mark svg {
+  transform: rotate(120deg) scale(0.92);
+}
+/* The aperture turns while the workstation is busy. */
+.topbar:has(.activity-bar[data-active='true']) .brand-mark svg {
+  animation: iris 2.4s var(--ease-in-out) infinite;
+}
+.brand-name {
+  overflow: hidden;
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.brand-tag {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border: 1px solid var(--gold-line);
+  border-radius: 999px;
+  color: var(--champagne);
+  font-family: var(--font-display);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+.main-navigation {
+  justify-self: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.main-navigation::-webkit-scrollbar {
+  display: none;
+}
+.main-navigation [data-slot='tabs-trigger'] {
+  height: 32px;
+  padding-inline: 15px;
+}
+.top-status {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.connection-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 12px 0 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-inset) 70%, transparent);
+  white-space: nowrap;
+}
+.connection-status i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  color: var(--clay);
+  background: currentColor;
+  box-shadow: 0 0 8px currentColor;
+}
+.connection-status.online i {
+  color: var(--sage);
+  animation: led-pulse 2.4s ease-out infinite;
+}
+.theme-toggle {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-inset) 70%, transparent);
+  color: var(--muted-foreground);
+  overflow: hidden;
+  transition:
+    color var(--motion-fast),
+    border-color var(--motion-fast),
+    background-color var(--motion-fast);
+}
+.theme-toggle:hover {
+  color: var(--champagne);
+  border-color: var(--gold-line);
+}
+.theme-toggle svg {
+  grid-area: 1 / 1;
+  transition:
+    transform 520ms var(--ease-spring),
+    opacity 240ms var(--ease-out);
+}
+.theme-icon-moon {
+  opacity: 0;
+  transform: rotate(-90deg) scale(0.4);
+}
+:root.light .theme-icon-sun {
+  opacity: 0;
+  transform: rotate(90deg) scale(0.4);
+}
+:root.light .theme-icon-moon {
+  opacity: 1;
+  transform: none;
+}
+/* A light beam runs under the command bar whenever work is in flight. */
+.activity-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 400ms var(--ease-out);
+}
+.activity-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 38%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--amber-fill) 40%,
+    var(--amber-bright) 55%,
+    transparent
+  );
+  box-shadow: 0 0 12px var(--glow);
+  animation: scan-sweep 1.6s var(--ease-in-out) infinite;
+}
+.activity-bar[data-active='true'] {
+  opacity: 1;
+}
+
+/* Context bar: project, workspace mode and draft state. */
+.workspace-title {
+  position: relative;
+  z-index: 30;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  min-height: 56px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--surface-panel) 38%, transparent);
+  animation: fade-in 520ms 80ms var(--ease-out) both;
+}
+.project-selector {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.project-selector > label {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 3px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  color: var(--muted-foreground);
+  font-family: var(--font-display);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+}
+.project-selector .choice {
+  width: min(290px, 30vw);
+  min-width: 0;
+  font-weight: 500;
+}
+/* Mode controls and draft state wrap together, always flush right. */
+.workspace-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px 16px;
+  min-width: 0;
+  margin-left: auto;
+}
+.workspace-actions:empty {
+  display: none;
+}
+.flow-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.workspace-actions > .flow-controls + .toolbar {
+  padding-left: 16px;
+  border-left: 1px solid var(--line-soft);
+}
+.workspace-actions > .toolbar {
+  flex-shrink: 0;
+  justify-content: flex-end;
+}
+@media (max-width: 1440px) {
+  .project-delete {
+    padding-inline: 9px;
+  }
+  .project-delete .button-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+.save-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding-right: 4px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.save-state::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  color: var(--sage);
+  background: currentColor;
+  box-shadow: 0 0 8px currentColor;
+}
+.save-state[data-dirty='true'] {
+  color: var(--champagne);
+}
+.save-state[data-dirty='true']::before {
+  color: var(--amber-fill);
+  animation: led-pulse 1.8s ease-out infinite;
+}
+.lifecycle-methods,
+.mode-bar {
+  min-width: 0;
+}
+.mode-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.workflow-presets {
+  display: inline-grid;
+  grid-template-columns: repeat(3, minmax(0, auto));
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-inset) 78%, transparent);
+  box-shadow: var(--shadow-inset);
+}
+.workflow-method {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 30px;
+  padding: 5px 13px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    color var(--motion-fast),
+    background-color var(--motion-fast),
+    border-color var(--motion-fast),
+    box-shadow var(--motion-standard);
+}
+.workflow-method:hover:not(:disabled) {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+}
+.workflow-method[aria-pressed='true'] {
+  color: var(--champagne);
+  border-color: var(--gold-line);
+  background: var(--accent);
+  box-shadow: 0 0 18px -8px var(--glow);
+}
+
+/* Page-level feedback. */
+.lifecycle-feedback {
+  display: grid;
+  gap: 8px;
+  margin: 12px 20px;
+}
+.lifecycle-feedback:empty {
+  display: none;
+}
+.lifecycle-feedback > output {
+  color: var(--champagne);
+  font-size: 12px;
+}
+
+/* Workspaces fade up as they are revealed. */
+.studio > div:not([hidden]):not(.workspace-title):not(.lifecycle-feedback),
+.studio > section,
+.studio > .job-progress,
+.studio > .inference-version-control {
+  animation: view-in 460ms 60ms var(--ease-out) both;
+}
+
+@media (max-width: 1080px) {
+  .topbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: var(--topbar-height) auto;
+    height: auto;
+    row-gap: 0;
+  }
+  .main-navigation {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: stretch;
+    padding-bottom: 10px;
+  }
+  /* Grow with the tabs so overflow scrolls instead of clipping both ends. */
+  .main-navigation [data-slot='tabs-list'] {
+    width: max-content;
+    min-width: 100%;
+  }
+  .main-navigation [data-slot='tabs-trigger'] {
+    flex: 1 0 auto;
+  }
+}
+@media (max-width: 800px) {
+  .topbar,
+  .workspace-title {
+    padding-inline: 12px;
+  }
+  .brand-tag,
+  .connection-status {
+    display: none;
+  }
+  .project-selector {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .project-selector .choice {
+    flex: 1 1 200px;
+    width: auto;
+  }
+  .workspace-actions {
+    justify-content: flex-start;
+    margin-left: 0;
+  }
+  .workspace-actions > .flow-controls + .toolbar {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .workflow-method {
+    padding-inline: 9px;
+  }
+  .main-navigation [data-slot='tabs-trigger'] {
+    padding-inline: 10px;
+    font-size: 12px;
+  }
+  .lifecycle-feedback {
+    margin-inline: 12px;
+  }
+}

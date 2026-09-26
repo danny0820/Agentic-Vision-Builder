@@ -1,0 +1,147 @@
+/* Element defaults and typography. */
+html {
+  -webkit-text-size-adjust: 100%;
+  background: var(--ink);
+}
+body {
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.55;
+  font-kerning: normal;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  letter-spacing: inherit;
+}
+button,
+summary {
+  cursor: pointer;
+}
+button {
+  touch-action: manipulation;
+}
+button:disabled,
+button[aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+button svg,
+a svg {
+  flex-shrink: 0;
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar) transparent;
+}
+::selection {
+  background: color-mix(in srgb, var(--champagne) 34%, transparent);
+  color: var(--foreground);
+}
+h1,
+h2,
+h3,
+h4 {
+  color: var(--foreground);
+  font-family: var(--font-display);
+  text-wrap: balance;
+}
+h1 {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+h2 {
+  margin: 0 0 16px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.005em;
+}
+h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+p {
+  line-height: 1.7;
+}
+code,
+pre,
+kbd,
+samp {
+  font-family: var(--font-code);
+}
+kbd {
+  display: inline-block;
+  min-width: 1.6em;
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: var(--surface-control);
+  font-size: 0.85em;
+  text-align: center;
+}
+output,
+progress,
+time {
+  font-variant-numeric: tabular-nums;
+}
+.muted,
+.panel p {
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+details summary {
+  min-height: 24px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  transition: color var(--motion-fast);
+}
+details summary:hover {
+  color: var(--champagne);
+}
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 16px 0;
+  color: color-mix(in srgb, var(--foreground) 86%, var(--muted-foreground));
+  font-size: 12.5px;
+  font-weight: 500;
+}
+label:has(> input[type='checkbox']),
+label:has(> input[type='radio']) {
+  flex-direction: row;
+  align-items: center;
+  gap: 9px;
+}
+textarea {
+  width: 100%;
+  min-height: 120px;
+  resize: vertical;
+}
+table {
+  font-variant-numeric: tabular-nums;
+}
+img {
+  image-rendering: auto;
+}
+.full {
+  width: 100%;
+}
+.vertical {
+  flex-direction: column;
+  align-items: stretch;
+}

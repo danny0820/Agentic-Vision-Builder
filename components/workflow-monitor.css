@@ -1,16 +1,7 @@
-.agent-live-column {
-  display: grid;
-  min-width: 0;
-  gap: 18px;
-}
-.agent-live-column > .agent-chat-shell {
-  margin: 0;
-  height: 420px;
-  min-height: 420px;
-}
+/* Read-only execution view and the realtime per-frame execution chain. */
 .workflow-monitor {
   overflow: hidden;
-  border-radius: 16px;
+  border-radius: var(--radius-panel);
 }
 .workflow-monitor > header {
   display: flex;
@@ -20,14 +11,14 @@
   padding: 16px 18px 8px;
 }
 .workflow-monitor h2 {
-  font-size: 17px;
   margin: 0;
+  font-size: 17px;
 }
 .workflow-monitor p {
-  font-size: 12px;
-  color: var(--muted-foreground);
-  line-height: 1.6;
   margin: 6px 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.6;
 }
 .monitor-controls {
   display: flex;
@@ -38,19 +29,21 @@
 }
 .monitor-controls label {
   display: flex;
-  gap: 6px;
+  flex-direction: row;
   align-items: center;
+  gap: 8px;
   font-size: 12px;
 }
 .monitor-body {
   display: grid;
 }
 .monitor-body.has-preview {
-  grid-template-columns: minmax(0, 1fr) 180px;
+  grid-template-columns: minmax(0, 1fr) 190px;
 }
 .monitor-canvas {
-  height: 240px;
   min-width: 0;
+  height: 240px;
+  border-block: 1px solid var(--line-soft);
   background: var(--surface-inset);
 }
 .monitor-step {
@@ -60,76 +53,120 @@
 .monitor-step small {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   padding: 7px 12px 0;
   color: var(--muted-foreground);
+  font-size: 11.5px;
+}
+.monitor-step small::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.8;
 }
 .monitor-step.completed small {
   color: var(--sage);
 }
+.monitor-step.running small {
+  color: var(--champagne);
+}
+.monitor-step.running small::before {
+  animation: led-pulse 1.4s ease-out infinite;
+}
+.monitor-step.failed small {
+  color: var(--destructive);
+}
 .monitor-step.failed .inspection-node.executable {
   border-color: var(--destructive);
 }
-.monitor-step.running small {
-  color: var(--primary);
-}
 .monitor-body figure {
-  margin: 0;
-  padding: 10px;
   display: grid;
   align-content: center;
   gap: 8px;
-  border-left: 1px solid var(--border);
+  margin: 0;
+  padding: 10px;
+  border-left: 1px solid var(--line-soft);
+  animation: fade-in 360ms var(--ease-out) both;
 }
 .monitor-body img {
   width: 100%;
   max-height: 195px;
   object-fit: contain;
+  border-radius: 8px;
 }
 .monitor-body figcaption {
+  color: var(--muted-foreground);
   font-size: 11px;
   overflow-wrap: anywhere;
-  color: var(--muted-foreground);
 }
 .workflow-monitor footer {
   padding: 10px 18px 16px;
-  border-top: 1px solid var(--border);
 }
 .workflow-monitor footer button {
   margin-top: 6px;
 }
+
+/* A connected stepper; finished steps light up in sequence. */
 .cf-execution-chain {
   display: flex;
-  gap: 8px;
+  gap: 18px;
   overflow-x: auto;
-  padding: 12px 0;
+  padding: 12px 2px 6px;
 }
 .cf-execution-chain > div {
+  position: relative;
   flex: 0 0 auto;
-  min-width: 120px;
-  padding: 10px 13px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  min-width: 140px;
+  padding: 11px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-card);
   background: var(--surface-panel);
+  box-shadow: var(--shadow-hairline);
+  transition:
+    border-color var(--motion-standard),
+    background-color var(--motion-standard);
+}
+.cf-execution-chain > div + div::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: -19px;
+  width: 18px;
+  height: 1px;
+  background: var(--line-strong);
 }
 .cf-execution-chain strong,
 .cf-execution-chain small {
   display: block;
 }
+.cf-execution-chain strong {
+  font-size: 13px;
+}
 .cf-execution-chain small {
   margin-top: 5px;
-  font-size: 11px;
   color: var(--muted-foreground);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 .cf-execution-chain .executed {
-  border-color: color-mix(in srgb, var(--sage) 50%, var(--border));
+  border-color: color-mix(in srgb, var(--sage) 45%, var(--line-soft));
+  background: color-mix(in srgb, var(--sage) 6%, var(--surface-panel));
+}
+.cf-execution-chain .executed small {
+  color: var(--sage);
+}
+.cf-execution-chain .executed + .executed::before {
+  background: var(--sage);
+  box-shadow: 0 0 6px var(--sage);
 }
 @media (max-width: 650px) {
   .monitor-body.has-preview {
     grid-template-columns: minmax(0, 1fr);
   }
   .monitor-body figure {
+    border-top: 1px solid var(--line-soft);
     border-left: 0;
-    border-top: 1px solid var(--border);
   }
 }

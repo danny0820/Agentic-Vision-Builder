@@ -1,12 +1,13 @@
+/* Realtime summary shown inside the Agent conversation. */
 .realtime-preview {
   min-width: 0;
-  padding: 16px 20px;
+  padding: 16px 20px 20px;
 }
 .realtime-preview-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: 12px;
 }
 .realtime-preview-header > div {
@@ -29,8 +30,10 @@
   margin: 10px 0;
   color: var(--muted-foreground);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .realtime-preview figure {
+  position: relative;
   margin: 12px 0 0;
 }
 .realtime-preview figure img {
@@ -39,8 +42,10 @@
   height: clamp(160px, 30dvh, 280px);
   max-height: 280px;
   object-fit: contain;
-  border-radius: 10px;
-  background: var(--surface-inset);
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: #050608;
+  animation: fade-in 360ms var(--ease-out) both;
 }
 .realtime-preview figcaption {
   margin-top: 8px;
@@ -51,16 +56,18 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 14px;
   min-height: 130px;
   margin-top: 12px;
   padding: 20px;
-  border: 1px dashed var(--border);
-  border-radius: 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 14px;
   color: var(--muted-foreground);
 }
 .realtime-preview-empty > svg {
   flex: 0 0 auto;
+  color: var(--champagne);
+  animation: breathe 3.2s var(--ease-in-out) infinite;
 }
 .realtime-preview-empty p {
   margin: 0;
