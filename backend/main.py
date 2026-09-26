@@ -63,7 +63,7 @@ with db() as c:
             # Do not reopen the heavy-work slot until verified orphan children
             # have stopped. A cleanup failure aborts startup with an explanation.
             recover_worker(ROOT/job['project_id']/job['id'], job)
-            job.update(status='failed', error='服務已重新啟動，請重新執行；未完成的產物不會啟用')
+            job.update(status='failed', interrupted=True, error='服務已重新啟動，請重新執行；未完成的產物不會啟用')
             c.execute('UPDATE jobs SET body=? WHERE id=?', (json.dumps(job),row['id']))
 
 
@@ -466,3 +466,13 @@ register_custom_nodes(app, sys.modules[__name__])
 register_custom_node_agent(app, sys.modules[__name__])
 register_pipelines(app, sys.modules[__name__])
 register_realtime(app, sys.modules[__name__])
+
+from .agent_tasks import register as register_agent_tasks
+register_agent_tasks(app, sys.modules[__name__])
+
+from .agent_context import register as register_agent_context
+from .agent_results import register as register_agent_results
+from .agent_capabilities import register as register_agent_capabilities
+register_agent_context(app, sys.modules[__name__])
+register_agent_results(app, sys.modules[__name__])
+register_agent_capabilities(app, sys.modules[__name__])

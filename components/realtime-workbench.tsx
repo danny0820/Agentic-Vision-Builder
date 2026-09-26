@@ -1,6 +1,8 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import type { AgentViewContext } from '@/lib/agent';
+
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Pencil,
@@ -23,6 +25,12 @@ import StudioButton from '@/components/studio-button';
 import AgentActivity from '@/components/agent-activity';
 import { realtimeActivity, type Activity } from '@/lib/agent-activity';
 import type { RealtimePreviewFrame } from '@/components/realtime-preview';
+
+export type RealtimeTaskSelection = {
+  projectId: string;
+  sessionId: string;
+  requestId: string;
+};
 
 const isActive = (session: RealtimeSession | null) =>
   Boolean(
@@ -95,6 +103,9 @@ function RealtimePanel({
   onSessionChange,
   onActivityChange,
   onPreviewChange,
+  onContextChange,
+  taskSelection,
+  onTaskSelectionConsumed,
 }: {
   project: Project | null;
   onEditPipeline?: (id: string) => void;
@@ -104,6 +115,9 @@ function RealtimePanel({
   onSessionChange?: (session: RealtimeSession | null) => void;
   onActivityChange?: (projectId: string, activity: Activity | null) => void;
   onPreviewChange?: (preview: RealtimePreviewFrame | null) => void;
+  onContextChange?: (context: Partial<AgentViewContext>) => void;
+  taskSelection?: RealtimeTaskSelection | null;
+  onTaskSelectionConsumed?: (selection: RealtimeTaskSelection) => void;
 }) {
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
   const [pipelineId, setPipelineId] = useState('');
@@ -121,6 +135,7 @@ function RealtimePanel({
     preview: RealtimePreviewFrame;
   } | null>(null);
   const imageUrl = useRef<string | null>(null);
+  const previewOwner = useRef<string | null>(null);
   const [busy, setBusy] = useState<
     'load' | 'start' | 'stop' | 'upload' | 'link' | 'delete' | null
   >(null);
@@ -136,6 +151,68 @@ function RealtimePanel({
   const showResults = Boolean(display || eventHistory.length);
   const projectId = project?.id;
   const [initialized, setInitialized] = useState(false);
+  const acceptTaskSession = useEffectEvent(
+    (next: RealtimeSession, selection: RealtimeTaskSelection) => {
+      if (previewOwner.current !== next.id) {
+        previewOwner.current = next.id;
+        if (imageUrl.current) URL.revokeObjectURL(imageUrl.current);
+        imageUrl.current = null;
+        setDisplay(null);
+      }
+      setError('');
+      setSession(next);
+      setPipelineId(next.pipeline_id);
+      setSourceKind(next.source.kind);
+      if (next.source.kind === 'video') {
+        setVideo(
+          videos.find((item) => item.id === next.source.video_id) ?? null,
+        );
+      }
+      onTaskSelectionConsumed?.(selection);
+    },
+  );
+  useEffect(() => {
+    onContextChange?.({
+      project_id: projectId ?? null,
+      pipeline_id: pipelineId || null,
+      video_id: sourceKind === 'video' ? (video?.id ?? null) : null,
+      session_id: session?.id ?? null,
+      has_unsaved_changes: false,
+    });
+  }, [
+    projectId,
+    pipelineId,
+    sourceKind,
+    video?.id,
+    session?.id,
+    onContextChange,
+  ]);
+  useEffect(() => {
+    if (
+      !initialized ||
+      taskSelection?.projectId !== projectId ||
+      !taskSelection
+    )
+      return;
+    const controller = new AbortController();
+    void api<RealtimeSession>(
+      `/realtime/sessions/${taskSelection.sessionId}`,
+      'GET',
+      undefined,
+      controller.signal,
+    )
+      .then((next) => {
+        if (controller.signal.aborted || next.project_id !== projectId) return;
+        acceptTaskSession(next, taskSelection);
+      })
+      .catch((reason: unknown) => {
+        if (!controller.signal.aborted)
+          setError(
+            reason instanceof Error ? reason.message : '無法讀取影片工作',
+          );
+      });
+    return () => controller.abort();
+  }, [projectId, taskSelection, initialized]);
   const [handledSelection, setHandledSelection] = useState('');
   const pendingSelection =
     selectionRequest?.projectId === projectId &&
@@ -312,6 +389,7 @@ function RealtimePanel({
   const sessionId = session?.id;
   useEffect(() => {
     if (!sessionId) return;
+    previewOwner.current = sessionId;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let shownFrame = -1;
@@ -323,7 +401,8 @@ function RealtimePanel({
           undefined,
           controller.signal,
         );
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || previewOwner.current !== sessionId)
+          return;
         setSession(latest);
         setNow(Date.now());
         if (latest.last_result && latest.frame_id !== shownFrame) {
@@ -333,7 +412,8 @@ function RealtimePanel({
           );
           if (response.ok) {
             const blob = await response.blob();
-            if (controller.signal.aborted) return;
+            if (controller.signal.aborted || previewOwner.current !== sessionId)
+              return;
             const url = URL.createObjectURL(blob);
             const prior = imageUrl.current;
             imageUrl.current = url;
@@ -500,6 +580,7 @@ function RealtimePanel({
         URL.revokeObjectURL(imageUrl.current);
         imageUrl.current = null;
       }
+      previewOwner.current = created.id;
       setDisplay(null);
       setSession(created);
       setNow(Date.now());
@@ -790,7 +871,11 @@ function RealtimePanel({
               ) : (
                 <Video size={44} />
               )}
-              {active && <p>正在準備取像與執行流程…</p>}
+              {active ? (
+                <p>正在準備取像與執行流程…</p>
+              ) : (
+                session && <p>此工作沒有可用的預覽影像。</p>
+              )}
             </div>
           )}
         </div>
@@ -896,6 +981,9 @@ export default function RealtimeWorkbench({
   onSessionChange,
   onActivityChange,
   onPreviewChange,
+  onContextChange,
+  taskSelection,
+  onTaskSelectionConsumed,
 }: {
   project: Project | null;
   onEditPipeline?: (id: string) => void;
@@ -905,6 +993,9 @@ export default function RealtimeWorkbench({
   onSessionChange?: (session: RealtimeSession | null) => void;
   onActivityChange?: (projectId: string, activity: Activity | null) => void;
   onPreviewChange?: (preview: RealtimePreviewFrame | null) => void;
+  onContextChange?: (context: Partial<AgentViewContext>) => void;
+  taskSelection?: RealtimeTaskSelection | null;
+  onTaskSelectionConsumed?: (selection: RealtimeTaskSelection) => void;
 }) {
   return (
     <RealtimePanel
@@ -917,6 +1008,9 @@ export default function RealtimeWorkbench({
       onSessionChange={onSessionChange}
       onActivityChange={onActivityChange}
       onPreviewChange={onPreviewChange}
+      onContextChange={onContextChange}
+      taskSelection={taskSelection}
+      onTaskSelectionConsumed={onTaskSelectionConsumed}
     />
   );
 }

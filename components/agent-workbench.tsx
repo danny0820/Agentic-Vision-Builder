@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
 import {
   AlertCircle,
   ArrowDown,
@@ -20,7 +20,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  api,
   labels,
   methods,
   type Flow,
@@ -33,16 +32,8 @@ import {
   agentActivity,
   projectActivities,
   type Activity,
-  type AgentPhase,
 } from '@/lib/agent-activity';
 import AgentActivity from '@/components/agent-activity';
-import type {
-  AgentChatReply,
-  AgentConfig,
-  AgentPlan,
-  AgentApplicationPlan,
-  ApplicationDraft,
-} from '@/lib/agent';
 import { pipelineLabels } from '@/lib/custom-flow';
 import { Choice } from '@/components/inspection-controls';
 import NodeIcon from '@/components/node-icon';
@@ -59,19 +50,13 @@ import {
 import './agent-workbench.css';
 import './agent-fullscreen.css';
 
-type Attachment = { id: string; file: File; url: string };
-type Pending = 'load' | 'generate' | 'apply' | null;
-type Target = 'new' | 'current';
-type ChatMessage = {
-  id: string;
-  role: 'user' | 'assistant';
-  text: string;
-  attachments?: { name: string; url: string }[];
-  hasPlan?: boolean;
-  planId?: string;
-  applicationPlanId?: string;
-  questions?: AgentChatReply['questions'];
-};
+import {
+  useAgentConversation,
+  type Pending,
+  type Target,
+} from '@/components/agent-conversation-provider';
+import AgentTaskCard, { AgentResultFacts } from '@/components/agent-task-card';
+import type { AgentTask } from '@/lib/agent';
 
 const examples: {
   label: string;
@@ -79,16 +64,16 @@ const examples: {
   prompt: string;
 }[] = [
   {
-    label: '辨',
-    title: '分辨少量圖片類別',
+    label: '查',
+    title: '檢查目前專案',
     prompt:
-      '我想建立簡單的少類別圖片分類應用，請引導我確認類別、整理資料並完成訓練，最後用短影片測試。',
+      '請根據目前專案已保存的資料、版本與工作狀態，說明是否能開始測試，以及還缺少哪些條件。',
   },
   {
-    label: '標',
-    title: '找出產品表面的缺陷',
+    label: '讀',
+    title: '解讀最近結果',
     prompt:
-      '我想找出產品表面缺陷，手邊以正常圖片為主。請先確認我的拍攝環境和缺陷，再引導我準備資料、訓練與校準。',
+      '請解讀目前專案最近完成的檢測結果，說明實際處理數、失敗數、可用指標與限制；若有多個可能的結果，請先確認。',
   },
   {
     label: '增',
@@ -108,10 +93,6 @@ const examples: {
       '請使用目前專案的模型與節點庫，建立產品分類與跨線計數的 Application 應用流程。沿用目前畫布中適合的節點；缺少模型或條件時請清楚說明。',
   },
 ];
-
-function errorMessage(reason: unknown) {
-  return reason instanceof Error ? reason.message : '操作失敗，請重試';
-}
 
 function nodeSettings(
   data: Flow['nodes'][number]['data'],
@@ -300,12 +281,9 @@ function FlowPreview({
 
 export default function AgentWorkbench({
   project,
-  request,
-  prepareContext,
+  variant = 'full',
+  onOpenWorkspace,
   disabled,
-  onApply,
-  applicationDraft,
-  onApplyApplication,
   onCreateCustomNode,
   job,
   realtimeSession,
@@ -315,12 +293,9 @@ export default function AgentWorkbench({
   onPanelChange,
 }: {
   project: Project | null;
-  request?: { id: number; projectId: string; prompt: string } | null;
-  prepareContext?: () => Promise<void>;
+  variant?: 'full' | 'compact';
+  onOpenWorkspace: (task: AgentTask) => void;
   disabled: boolean;
-  onApply: (plan: AgentPlan, target: Target, name: string) => Promise<void>;
-  applicationDraft?: ApplicationDraft | null;
-  onApplyApplication: (plan: AgentApplicationPlan) => Promise<void>;
   onCreateCustomNode: (request: string) => void;
   job?: Job | null;
   realtimeSession?: RealtimeSession | null;
@@ -335,63 +310,68 @@ export default function AgentWorkbench({
   activePanel?: string | null;
   onPanelChange?: (id: string | null) => void;
 }) {
-  const [config, setConfig] = useState<AgentConfig | null>(null);
-  const [loadingConfig, setLoadingConfig] = useState(true);
-  const [prompt, setPrompt] = useState('');
+  const {
+    tasks,
+    loadingConfig,
+    prompt,
+    setPrompt,
+    method,
+    setMethod,
+    attachments,
+    plan,
+    applicationPlan,
+    applicationPreviewOpen,
+    setApplicationPreviewOpen,
+    replaceApplication,
+    setReplaceApplication,
+    previewOpen,
+    setPreviewOpen,
+    optionsOpen,
+    setOptionsOpen,
+    answers,
+    setAnswers,
+    turn,
+    messages,
+    setTarget,
+    name,
+    setName,
+    error,
+    applyError,
+    applied,
+    pending,
+    busy,
+    actualTarget,
+    configured,
+    hasAnswers,
+    planStale,
+    contextMatches,
+    requestPhase,
+    uploadReferences,
+    removeReference,
+    stop,
+    reset,
+    apply,
+    applyApplication,
+    viewContext,
+    generate: send,
+  } = useAgentConversation();
   const composer = useRef<HTMLTextAreaElement>(null);
-  const [method, setMethod] = useState<Method | 'auto'>('auto');
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const attachmentUrls = useRef(new Set<string>());
   const fileInput = useRef<HTMLInputElement>(null);
-  const [plan, setPlan] = useState<AgentPlan | null>(null);
-  const [applicationPlan, setApplicationPlan] =
-    useState<AgentApplicationPlan | null>(null);
-  const [applicationPreviewOpen, setApplicationPreviewOpen] = useState(false);
-  const [replaceApplication, setReplaceApplication] = useState(false);
-  const turnProject = useRef<string | null>(null);
-  const conversationProject = useRef(project?.id ?? null);
-  const [conversationProjectId, setConversationProjectId] = useState(
-    project?.id ?? null,
-  );
-  const activeRequest = useRef<AbortController | null>(null);
-  const [previewOpen, setPreviewOpen] = useState(false);
-  const [optionsOpen, setOptionsOpen] = useState(false);
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [turn, setTurn] = useState<AgentChatReply | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const chatLog = useRef<HTMLDivElement>(null);
   const panelHeaders = useRef(new Map<string, HTMLElement>());
   const toolsId = useId();
   const previousPanel = useRef<string | null>(null);
   const previousScroll = useRef<{ count: number; pending: Pending }>({
-    count: 0,
-    pending: 'load',
+    count: messages.length,
+    pending,
   });
-  const [target, setTarget] = useState<Target>('new');
-  const [name, setName] = useState('');
-  const [error, setError] = useState('');
-  const [applyError, setApplyError] = useState('');
-  const [applied, setApplied] = useState('');
-  const [pending, setPending] = useState<Pending>('load');
-  const [generationPhase, setGenerationPhase] =
-    useState<AgentPhase>('preparing_context');
-  const [applyPhase, setApplyPhase] = useState<AgentPhase>('applying_plan');
-  const pendingRef = useRef(false);
-  const busy = pending !== null;
-  const actualTarget = target === 'current' && project ? 'current' : 'new';
-  const configured = !!config?.configured;
-  const hasAnswers = Object.values(answers).some((answer) => answer.trim());
-  const planStale = !!plan && hasAnswers;
-  const contextMatches = conversationProjectId === (project?.id ?? null);
-  const requestPhase = loadingConfig
-    ? 'loading_config'
-    : !contextMatches
-      ? null
-      : pending === 'generate'
-        ? generationPhase
-        : pending === 'apply'
-          ? applyPhase
-          : null;
+  function generate(
+    event?: React.SyntheticEvent<HTMLFormElement>,
+    message = prompt,
+  ) {
+    if (variant === 'full') onPanelChange?.(null);
+    return send(event, message);
+  }
   const requestActivity = agentActivity({
     phase: requestPhase,
     configured,
@@ -406,47 +386,6 @@ export default function AgentWorkbench({
     job,
     session: realtimeSession,
   });
-
-  const [handledRequest, setHandledRequest] = useState(0);
-  if (
-    request &&
-    request.projectId === project?.id &&
-    request.id !== handledRequest
-  ) {
-    setHandledRequest(request.id);
-    setPrompt(request.prompt);
-  }
-  useEffect(() => {
-    if (!request || request.projectId !== project?.id) return;
-    composer.current?.focus();
-  }, [request, project?.id]);
-
-  useEffect(() => {
-    const projectId = project?.id ?? null;
-    if (conversationProject.current === projectId) return;
-    conversationProject.current = projectId;
-    setConversationProjectId(projectId);
-    activeRequest.current?.abort();
-    activeRequest.current = null;
-    pendingRef.current = false;
-    setPending(null);
-    turnProject.current = null;
-    setTurn(null);
-    setAnswers({});
-    setMessages([]);
-    setPlan(null);
-    setApplicationPlan(null);
-    setPreviewOpen(false);
-    setApplicationPreviewOpen(false);
-    setReplaceApplication(false);
-    setPrompt('');
-    setAttachments([]);
-    setError('');
-    setApplyError('');
-    setApplied('');
-    for (const url of attachmentUrls.current) URL.revokeObjectURL(url);
-    attachmentUrls.current.clear();
-  }, [project?.id]);
 
   useEffect(() => {
     const previous = previousScroll.current;
@@ -508,336 +447,9 @@ export default function AgentWorkbench({
     return () => cancelAnimationFrame(frame);
   }, [activePanel]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    pendingRef.current = true;
-    void api<AgentConfig>('/agent/config', 'GET', undefined, controller.signal)
-      .then((next) => {
-        if (controller.signal.aborted) return;
-        setConfig(next);
-      })
-      .catch((reason: unknown) => {
-        if (!controller.signal.aborted) {
-          setError(errorMessage(reason));
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          pendingRef.current = false;
-          setPending(null);
-          setLoadingConfig(false);
-        }
-      });
-    return () => controller.abort();
-  }, []);
-
-  useEffect(() => {
-    const urls = attachmentUrls.current;
-    return () => {
-      for (const url of urls) URL.revokeObjectURL(url);
-      urls.clear();
-    };
-  }, []);
-
-  function lock(next: Exclude<Pending, null>) {
-    if (pendingRef.current) return false;
-    pendingRef.current = true;
-    setPending(next);
-    return true;
-  }
-  function unlock() {
-    pendingRef.current = false;
-    setPending(null);
-  }
-  function uploadReferences(files: FileList | null) {
-    if (!files || busy) return;
-    const incoming = Array.from(files);
-    if (fileInput.current) fileInput.current.value = '';
-    const next = [...attachments];
-    const problems: string[] = [];
-    for (const file of incoming) {
-      if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-        problems.push(`${file.name}：請使用 PNG、JPG 或 WebP`);
-        continue;
-      }
-      if (file.size > 8 * 1024 * 1024) {
-        problems.push(`${file.name}：圖片不得超過 8 MB`);
-        continue;
-      }
-      if (next.length >= 4) {
-        problems.push('最多可加入 4 張參考圖片');
-        break;
-      }
-      const url = URL.createObjectURL(file);
-      attachmentUrls.current.add(url);
-      next.push({ id: crypto.randomUUID(), file, url });
-    }
-    setAttachments(next);
-    setError(problems.join('；'));
-  }
-  function removeReference(id: string) {
-    const image = attachments.find((item) => item.id === id);
-    if (image) {
-      URL.revokeObjectURL(image.url);
-      attachmentUrls.current.delete(image.url);
-    }
-    setAttachments(attachments.filter((item) => item.id !== id));
-  }
-  async function generate(
-    event?: React.SyntheticEvent<HTMLFormElement>,
-    message = prompt,
-  ) {
-    event?.preventDefault();
-    if (
-      (!message.trim() && !attachments.length && !hasAnswers) ||
-      !configured ||
-      !lock('generate')
-    )
-      return;
-    onPanelChange?.(null);
-    setError('');
-    setApplyError('');
-    setApplied('');
-    const answerText = (turn?.questions ?? [])
-      .filter((question) => answers[question.id]?.trim())
-      .map((question) => `${question.question}\n${answers[question.id].trim()}`)
-      .join('\n\n');
-    const sentText =
-      [message.trim(), answerText].filter(Boolean).join('\n\n') ||
-      '請參考這些圖片。';
-    const sentId = crypto.randomUUID();
-    // Move the submitted snapshot into the conversation before awaiting the API.
-    // Keep its files and answers available until the request succeeds or fails.
-    setMessages((current) => [
-      ...current,
-      {
-        id: sentId,
-        role: 'user',
-        text: sentText,
-        attachments: attachments.map((item) => ({
-          name: item.file.name,
-          url: item.url,
-        })),
-      },
-    ]);
-    setPrompt('');
-    setAttachments([]);
-    setAnswers({});
-    const controller = new AbortController();
-    activeRequest.current = controller;
-    setGenerationPhase('preparing_context');
-    try {
-      await prepareContext?.();
-      if (controller.signal.aborted) return;
-      setGenerationPhase('requesting');
-      const body = new FormData();
-      body.append('prompt', message.trim());
-      body.append('method', method);
-      if (project) {
-        body.append('project_id', project.id);
-        if (applicationDraft?.project_id === project.id)
-          body.append(
-            'application_context',
-            JSON.stringify({
-              name: applicationDraft.name,
-              nodes: applicationDraft.nodes.map(({ id, position, data }) => ({
-                id,
-                position,
-                data: {
-                  kind: data.kind,
-                  label: data.label,
-                  artifact_id: data.artifact_id,
-                  version_id: data.version_id,
-                  definition_id: data.definition_id,
-                  definition_version: data.definition_version,
-                  params: data.params,
-                },
-              })),
-              edges: applicationDraft.edges.map(({ id, source, target }) => ({
-                id,
-                source,
-                target,
-              })),
-            }),
-          );
-      }
-      body.append('expected_provider', 'gemini');
-      if (config) body.append('expected_model', config.model);
-      if (turn && turnProject.current === (project?.id ?? null))
-        body.append('previous_turn_id', turn.id);
-      body.append(
-        'answers',
-        JSON.stringify(
-          Object.entries(answers)
-            .filter(([, answer]) => answer.trim())
-            .map(([question_id, answer]) => ({
-              question_id,
-              answer: answer.trim(),
-            })),
-        ),
-      );
-      for (const item of attachments)
-        body.append('files', item.file, item.file.name);
-      const next = await api<AgentChatReply>(
-        '/agent/chat',
-        'POST',
-        body,
-        controller.signal,
-      );
-      if (
-        controller.signal.aborted ||
-        conversationProject.current !== (project?.id ?? null)
-      )
-        return;
-      turnProject.current = project?.id ?? null;
-      setTurn(next);
-      setMessages((current) => [
-        ...current,
-        {
-          id: next.id,
-          role: 'assistant',
-          text: next.message,
-          hasPlan: !!next.plan,
-          planId: next.plan?.id,
-          applicationPlanId: next.application_plan?.id,
-          questions: next.questions,
-        },
-      ]);
-      if (next.questions.length) {
-        setPlan(null);
-        setApplicationPlan(null);
-        setPreviewOpen(false);
-        setApplicationPreviewOpen(false);
-      } else if (next.custom_node_request) {
-        setPlan(null);
-        setApplicationPlan(null);
-        setPreviewOpen(false);
-        setApplicationPreviewOpen(false);
-      } else if (next.plan) {
-        setPlan(next.plan);
-        setName(next.plan.project_name);
-      }
-      if (!next.questions.length && next.application_plan) {
-        setApplicationPlan(next.application_plan);
-        setReplaceApplication(false);
-      }
-    } catch (reason) {
-      if (
-        controller.signal.aborted ||
-        conversationProject.current !== (project?.id ?? null)
-      )
-        return;
-      setMessages((current) => current.filter((item) => item.id !== sentId));
-      setPrompt(message);
-      setAttachments(attachments);
-      setAnswers(answers);
-      setError(errorMessage(reason));
-    } finally {
-      if (activeRequest.current === controller) {
-        activeRequest.current = null;
-        unlock();
-      }
-    }
-  }
-  // Stopping keeps the sent message and records that no reply was produced.
-  function stop() {
-    const controller = activeRequest.current;
-    if (!controller || pending !== 'generate') return;
-    controller.abort();
-    activeRequest.current = null;
-    unlock();
-    setMessages((current) => [
-      ...current,
-      { id: crypto.randomUUID(), role: 'assistant', text: '已停止這次回覆。' },
-    ]);
-    requestAnimationFrame(() => composer.current?.focus());
-  }
-  function reset() {
-    if (busy) return;
-    onPanelChange?.(null);
-    chatLog.current?.scrollTo({ top: 0, behavior: 'instant' });
-    setPlan(null);
-    setApplicationPlan(null);
-    setApplicationPreviewOpen(false);
-    setReplaceApplication(false);
-    turnProject.current = null;
-    setPreviewOpen(false);
-    setOptionsOpen(false);
-    setAnswers({});
-    setTurn(null);
-    setMessages([]);
-    setPrompt('');
-    setMethod('auto');
-    setName('');
-    setTarget('new');
-    setError('');
-    setApplyError('');
-    setApplied('');
-    setApplyPhase('applying_plan');
-    for (const url of attachmentUrls.current) URL.revokeObjectURL(url);
-    attachmentUrls.current.clear();
-    setAttachments([]);
-  }
-  async function apply() {
-    if (
-      !plan ||
-      planStale ||
-      (actualTarget === 'current' && (disabled || !project)) ||
-      (actualTarget === 'new' && !name.trim()) ||
-      !lock('apply')
-    )
-      return;
-    setApplyError('');
-    setApplied('');
-    setApplyPhase('applying_plan');
-    try {
-      await onApply(plan, actualTarget, name.trim());
-      setApplied('流程已套用');
-      setPreviewOpen(false);
-    } catch (reason) {
-      setApplyError(errorMessage(reason));
-    } finally {
-      unlock();
-    }
-  }
-  async function applyApplication(confirmed = false) {
-    if (
-      !applicationPlan ||
-      disabled ||
-      hasAnswers ||
-      busy ||
-      applicationPlan.project_id !== project?.id
-    )
-      return;
-    if (
-      !applicationPlan.ready &&
-      applicationDraft?.nodes.length &&
-      !confirmed
-    ) {
-      setReplaceApplication(true);
-      return;
-    }
-    if (!lock('apply')) return;
-    setApplyError('');
-    setApplied('');
-    setApplyPhase(
-      applicationPlan.ready ? 'saving_application' : 'applying_plan',
-    );
-    try {
-      await onApplyApplication(applicationPlan);
-      setApplied(applicationPlan.ready ? '應用版本已保存' : '應用草稿已載入');
-      setApplicationPreviewOpen(false);
-      setReplaceApplication(false);
-    } catch (reason) {
-      setApplyError(errorMessage(reason));
-    } finally {
-      unlock();
-    }
-  }
-
   return (
     <section
-      className={`agent-workbench agent-chat-shell${panels ? ' agent-fullscreen' : ''}`}
+      className={`agent-workbench agent-chat-shell${variant === 'compact' ? ' agent-compact' : panels ? ' agent-fullscreen' : ''}`}
       aria-label="Agent 聊天助理"
     >
       <header className="agent-heading">
@@ -993,6 +605,21 @@ export default function AgentWorkbench({
                 <span className="agent-chat-speaker">
                   {message.role === 'user' ? '你' : 'AI 檢測助理'}
                 </span>
+                {message.context && (
+                  <small className="agent-context-label">
+                    {
+                      {
+                        agent: 'Agent',
+                        label: '資料標註',
+                        flow: '流程畫布',
+                        realtime: '即時檢測',
+                      }[message.context.page]
+                    }
+                    {message.context.has_unsaved_changes
+                      ? ' · 含未儲存設定（執行使用保存版本）'
+                      : ''}
+                  </small>
+                )}
                 {message.role === 'assistant' ? (
                   <AgentRichText text={message.text} />
                 ) : (
@@ -1015,6 +642,42 @@ export default function AgentWorkbench({
                       </figure>
                     ))}
                   </div>
+                )}
+                {message.proposal && (
+                  <AgentTaskCard
+                    proposal={message.proposal}
+                    task={tasks.tasks.find(
+                      (task) =>
+                        task.proposal_id === message.proposal?.proposal_id,
+                    )}
+                    submitting={
+                      tasks.submitting === message.proposal.proposal_id
+                    }
+                    error={tasks.errors[message.proposal.proposal_id]}
+                    onSubmit={() => void tasks.submit(message.proposal!)}
+                    onCancel={(task) => void tasks.cancel(task)}
+                    onOpenWorkspace={onOpenWorkspace}
+                    capabilities={tasks.capabilities}
+                    onExplain={(source) =>
+                      void send(undefined, '請解讀此結果', source)
+                    }
+                  />
+                )}
+                {!!message.diagnostics?.length && (
+                  <details className="agent-task-note">
+                    <summary>系統診斷（{message.diagnostics.length}）</summary>
+                    <ul>
+                      {message.diagnostics.map((item) => (
+                        <li key={item.code}>{item.message}</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                {message.result && (
+                  <AgentResultFacts
+                    result={message.result}
+                    explanation={message.explanation}
+                  />
                 )}
                 {plan && message.hasPlan && message.planId === plan.id && (
                   <PlanCard
@@ -1050,6 +713,34 @@ export default function AgentWorkbench({
                   )}
               </article>
             ))}
+            {tasks.tasks
+              .filter(
+                (task) =>
+                  !messages.some(
+                    (message) =>
+                      message.proposal?.proposal_id === task.proposal_id,
+                  ),
+              )
+              .map((task) => (
+                <AgentTaskCard
+                  key={task.id}
+                  task={task}
+                  onCancel={(item) => void tasks.cancel(item)}
+                  onOpenWorkspace={onOpenWorkspace}
+                  capabilities={tasks.capabilities}
+                  onExplain={(source) =>
+                    void send(undefined, '請解讀此結果', source)
+                  }
+                />
+              ))}
+            {tasks.error && (
+              <p className="agent-error" role="alert">
+                {tasks.error}
+                <button type="button" onClick={() => void tasks.reload()}>
+                  重新讀取任務
+                </button>
+              </p>
+            )}
             {pending === 'generate' ? (
               <output className="agent-chat-typing">
                 {requestActivity.label}…
@@ -1155,6 +846,18 @@ export default function AgentWorkbench({
           </nav>
         )}
 
+        <small className="agent-context-label agent-current-context">
+          情境：
+          {
+            {
+              agent: 'Agent',
+              label: '資料標註',
+              flow: '流程畫布',
+              realtime: '即時檢測',
+            }[viewContext.page]
+          }
+          {viewContext.has_unsaved_changes ? ' · 有未儲存設定' : ''}
+        </small>
         <form
           className="agent-request"
           onSubmit={(event) => void generate(event)}
@@ -1166,7 +869,10 @@ export default function AgentWorkbench({
             multiple
             hidden
             aria-label="上傳 Agent 參考圖片"
-            onChange={(event) => uploadReferences(event.target.files)}
+            onChange={(event) => {
+              uploadReferences(event.target.files);
+              event.target.value = '';
+            }}
           />
           {optionsOpen && (
             <div className="agent-composer-options" id="agent-composer-options">

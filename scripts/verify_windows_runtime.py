@@ -40,7 +40,7 @@ def main():
     args.data_root.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix='verify-', dir=args.data_root.resolve()))
     os.environ['INSPECTFLOW_DATA'] = str(run / 'runtime')
-    from backend import training_worker, windows_custom_runner as windows
+    from backend import runtime_io, training_worker, windows_custom_runner as windows
     from backend.custom_runner import CustomRunner
 
     checks = []
@@ -156,6 +156,27 @@ def main():
         return {'epoch': 19}
 
     check('atomic_json_recovers_after_transient_reader', retry_progress)
+
+    def retry_replacefile_cannot_remove_replaced():
+        path = run / 'replacefile-1175.json'
+        runtime_io.atomic_json(path, {'epoch': 18})
+        original = runtime_io._replace
+        attempts = 0
+
+        def fail_once(source, target):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise ctypes.WinError(1175)
+            return original(source, target)
+
+        with patch.object(runtime_io, '_replace', side_effect=fail_once):
+            runtime_io.atomic_json(path, {'epoch': 19})
+        assert json.loads(path.read_text(encoding='utf-8')) == {'epoch': 19}
+        assert attempts == 2, attempts
+        return {'epoch': 19, 'attempts': attempts}
+
+    check('atomic_json_retries_replacefile_1175', retry_replacefile_cannot_remove_replaced)
 
     def shared_reader():
         from backend.runtime_io import atomic_json, read_json

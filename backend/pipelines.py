@@ -208,7 +208,8 @@ def save_pipeline(pid, body: PipelineCreate):
     return flow
 
 
-def build_executor(pid, flow, **kwargs):
+def validate_pipeline(pid, flow):
+    """Validate the saved bindings without constructing a runner or loading models."""
     digest = hashlib.sha256(json.dumps(
         {'nodes': flow['nodes'], 'edges': flow['edges']}, sort_keys=True, ensure_ascii=False,
         allow_nan=False, separators=(',', ':')).encode('utf-8')).hexdigest()
@@ -231,7 +232,11 @@ def build_executor(pid, flow, **kwargs):
             if stored != snapshot:
                 raise ValueError('自訂節點定義與保存的快照不符')
     validate_model_geometry(validate_graph(flow), resources)
-    return PipelineExecutor(flow, resources, **kwargs)
+    return resources
+
+
+def build_executor(pid, flow, **kwargs):
+    return PipelineExecutor(flow, validate_pipeline(pid, flow), **kwargs)
 
 
 class PreviewRequest(BaseModel):

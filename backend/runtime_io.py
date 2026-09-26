@@ -39,7 +39,9 @@ def _replace(source, target):
 def transient_sharing_error(error):
     # Windows may report ACCESS_DENIED instead of SHARING_VIOLATION when
     # replacing a destination opened by a reader without FILE_SHARE_DELETE.
-    return os.name == 'nt' and getattr(error, 'winerror', None) in (5, 32, 33)
+    # ReplaceFileW may instead report that it could not remove the old file;
+    # both original names remain intact, so the replacement can be retried.
+    return os.name == 'nt' and getattr(error, 'winerror', None) in (5, 32, 33, 1175)
 
 
 def atomic_json(path, value):

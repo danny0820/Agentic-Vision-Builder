@@ -181,6 +181,9 @@ validation；既有 `train` 與 `val`／`valid`／`validation` 可保留，`test
 `label_datasets`、`label_images` 紀錄及
 `data/labeling/<資料集 ID>/<圖片 ID>.png`；設定 `INSPECTFLOW_DATA` 後改用
 該資料根目錄。
+`data/` 下的 32 位英數資料夾名稱是專案與工作 ID，不是檔名亂碼。
+若已在本機準備安全帽與水果 Demo，資料、權重和測試結果說明位於
+`data/ppe-demo/README.md`；`data/` 不會提交到 Git。
 
 ## 前處理、ROI 與資料擴增
 

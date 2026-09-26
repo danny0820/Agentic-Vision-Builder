@@ -1,0 +1,79 @@
+.agent-task-card,
+.agent-result-facts {
+  margin: 14px 0;
+  padding: 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--surface-panel);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.agent-task-card header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.agent-task-card header strong {
+  flex: 1;
+}
+.agent-task-card header > span {
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+.agent-task-card dl,
+.agent-result-facts dl {
+  display: grid;
+  gap: 5px;
+  margin: 12px 0;
+}
+.agent-task-card dl > div,
+.agent-result-facts dl > div {
+  display: grid;
+  grid-template-columns: minmax(70px, 1fr) minmax(0, 2fr);
+  gap: 10px;
+}
+.agent-task-card dt,
+.agent-result-facts dt {
+  color: var(--muted-foreground);
+}
+.agent-task-card dd,
+.agent-result-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.agent-task-card > small {
+  display: block;
+  color: var(--muted-foreground);
+}
+.agent-task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.agent-task-actions button {
+  font-size: 11px;
+  min-height: 30px;
+}
+.agent-task-note {
+  color: var(--muted-foreground);
+  line-height: 1.6;
+}
+.agent-result-facts h4 {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+.agent-result-facts ul {
+  padding-left: 18px;
+}
+.agent-context-label {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 10px;
+  margin: 0 0 8px;
+}
+.agent-current-context {
+  margin: 0;
+  padding: 5px 18px;
+}

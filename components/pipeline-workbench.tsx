@@ -52,7 +52,11 @@ import ResizableWorkspace, {
 import CustomNodeEditor from '@/components/custom-node-editor';
 import ApplicationParameterFields from '@/components/application-parameter-fields';
 import ApplicationNodeOperationDialog from '@/components/application-node-operation-dialog';
-import type { AgentApplicationPlan, ApplicationDraft } from '@/lib/agent';
+import type {
+  AgentApplicationPlan,
+  ApplicationDraft,
+  AgentViewContext,
+} from '@/lib/agent';
 
 type PipelineWorkbenchProps = {
   project: Project;
@@ -65,6 +69,7 @@ type PipelineWorkbenchProps = {
   pipelineRevision?: number;
   onPipelinesChanged?: () => void;
   onDraftChange?: (draft: ApplicationDraft) => void;
+  onContextChange?: (context: Partial<AgentViewContext>) => void;
 };
 
 function PipelineNodeView({ data, selected }: NodeProps<PipelineNode>) {
@@ -192,6 +197,7 @@ function PipelineCanvas({
   pipelineRevision = 0,
   onPipelinesChanged,
   onDraftChange,
+  onContextChange,
 }: PipelineWorkbenchProps) {
   const [nodes, setNodes] = useState<PipelineNode[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
@@ -204,6 +210,16 @@ function PipelineCanvas({
   const [loadedId, setLoadedId] = useState('');
   const [selectedPipelineId, setSelectedPipelineId] = useState('');
   const [dirty, setDirty] = useState(false);
+  useEffect(() => {
+    onContextChange?.({
+      project_id: project.id,
+      selected_node_id: selectedId,
+      pipeline_id: loadedId || null,
+      version_id:
+        nodes.find((node) => node.id === selectedId)?.data.version_id ?? null,
+      has_unsaved_changes: dirty,
+    });
+  }, [project.id, selectedId, loadedId, dirty, nodes, onContextChange]);
   const [showEditor, setShowEditor] = useState(false);
   const [editingDefinition, setEditingDefinition] = useState<
     CustomDefinition | undefined

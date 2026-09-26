@@ -217,7 +217,7 @@ def register(app, module):
         for row in connection.execute('SELECT id,body FROM realtime_sessions').fetchall():
             session = json.loads(row['body'])
             if session['status'] in ACTIVE:
-                session.update(status='failed', error='服務已重新啟動；請建立新執行階段，產品追蹤與計數不會延續', finished_at=time.time())
+                session.update(status='failed', interrupted=True, error='服務已重新啟動；請建立新執行階段，產品追蹤與計數不會延續', finished_at=time.time())
                 connection.execute('UPDATE realtime_sessions SET body=? WHERE id=?', (json.dumps(session, ensure_ascii=False), row['id']))
     app.include_router(router)
     app.router.add_event_handler('shutdown', shutdown)
@@ -269,8 +269,10 @@ def _prune():
     with api.db() as connection:
         rows = connection.execute('SELECT id,body FROM realtime_sessions ORDER BY rowid DESC').fetchall()
         for row in rows[MAX_HISTORY:]:
-            if json.loads(row['body'])['status'] not in ACTIVE:
-                connection.execute('DELETE FROM realtime_sessions WHERE id=?', (row['id'],))
+            saved = json.loads(row['body'])
+            if saved['status'] not in ACTIVE:
+                if not saved.get('agent_task_id'):
+                    connection.execute('DELETE FROM realtime_sessions WHERE id=?', (row['id'],))
                 _frames.pop(row['id'], None)
 
 
@@ -423,21 +425,33 @@ def _public_video(video):
 
 @router.post('/api/projects/{pid}/realtime')
 def start_session(pid, body: StartRequest):
+    return start_session_work(pid,body)
+
+
+def registered_video(pid,video_id):
+    """Resolve only previously registered video sources belonging to this project."""
+    api.load_project(pid)
+    with api.db() as connection:
+        row = connection.execute('SELECT body FROM realtime_videos WHERE id=? AND project_id=?', (video_id,pid)).fetchone()
+    if row is None:
+        raise HTTPException(404,'請先加入此專案的影片')
+    video = json.loads(row['body'])
+    path = (_local_video_path(video['path']) if video.get('source')=='local'
+            else api.ROOT/pid/'realtime-videos'/video['filename'])
+    if not path.is_file():
+        raise ValueError('影片來源已移除或無法讀取')
+    return video,path
+
+
+def start_session_work(pid,body: StartRequest,agent_task_id: str | None = None):
     with api.lock:
         lifecycle.require_idle()
         require_idle()
         flow = pipelines.get_pipeline(pid, body.pipeline_id)
         source = body.source.model_dump(exclude_none=True)
         if source['kind'] == 'video':
-            with api.db() as connection:
-                row = connection.execute('SELECT body FROM realtime_videos WHERE id=? AND project_id=?', (source.get('video_id'), pid)).fetchone()
-            if row is None:
-                raise HTTPException(404, '請先加入此專案的影片')
-            video = json.loads(row['body'])
-            if video.get('source') == 'local':
-                source_path = str(_local_video_path(video['path']))
-            else:
-                source_path = str(api.project_dir(pid) / 'realtime-videos' / video['filename'])
+            _,path = registered_video(pid,source.get('video_id'))
+            source_path = str(path)
         else:
             source_path = source['index']
         identifier = api.uid()
@@ -446,11 +460,22 @@ def start_session(pid, body: StartRequest):
                    'frame_id': 0, 'processed_frames': 0, 'captured_frames': 0, 'dropped_frames': 0,
                    'last_result': None, 'last_frame_at': None, 'event_history': [], 'events_omitted': 0,
                    '_checkpoint': {}, 'started_at': time.time()}
-        _save(session)
+        if agent_task_id:
+            from .agent_tasks import bind_work
+            session['agent_task_id'] = agent_task_id
+            bind_work(api,agent_task_id,'session',session)
+        else:
+            _save(session)
         stop = threading.Event()
         thread = threading.Thread(target=_run, args=(identifier, flow, source_path, stop), name=f'realtime-{identifier[:8]}', daemon=True)
         _runtimes[identifier] = {'stop': stop, 'thread': thread}
-        thread.start()
+        try:
+            thread.start()
+        except Exception as exc:
+            session.update(status='failed',error=f'無法啟動影片工作：{exc}',finished_at=time.time())
+            _save(session)
+            _runtimes.pop(identifier,None)
+            raise
         return public_session(session)
 
 

@@ -555,15 +555,25 @@ class CalibrationRun(BaseModel):
     artifact_id: str
 
 
-def enqueue_inference(pid,project,images,resource=None,kind='inference',split='test',target_id=None,version_id=None):
+def enqueue_inference(pid,project,images,resource=None,kind='inference',split='test',target_id=None,version_id=None,agent_task_id=None):
     job = new_job(pid,project.method,kind,project,split,len(images))
     job.update(target_id=target_id,version_id=version_id,sources=[source_snapshot(i) for i in images],fingerprint=fingerprint(project,target_id=target_id))
     if resource:
         job['artifact_id'] = resource['id']
         job['resource'] = {k:v for k,v in resource.items() if k not in ('directory',)}
         job['resource']['directory'] = str(resource['directory'])
-    api.put_job(job)
-    api.pool.submit(execute_inference,job['id'])
+    if agent_task_id:
+        from .agent_tasks import bind_work
+        job['agent_task_id'] = agent_task_id
+        bind_work(api,agent_task_id,'job',job)
+    else:
+        api.put_job(job)
+    try:
+        api.pool.submit(execute_inference,job['id'])
+    except Exception as exc:
+        job.update(status='failed',error=f'無法啟動檢測工作：{exc}',finished_at=time.time())
+        api.put_job(job)
+        raise
     return job
 
 
@@ -591,6 +601,48 @@ class RunRequest(BaseModel):
     version_id: str | None = None
 
 
+def version_run_resources(pid,version_id):
+    """Shared saved-version resolution for the editor and Agent test entry points."""
+    version = record('versions',pid,version_id)
+    valid,reason = version_valid(pid,version)
+    if not valid:
+        raise ValueError(reason)
+    project = Project.model_validate(version['recipe'])
+    if project.method != version['method'] or project.mode != 'inference':
+        raise ValueError('保存版本的檢測配方與方法不一致')
+    resource = artifact_resource(pid,record('artifacts',pid,version['artifact_id']))
+    if resource['method'] != project.method:
+        raise ValueError('保存版本的模型產物與方法不一致')
+    resource.update(calibrated=not version.get('recognition_only'),heat_max=version.get('heat_max',1.))
+    return project,resource,version
+
+
+def prepare_version_run(pid,version_id,image_ids):
+    """Resolve a saved recipe without changing the active editor workspace."""
+    project,resource,version = version_run_resources(pid,version_id)
+    order = validate_flow(project.workflow)
+    if any(node.data.kind in AUGMENTATION_KINDS for node in order):
+        raise ValueError('檢測版本不可包含訓練資料擴增')
+    if not image_ids or len(image_ids)>10000 or len(set(image_ids))!=len(image_ids):
+        raise ValueError('請選取一到一萬張不重複的測試圖片')
+    lookup = {image['id']:image for image in api.list_images(pid)}
+    if any(iid not in lookup for iid in image_ids):
+        raise ValueError('選取圖片不存在或已移除')
+    images = [lookup[iid] for iid in image_ids]
+    no_leakage(resource.get('sources',[])+version.get('calibration_sources',[]),images)
+    if project.golden_id:
+        no_leakage([item for item in lookup.values() if item['id']==project.golden_id],images)
+    check_sources(pid,images)
+    return project,images,resource,version
+
+
+def start_version_run(pid: str,version_id: str,image_ids: list[str],agent_task_id: str | None = None):
+    with api.lock:
+        require_idle()
+        project,images,resource,_ = prepare_version_run(pid,version_id,image_ids)
+        return enqueue_inference(pid,project,images,resource,version_id=version_id,agent_task_id=agent_task_id)
+
+
 @router.post('/api/projects/{pid}/run')
 def start_run(pid,body:RunRequest):
     with api.lock:
@@ -602,15 +654,10 @@ def start_run(pid,body:RunRequest):
         version = None
         version_id = body.version_id or project.active_versions.get(project.method)
         if project.mode=='inference' and version_id:
-            version = record('versions',pid,version_id)
-            valid,reason = version_valid(pid,version)
-            if not valid:
-                raise ValueError(reason)
-            if version['method']!=project.method:
+            frozen,resource,version = version_run_resources(pid,version_id)
+            if frozen.method!=project.method:
                 raise ValueError('檢測版本與目前方法不符')
-            project = Project.model_validate(version['recipe'])
-            resource = artifact_resource(pid,record('artifacts',pid,version['artifact_id']))
-            resource.update(calibrated=not version.get('recognition_only'),heat_max=version.get('heat_max',1.))
+            project = frozen
         order = validate_flow(project.workflow,target_id=body.target_id)
         if any(n.data.kind in AUGMENTATION_KINDS for n in order):
             raise ValueError('資料擴增會在完整訓練時執行，請使用開始訓練')
