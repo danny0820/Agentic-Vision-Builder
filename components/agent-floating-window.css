@@ -17,7 +17,7 @@
   align-items: center;
   gap: 8px;
   min-height: 42px;
-  padding: 6px 10px;
+  padding: 6px 10px 6px 24px;
   border-bottom: 1px solid var(--line-soft);
   cursor: move;
   touch-action: none;
@@ -56,8 +56,8 @@
 }
 .agent-floating-resize {
   position: absolute;
-  right: 0;
-  bottom: 0;
+  left: 0;
+  top: 0;
   width: 18px;
   height: 18px;
   display: grid;
@@ -75,6 +75,7 @@
   width: auto;
 }
 .is-narrow .agent-floating-titlebar {
+  padding-left: 10px;
   cursor: default;
   touch-action: auto;
 }

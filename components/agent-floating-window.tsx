@@ -34,6 +34,19 @@ export function clampAgentBounds(
     y: Math.max(16, Math.min(bounds.y, height - nextHeight - 16)),
   };
 }
+function resizeFromTopLeft(bounds: Bounds, dx: number, dy: number): Bounds {
+  const right = bounds.x + bounds.width;
+  const bottom = bounds.y + bounds.height;
+  const width = Math.min(
+    right - 16,
+    Math.max(Math.min(320, right - 16), bounds.width - dx),
+  );
+  const height = Math.min(
+    bottom - 16,
+    Math.max(Math.min(360, bottom - 16), bounds.height - dy),
+  );
+  return { x: right - width, y: bottom - height, width, height };
+}
 export default function AgentFloatingWindow({
   open,
   onMinimize,
@@ -102,16 +115,16 @@ export default function AgentFloatingWindow({
     if (!current) return;
     const dx = event.clientX - current.x,
       dy = event.clientY - current.y;
+    if (current.mode === 'resize') {
+      setBounds(resizeFromTopLeft(current.bounds, dx, dy));
+      return;
+    }
     setBounds(
       clampAgentBounds(
         {
           ...current.bounds,
-          ...(current.mode === 'move'
-            ? { x: current.bounds.x + dx, y: current.bounds.y + dy }
-            : {
-                width: current.bounds.width + dx,
-                height: current.bounds.height + dy,
-              }),
+          x: current.bounds.x + dx,
+          y: current.bounds.y + dy,
         },
         window.innerWidth,
         window.innerHeight,
@@ -193,7 +206,8 @@ export default function AgentFloatingWindow({
         <button
           type="button"
           className="agent-floating-resize"
-          aria-label="調整 Agent 視窗大小，使用方向鍵"
+          aria-label="從左上角調整 Agent 視窗大小，使用方向鍵"
+          title="拖曳左上角調整大小"
           onPointerDown={(event) => start(event, 'resize')}
           onPointerMove={move}
           onPointerUp={() => {
@@ -211,19 +225,20 @@ export default function AgentFloatingWindow({
             )
               return;
             event.preventDefault();
-            size(
-              bounds.width +
-                (event.key === 'ArrowLeft'
+            setBounds((current) =>
+              resizeFromTopLeft(
+                current,
+                event.key === 'ArrowLeft'
                   ? -delta
                   : event.key === 'ArrowRight'
                     ? delta
-                    : 0),
-              bounds.height +
-                (event.key === 'ArrowUp'
+                    : 0,
+                event.key === 'ArrowUp'
                   ? -delta
                   : event.key === 'ArrowDown'
                     ? delta
-                    : 0),
+                    : 0,
+              ),
             );
           }}
         >

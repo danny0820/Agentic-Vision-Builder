@@ -43,9 +43,7 @@ import {
 } from '@/lib/custom-flow';
 import StudioButton from '@/components/studio-button';
 import { HelpTip } from '@/components/node-help';
-import ApplicationChat, {
-  applicationContext,
-} from '@/components/application-chat';
+import { applicationContext } from '@/components/application-chat';
 import ResizableWorkspace, {
   PanelResizeHandle,
 } from '@/components/resizable-workspace';
@@ -226,15 +224,6 @@ function PipelineCanvas({
   >();
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const [editorAgentPrompt, setEditorAgentPrompt] = useState('');
-  const [createdAgentNodes, setCreatedAgentNodes] = useState<
-    {
-      id: string;
-      name: string;
-      version: number;
-      request: string;
-    }[]
-  >([]);
-  const [agentHandoffComplete, setAgentHandoffComplete] = useState(false);
   const [editorKey, setEditorKey] = useState(0);
   const [lastEditorSignal, setLastEditorSignal] = useState(0);
   const [imageId, setImageId] = useState(project.images[0]?.id ?? '');
@@ -273,6 +262,10 @@ function PipelineCanvas({
       return;
     appliedPlanId.current = applicationPlan.id;
     pendingFit.current = true;
+    setAgentUndo({
+      draft: { project_id: project.id, name, nodes, edges },
+      applied: applicationContext(applicationPlan),
+    });
     setNodes(
       applicationPlan.nodes.map((node) => ({ ...node, type: 'pipeline' })),
     );
@@ -286,7 +279,7 @@ function PipelineCanvas({
     setShowValidation(!applicationPlan.ready);
     setError('');
     setNotice('已載入 Agent 建議，可調整節點、模型與參數，再保存流程版本。');
-  }, [applicationPlan, project.id]);
+  }, [applicationPlan, project.id, name, nodes, edges]);
 
   useEffect(() => {
     if (!active || !nodesInitialized || !pendingFit.current) return;
@@ -370,10 +363,6 @@ function PipelineCanvas({
     setEditingDefinition(undefined);
     setEditingNodeId(null);
     setEditorAgentPrompt(openCustomEditorPrompt);
-    if (openCustomEditorPrompt) {
-      setCreatedAgentNodes([]);
-      setAgentHandoffComplete(false);
-    }
     setShowEditor(true);
     setEditorKey(editorKey + 1);
   }
@@ -436,10 +425,6 @@ function PipelineCanvas({
     setEditingDefinition(custom);
     setEditingNodeId(nodeId ?? null);
     setEditorAgentPrompt(agentPrompt);
-    if (agentPrompt) {
-      setCreatedAgentNodes([]);
-      setAgentHandoffComplete(false);
-    }
     setEditorKey((value) => value + 1);
     setShowEditor(true);
   }
@@ -1134,39 +1119,6 @@ function PipelineCanvas({
           </div>
         </aside>
       </ResizableWorkspace>
-      <ApplicationChat
-        key={project.id}
-        draft={{ project_id: project.id, name, nodes, edges }}
-        disabled={locked}
-        onCreateNode={(request) => openEditor(undefined, undefined, request)}
-        createdNodes={agentHandoffComplete ? createdAgentNodes : []}
-        externalNodeRequest={openCustomEditorPrompt}
-        onApply={(plan, expected) => {
-          if (
-            locked ||
-            plan.project_id !== project.id ||
-            expected !==
-              applicationContext({ project_id: project.id, name, nodes, edges })
-          )
-            return false;
-          pendingFit.current = true;
-          setAgentUndo({
-            draft: { project_id: project.id, name, nodes, edges },
-            applied: applicationContext(plan),
-          });
-          setNodes(plan.nodes.map((node) => ({ ...node, type: 'pipeline' })));
-          setEdges(plan.edges);
-          setName(plan.name);
-          setLoadedId('');
-          setSelectedId(null);
-          setDirty(true);
-          setPreview(null);
-          setShowValidation(!plan.ready);
-          setError('');
-          setNotice('Agent 已更新畫布草稿，請檢查後保存流程版本。');
-          return true;
-        }}
-      />
       {showEditor && (
         <CustomNodeEditor
           key={editorKey}
@@ -1178,8 +1130,6 @@ function PipelineCanvas({
           onClose={() => setShowEditor(false)}
           onCandidateBatchReplaced={() => {
             if (!editorAgentPrompt) return;
-            setCreatedAgentNodes([]);
-            setAgentHandoffComplete(false);
             setNotice(
               '已重新生成自訂節點候選。先前保存的節點仍在畫布，請確認是否需要保留。',
             );
@@ -1218,17 +1168,7 @@ function PipelineCanvas({
               `已加入「${saved.name}」v${saved.version}，請在畫布連接節點。`,
             );
             if (editorAgentPrompt && saved.id && saved.version) {
-              setCreatedAgentNodes((current) => [
-                ...current,
-                {
-                  id: saved.id!,
-                  name: saved.name,
-                  version: saved.version!,
-                  request: editorAgentPrompt,
-                },
-              ]);
               if (handoffComplete) {
-                setAgentHandoffComplete(true);
                 setEditorAgentPrompt('');
                 setShowEditor(false);
               }
