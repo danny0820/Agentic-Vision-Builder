@@ -352,7 +352,6 @@ export default function AgentWorkbench({
     reset,
     apply,
     applyApplication,
-    viewContext,
     generate: send,
   } = useAgentConversation();
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -846,18 +845,6 @@ export default function AgentWorkbench({
           </nav>
         )}
 
-        <small className="agent-context-label agent-current-context">
-          情境：
-          {
-            {
-              agent: 'Agent',
-              label: '資料標註',
-              flow: '流程畫布',
-              realtime: '即時檢測',
-            }[viewContext.page]
-          }
-          {viewContext.has_unsaved_changes ? ' · 有未儲存設定' : ''}
-        </small>
         <form
           className="agent-request"
           onSubmit={(event) => void generate(event)}

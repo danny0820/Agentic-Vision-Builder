@@ -200,13 +200,6 @@
   .agent-compact .agent-chat-log {
     padding: 4px 10px;
   }
-  .agent-compact .agent-current-context {
-    flex-shrink: 0;
-    padding: 2px 10px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
   .agent-compact .agent-request {
     gap: 6px;
     padding: 6px 10px;

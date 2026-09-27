@@ -46,7 +46,7 @@ __pycache__/
 .pytest_cache/
 *.tsbuildinfo
 !.env.example
-
+/test-data
 # Private datasets, model weights and credentials
 /transistor/
 /datasets/
