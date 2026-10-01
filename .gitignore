@@ -47,6 +47,9 @@ __pycache__/
 *.tsbuildinfo
 !.env.example
 /test-data
+/objectDetection_dataset
+
+
 # Private datasets, model weights and credentials
 /transistor/
 /datasets/
