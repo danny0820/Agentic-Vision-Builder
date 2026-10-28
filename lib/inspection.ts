@@ -512,7 +512,8 @@ export const nodeContracts: Record<
   crop: {
     input: '原始或對齊影像',
     output: '檢查 ROI 影像',
-    description: '訓練與檢測使用同一檢查範圍。ROI 決定要檢查的影像區域。',
+    description:
+      '訓練與檢測使用同一檢查範圍。異常檢測與分類只檢查 ROI 內的影像；物件偵測模型一律使用完整影像，ROI 只保留完全落在範圍內的偵測框。',
   },
   image_adjust: {
     input: '上游影像',

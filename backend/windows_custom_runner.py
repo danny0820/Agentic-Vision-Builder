@@ -206,7 +206,53 @@ def _default_object_security(process, descriptor):
         _kernel.CloseHandle(token)
 
 
+_ntdll = ctypes.WinDLL('ntdll')
+_ntdll.NtQuerySystemInformation.argtypes = [ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong,
+                                            ctypes.POINTER(ctypes.c_ulong)]
+_ntdll.NtQuerySystemInformation.restype = ctypes.c_long
+# x64 SYSTEM_PROCESS_INFORMATION / SYSTEM_THREAD_INFORMATION layouts (winternl.h).
+_PROCESS_INFO_SIZE, _PROCESS_THREADS, _PROCESS_ID = 0x100, 0x4, 0x50
+_THREAD_INFO_SIZE, _THREAD_ID = 0x50, 0x30
+_process_buffer = [ctypes.create_string_buffer(1 << 20)]
+_process_lock = threading.Lock()
+
+
 def _thread_ids(pid):
+    """Thread IDs of one process from a single SystemProcessInformation query.
+
+    Same result as the Toolhelp snapshot below, which walks every thread on the
+    machine through per-entry ctypes calls (about 30 ms per custom-node frame).
+    """
+    if ctypes.sizeof(ctypes.c_void_p) != 8:
+        return _thread_ids_toolhelp(pid)
+    with _process_lock:
+        return _query_thread_ids(pid)
+
+
+def _query_thread_ids(pid):
+    needed = ctypes.c_ulong()
+    while True:
+        buffer = _process_buffer[0]
+        status = _ntdll.NtQuerySystemInformation(5, buffer, len(buffer), ctypes.byref(needed)) & 0xffffffff
+        if status != 0xc0000004:  # STATUS_INFO_LENGTH_MISMATCH
+            break
+        _process_buffer[0] = ctypes.create_string_buffer(max(needed.value, len(buffer)) + (1 << 18))
+    if status != 0:
+        raise OSError(f'NtQuerySystemInformation failed: 0x{status:08x}')
+    view, offset = memoryview(buffer).cast('B'), 0
+    while True:
+        if int.from_bytes(view[offset + _PROCESS_ID:offset + _PROCESS_ID + 8], 'little') == pid:
+            count = int.from_bytes(view[offset + _PROCESS_THREADS:offset + _PROCESS_THREADS + 4], 'little')
+            base = offset + _PROCESS_INFO_SIZE + _THREAD_ID
+            return {int.from_bytes(view[base + i * _THREAD_INFO_SIZE:base + i * _THREAD_INFO_SIZE + 8], 'little')
+                    for i in range(count)}
+        step = int.from_bytes(view[offset:offset + 4], 'little')
+        if not step:
+            return set()
+        offset += step
+
+
+def _thread_ids_toolhelp(pid):
     snapshot = _kernel.CreateToolhelp32Snapshot(4, 0)
     if snapshot == ctypes.c_void_p(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())

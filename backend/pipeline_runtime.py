@@ -389,7 +389,8 @@ class PipelineExecutor:
                 recipe_nodes = validate_flow(recipe.workflow) if recipe is not None else []
                 frozen_iou = next((node.data.iou for node in recipe_nodes if node.data.kind == 'detector'), .7)
                 inference_iou = params.get('iou', frozen_iou)
-                prepared, offset = (vision.prepare_image(recipe, current, resource.get('golden'))
+                # The model always sees the full frame; ROIs only select which boxes are kept.
+                prepared, offset = (vision.prepare_image(recipe, current, resource.get('golden'), full_frame=True)
                                     if recipe is not None else (current, (0, 0)))
                 prediction = supervised.predict(kind, prepared, config['size'], resource['model_path'],
                                                 config.get('device'), iou=inference_iou,
@@ -400,7 +401,15 @@ class PipelineExecutor:
                         prediction = vision.apply_quality(prediction, rule)
                 raw_height, raw_width = current.shape[:2]
                 scale_x, scale_y = width/raw_width, height/raw_height
-                left, top, right, bottom = roi_bounds
+                region = list(roi_bounds)
+                recipe_roi = vision.detector_roi(recipe, prepared) if recipe is not None else None
+                if recipe_roi is not None:
+                    # A version trained with an ROI also limits the kept boxes (intersection).
+                    region = [max(region[0], (recipe_roi[0] + offset[0]) * scale_x),
+                              max(region[1], (recipe_roi[1] + offset[1]) * scale_y),
+                              min(region[2], (recipe_roi[2] + offset[0]) * scale_x),
+                              min(region[3], (recipe_roi[3] + offset[1]) * scale_y)]
+                left, top, right, bottom = region
                 objects = []
                 for index, detection in enumerate(prediction['detections']):
                     confidence = float(detection['confidence'])
@@ -425,6 +434,8 @@ class PipelineExecutor:
                     raise ValueError(f'每張影格最多支援 {MAX_OBJECTS} 個物件；請調整偵測條件')
                 payload['objects'] = objects
                 payload['outputs'][identifier] = {'detections': copy.deepcopy(objects)}
+                if recipe_roi is not None:
+                    payload['outputs'][identifier]['roi_bbox'] = region
                 for rule in rule_nodes:
                     if rule.data.kind == 'detection_decision':
                         quality = vision.apply_quality({'detections': objects}, rule)

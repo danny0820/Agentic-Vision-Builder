@@ -147,6 +147,15 @@ function RealtimePanel({
   const stale = Boolean(
     display && (!active || now - display.receivedAt > 3000),
   );
+  // While running, show the backend's MJPEG stream (every processed frame);
+  // afterwards, or if the stream cannot load, keep the last polled frame.
+  const [streamFailed, setStreamFailed] = useState<string | null>(null);
+  const streamUrl =
+    session?.status === 'running' &&
+    display?.preview.sessionId === session.id &&
+    streamFailed !== session.id
+      ? `/api/realtime/sessions/${session.id}/stream`
+      : null;
   const eventHistory = session?.event_history ?? [];
   const showResults = Boolean(display || eventHistory.length);
   const projectId = project?.id;
@@ -856,7 +865,10 @@ function RealtimePanel({
             <>
               {/* eslint-disable-next-line next/no-img-element -- Exact backend JPEG is tied to the displayed inference frame, never optimized or cached. */}
               <img
-                src={display.url}
+                src={streamUrl ?? display.url}
+                onError={() => {
+                  if (streamUrl && session) setStreamFailed(session.id);
+                }}
                 alt={`檢測影格 ${display.payload.frame.frame_id}，包含產品框、追蹤編號及分類結果`}
               />
               <div className={`cf-frame-caption ${stale ? 'stale' : ''}`}>

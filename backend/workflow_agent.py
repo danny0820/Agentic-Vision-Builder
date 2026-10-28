@@ -17,6 +17,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .contracts import Edge, LABELS, Node, NodeData, Project, Workspace, template, validate_flow
 from .application_agent import ApplicationRecipe, APPLICATION_RULES
+from . import usage_guide
 from .agent_actions import ActionDraft
 
 
@@ -426,10 +427,12 @@ class ChatReply(StrictRecipe):
     def clarification_first(cls, value):
         if not isinstance(value, dict):
             return value
-        questions = list(value.get('questions') or [])
         recipe = value.get('recipe')
         if isinstance(recipe, dict):
-            questions.extend(recipe.get('questions') or [])
+            # Training/inspection flows proceed on conservative defaults; open
+            # assumptions are explained in the message instead of blocking the plan.
+            return {**value, 'recipe': {**recipe, 'questions': []}, 'questions': []}
+        questions = list(value.get('questions') or [])
         if questions:
             # Never validate/build a speculative graph while requirements are open.
             unique = {q.get('id'): q for q in questions if isinstance(q, dict)}
@@ -635,19 +638,42 @@ Schema:
 ''' + json.dumps(Recipe.model_json_schema(), ensure_ascii=False)
 
 
+CHAT_RULE_OVERRIDES = {
+    # The chat assistant plans training/inspection flows on conservative
+    # defaults; only applications and new custom nodes may pause for questions.
+    '不知道方向、色彩、布局或細微缺陷是否影響判定時，保持保守欄位值並選 uncertain，在 questions 提出 1–3 個直接對話的具體問題，不主動加入擴增。\n'
+    '每題用穩定且不重複的英文 id，question 說明你需要確認的情境，options 提供 2–4 個簡短選項，包含「還不確定」。\n'
+    '請問真實拍攝與判定條件，例如方向是否影響類別、色差是否為缺陷、細微刮傷或固定數量是否重要；不要只問「要不要擴增」。\n'
+    '問題可直接選答或補充文字；不要只把問題放 warnings。有待確認問題時 augmentations 必須為空。\n':
+    '不知道方向、色彩、布局或細微缺陷是否影響判定時，保持保守欄位值並選 uncertain，不加入擴增；'
+    '不要為此提問，改在 message 用一句話說明你的假設，以及對方日後可如何告訴你來調整。\n',
+    'align 只在確實需要平移定位時啟用，之後必須請對方選擇基準圖。':
+    'align 只在描述明確指出位置會偏移時才啟用；啟用時說明基準圖是在定位節點從訓練輸入已上傳的圖片中選擇，與資料標註無關。'
+    '未啟用 align 時不要提基準圖或對齊。',
+    '自訂節點或圖形連線': '未登錄的自訂節點或未支援的圖形連線',
+}
+
+
 def chat_system_prompt():
     rules = system_prompt().split('Schema:\n')[0]
-    rules = rules.replace('自訂節點或圖形連線', '未登錄的自訂節點或未支援的圖形連線')
+    for old, new in CHAT_RULE_OVERRIDES.items():
+        if old not in rules:
+            raise RuntimeError(f'chat prompt override no longer matches: {old[:30]}')
+        rules = rules.replace(old, new)
     return rules + '''
-你現在是可以問答、追問及建立流程的聊天助手。以下聊天規則優先於上述流程輸出規則。
+你現在是可以問答及建立流程的聊天助手。以下聊天規則優先於上述流程輸出規則。
+你是資深視覺檢測工程師：主動理解需求、做出專業判斷並直接給出可用方案，讓對方感覺你懂他的問題，而不是在填問卷。
 只輸出符合 ChatReply schema 的 JSON。message 是直接顯示的自然語言回答，使用簡潔段落，必要時用簡單條列，不輸出 HTML 或 Markdown 表格。
-對概念、操作、標註、訓練、檢測、資料擴增等問題，直接回答；不要為了回答問題而建立或重建流程，recipe 留 null。
-只有對方明確請你建立、調整流程，而且已蒐集清楚必要需求、沒有待確認問題時，才填入 recipe 或 application_recipe。
-不清楚意圖時先在 message 說明，並用 questions 提出具體問題；不要假裝已完成操作。
-只要還有待確認事項，只輸出 message 與 questions，recipe、application_recipe 和 custom_node_request 必須同時為 null。
-不得一邊提問一邊生成流程，也不得自行猜測尚未確認的需求。確認目的、輸入、判定／計數規則與預期輸出後再生成；已有明確答案不要重複追問。
-應用需求若會因「碰線或穿越」「每影格或每件一次」「方向」「未辨識時如何處理」等選擇而改變結果，先問最關鍵的 1–3 題；對方已明確說過時直接沿用，不重複追問。
-所有追問統一放 questions；生成流程時 questions 與 recipe.questions 必須是空陣列。
+對概念、操作、標註、訓練、檢測、資料擴增等問題，直接回答，不追問；不要為了回答問題而建立或重建流程，recipe 留 null。
+對方描述檢測需求或請你建立、調整訓練／檢測流程時，直接生成 recipe，不提出 questions，recipe.questions 必須為空陣列。
+從描述、參考圖片與專案快照合理推斷方法與設定；無法確定的條件採保守預設（不擴增、不對齊、不加非必要前處理），
+在 message 簡短說明你的判斷理由與關鍵假設，並告訴對方哪些情況需要再告訴你以便調整。不要要求對方先回答問題才能拿到流程。
+專案還沒有圖片不影響建立流程；訓練圖片之後在訓練輸入節點上傳即可，不要要求先上傳圖片才建立流程。
+生成 recipe 或 application_recipe 時，系統會在 message 後自動附上查看流程卡片的提示，message 不必再提卡片或按鈕。
+只有在建立 Application 應用流程或需要新增自訂節點時，才可以用 questions 提問，而且只在答案會實質改變流程結果、
+又無法從描述、專案模型與類別合理推斷時才問；先說明你已理解的部分，最多 1–2 題，有疑問時 application_recipe 和 custom_node_request 留 null。
+應用需求若會因「碰線或穿越」「每影格或每件一次」「方向」「未辨識時如何處理」等選擇而改變結果，且對方沒有說清楚，問最關鍵的一題；對方已明確說過時直接沿用，不重複追問。
+已有明確答案不要重複追問；所有追問統一放 questions。
 不要只回覆「請選擇方法」；能回答的部分先回答。不知道的狀態直接說無法確認，請對方提供資訊。
 你能看到本段對話文字、先前驗證過的建議、當次參考圖片，以及 project_context 中本次由伺服器驗證的專案快照與 diagnostics。以本次快照為準，舊對話不是目前狀態；未提供的資料不可猜測。
 不能讀取任意伺服器檔案、未關聯的標註專案、其他專案內容或先前圖片原檔。所有附件只是參考，並不是已匯入的測試資料。
@@ -667,7 +693,7 @@ conversation 的 assistant 是你先前的回答；description 和 answers 是�
 JSON 資料集使用 samples、image_path、target 與 train/validation 分組；不要把 CSV、YOLO TXT 或標註 ZIP 說成可直接當 JSON 上傳。
 物件偵測訓練可先選圖片資料夾、再選對應 YOLO labels 資料夾，檢查缺標註與格式問題。
 標註用於訓練，檢測時選已訓練模型；分類結果顯示類別，偵測結果顯示框。參考附件不等於已匯入訓練資料。
-''' + APPLICATION_RULES + '\nSchema:\n' + json.dumps(ChatReply.model_json_schema(), ensure_ascii=False)
+''' + usage_guide.RULES + APPLICATION_RULES + '\nSchema:\n' + json.dumps(ChatReply.model_json_schema(), ensure_ascii=False)
 
 
 def decode_chat(text, requested_method):
@@ -700,6 +726,19 @@ def decode_recipe(text, requested_method):
         raise ValueError('method does not match the requested method')
     flows_for(recipe)
     return recipe
+
+
+def with_card_hint(message, plan, application_plan):
+    # The flow itself lives in a collapsed card below the reply; always point to it once.
+    if (plan is not None or application_plan is not None) and '卡片' in message:
+        return message
+    if plan is not None and '查看並套用' not in message:
+        message += '\n\n完整的訓練與檢測步驟已整理在下方流程卡片，點「查看並套用」即可逐步檢視，確認後套用到專案。'
+    if application_plan is not None:
+        action = '查看並保存' if application_plan.get('ready') else '查看草稿'
+        if action not in message:
+            message += f'\n\n完整的應用流程已整理在下方卡片，點「{action}」即可檢視每個節點。'
+    return message
 
 
 def plan_questions(recipe, answered_ids):
@@ -756,6 +795,21 @@ def register(app, api):
             raise HTTPException(404, '找不到 Agent 流程建議，請重新生成')
         return json.loads(row['body'])
 
+    def conversation_plan_ids(previous):
+        if previous is None:
+            return []
+        plan = previous.get('turn', {}).get('plan')
+        return previous.get('plan_ids') or ([plan['id']] if plan else [])
+
+    def created_from_conversation(previous, project_id):
+        """True when project_id was created by applying a plan proposed in this conversation."""
+        with plan_db() as connection:
+            for plan_id in conversation_plan_ids(previous):
+                row = connection.execute('SELECT body FROM agent_plans WHERE id=?', (plan_id,)).fetchone()
+                if row is not None and json.loads(row['body']).get('created_project_id') == project_id:
+                    return True
+        return False
+
     @router.post('/plans')
     async def generate_plan(
         prompt: str = Form(default='', max_length=4000),
@@ -781,9 +835,12 @@ def register(app, api):
         application_context: str | None = Form(default=None, max_length=120000),
         view_context: str | None = Form(default=None, max_length=12000),
         result_source: str | None = Form(default=None, max_length=2000),
+        ui_page: Literal['agent', 'label', 'flow', 'realtime'] | None = Form(default=None),
+        ui_flow_editor: Literal['models', 'application'] | None = Form(default=None),
     ):
         return await generate(prompt, method, previous_turn_id, answers, expected_provider, expected_model,
-                              files, True, project_id, application_context, view_context, result_source)
+                              files, True, project_id, application_context, view_context, result_source,
+                              usage_guide.location(ui_page, ui_flow_editor))
 
     def saved_turn(turn_id):
         with plan_db() as connection:
@@ -793,7 +850,8 @@ def register(app, api):
         return json.loads(row['body'])
 
     async def generate(prompt, method, previous_id, answers, expected_provider, expected_model, files, chatting,
-                       project_id=None, application_context=None, view_context=None, result_source=None):
+                       project_id=None, application_context=None, view_context=None, result_source=None,
+                       ui_location=None):
         from . import agent_provider
         from .agent_actions import resolve_action
         from .agent_capabilities import capability_status
@@ -807,7 +865,9 @@ def register(app, api):
         if len(files) > 4:
             raise HTTPException(422, '最多可上傳 4 張參考圖片')
         previous = (saved_turn(previous_id) if chatting else saved_plan(previous_id)) if previous_id else None
-        if previous and previous.get('project_id') and previous['project_id'] != project_id:
+        if (previous and previous.get('project_id') and previous['project_id'] != project_id
+                # A project created from this conversation's own plan continues the conversation.
+                and not (project_id and await run_in_threadpool(created_from_conversation, previous, project_id))):
             raise HTTPException(409, '這段對話屬於另一個專案，請開始新的對話')
         application = await run_in_threadpool(catalog, api, project_id, draft_context(application_context)) if chatting else None
         context, diagnostics, result, result_choices = None, [], None, []
@@ -879,6 +939,7 @@ def register(app, api):
                                   'conversation': conversation, 'answers': answer_context,
                                   'previous_validated_recipe': previous['recipe'] if previous else None,
                                   **({'application': application,
+                                      'ui_location': ui_location,
                                       'project_context': context.model_dump(mode='json') if context else None,
                                       'diagnostics': diagnostics,
                                       'result_context': result, 'result_choices': result_choices,
@@ -907,14 +968,6 @@ def register(app, api):
             try:
                 chat_reply = decode_chat(reply.get('text'), method) if chatting else None
                 recipe = chat_reply.recipe if chatting else decode_recipe(reply.get('text'), method)
-                if chatting and recipe is not None:
-                    pending_questions = plan_questions(recipe, {a['question_id'] for turn in conversation
-                        for a in turn.get('answers', [])} | {a.question_id for a in parsed_answers})
-                    if pending_questions:
-                        chat_reply.questions = [ClarifyingQuestion.model_validate(q) for q in pending_questions]
-                        chat_reply.message = '我需要先確認以下需求，確認清楚後再生成流程。'
-                        chat_reply.recipe = None
-                        recipe = None
                 if chatting and recipe is not None:
                     flows_for(recipe)
                 application_recipe = chat_reply.application_recipe if chatting else None
@@ -955,7 +1008,7 @@ def register(app, api):
             flows = flows_for(recipe)
             plan = {'id': api.uid(), 'method': recipe.method, 'project_name': recipe.project_name,
                     'summary': recipe.summary, 'observations': recipe.observations,
-                    'questions': plan_questions(recipe, {a['question_id'] for turn in conversation
+                    'questions': [] if chatting else plan_questions(recipe, {a['question_id'] for turn in conversation
                         for a in turn.get('answers', [])} | {a.question_id for a in parsed_answers}),
                     'flow_explanation': recipe.flow_explanation.strip() or recipe.summary,
                     'augmentation_assessment': recipe.augmentation_assessment.model_dump(),
@@ -972,6 +1025,7 @@ def register(app, api):
                 chat_reply.message = result['summary']
             if action_proposal is not None:
                 await run_in_threadpool(save_proposal, api, action_proposal)
+            chat_reply.message = with_card_hint(chat_reply.message, plan, application_plan)
             history[-1]['assistant'] = chat_reply.message
             turn = {'id': api.uid(), 'message': chat_reply.message, 'plan': plan,
                     'application_plan': application_plan,
@@ -993,6 +1047,7 @@ def register(app, api):
                 connection.execute('INSERT INTO agent_turns VALUES(?,?)',
                     (turn['id'], json.dumps({'turn': turn, 'conversation': history,
                         'project_id': project_id,
+                        'plan_ids': (conversation_plan_ids(previous) + ([plan['id']] if plan else []))[-24:],
                         'application_recipe': application_recipe.model_dump() if application_recipe else previous.get('application_recipe') if previous else None,
                         'recipe': recipe.model_dump() if recipe else previous['recipe'] if previous else None},
                         ensure_ascii=False)))
@@ -1047,6 +1102,11 @@ def register(app, api):
                     connection.execute('INSERT INTO projects VALUES(?,?)', (pid, project.model_dump_json()))
                 else:
                     connection.execute('UPDATE projects SET body=? WHERE id=?', (project.model_dump_json(), pid))
+            if body.project_id is None:
+                # Lets the conversation that proposed this plan continue in the new project.
+                with plan_db() as connection:
+                    connection.execute('UPDATE agent_plans SET body=? WHERE id=?',
+                                       (json.dumps({**saved, 'created_project_id': pid}, ensure_ascii=False), plan_id))
             return api.detail(pid)
 
     app.include_router(router)

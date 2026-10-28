@@ -94,6 +94,42 @@ const examples: {
   },
 ];
 
+type Example = (typeof examples)[number];
+const ask = (label: string, title: string, prompt = title): Example => ({
+  label,
+  title,
+  prompt,
+});
+// The floating window offers help for the page the user is working on.
+const pageExamples: Record<string, Example[]> = {
+  models: [
+    ask('問', '怎麼在畫布加入、連接和設定節點？'),
+    ask('問', '物件偵測要怎麼上傳訓練資料並開始訓練？'),
+    ask(
+      '建',
+      '幫我建立物件偵測訓練流程',
+      '請幫我建立一個物件偵測的訓練與檢測流程，依目前專案的狀況選擇合適設定。',
+    ),
+  ],
+  application: [
+    ask('問', '怎麼設定檢測 ROI 和計數線？'),
+    ask('問', '怎麼建立並測試自訂 Python 節點？'),
+    ask(
+      '建',
+      '幫我建立計數良品與不良品的應用流程',
+      '請用目前專案的檢測版本建立應用流程：偵測產品、追蹤，並在產品碰到計數線時累計良品與不良品數量。缺少的條件請先告訴我。',
+    ),
+  ],
+  realtime: [
+    ask('問', '怎麼用影片或相機開始檢測？'),
+    ask('問', '右側的節點指標和產品清單代表什麼？'),
+  ],
+  label: [
+    ask('問', '怎麼建立資料集並框選物件？'),
+    ask('問', '標註完要怎麼拿去訓練模型？'),
+  ],
+};
+
 function nodeSettings(
   data: Flow['nodes'][number]['data'],
   preserveSettings: boolean,
@@ -353,7 +389,16 @@ export default function AgentWorkbench({
     apply,
     applyApplication,
     generate: send,
+    viewContext,
   } = useAgentConversation();
+  const compactExamples = [
+    ...(pageExamples[
+      viewContext.page === 'flow'
+        ? (viewContext.flow_editor ?? 'models')
+        : viewContext.page
+    ] ?? []),
+    examples[0],
+  ];
   const composer = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const chatLog = useRef<HTMLDivElement>(null);
@@ -555,21 +600,23 @@ export default function AgentWorkbench({
                   </h2>
                 </div>
                 <div className="agent-suggestion-grid">
-                  {(panels ? examples.slice(0, 3) : examples).map((example) => (
-                    <button
-                      key={example.label}
-                      className="agent-suggestion"
-                      type="button"
-                      disabled={busy || !configured}
-                      onClick={() => void generate(undefined, example.prompt)}
-                    >
-                      <span className="agent-suggestion-badge">
-                        {example.label}
-                      </span>
-                      <span>{example.title}</span>
-                      <ArrowRight size={19} aria-hidden />
-                    </button>
-                  ))}
+                  {(panels ? examples.slice(0, 3) : compactExamples).map(
+                    (example) => (
+                      <button
+                        key={example.title}
+                        className="agent-suggestion"
+                        type="button"
+                        disabled={busy || !configured}
+                        onClick={() => void generate(undefined, example.prompt)}
+                      >
+                        <span className="agent-suggestion-badge">
+                          {example.label}
+                        </span>
+                        <span>{example.title}</span>
+                        <ArrowRight size={19} aria-hidden />
+                      </button>
+                    ),
+                  )}
                 </div>
                 {panels && (
                   <details className="agent-more-examples">
@@ -950,7 +997,9 @@ export default function AgentWorkbench({
                           ? '回答上方問題，或直接輸入…'
                           : messages.length
                             ? '繼續對話…'
-                            : '描述你想檢測什麼…'
+                            : panels
+                              ? '描述你想檢測什麼…'
+                              : '問這一頁怎麼操作，或請我幫你建立…'
                 }
                 rows={2}
                 maxLength={4000}

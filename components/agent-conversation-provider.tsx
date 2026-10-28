@@ -49,15 +49,31 @@ export type ChatMessage = {
   capabilities?: AgentCapabilities;
 };
 const ProjectScope = createContext('none');
+// A project created by applying a plan continues the conversation it came from:
+// new scope -> scope whose state it starts from (copy on first write).
+const ScopeOrigins = createContext<{ current: Record<string, string> }>({
+  current: {},
+});
 function useScopedState<T>(initial: T): [T, Dispatch<SetStateAction<T>>] {
   const key = useContext(ProjectScope);
+  const origins = useContext(ScopeOrigins);
   const [seed] = useState(initial);
   const [states, setStates] = useState<Record<string, T>>({});
-  const value = Object.hasOwn(states, key) ? states[key] : seed;
+  const read = useCallback(
+    (current: Record<string, T>) => {
+      if (Object.hasOwn(current, key)) return current[key];
+      const origin = origins.current[key];
+      return origin !== undefined && Object.hasOwn(current, origin)
+        ? current[origin]
+        : seed;
+    },
+    [key, origins, seed],
+  );
+  const value = read(states);
   const setValue: Dispatch<SetStateAction<T>> = useCallback(
     (next) => {
       setStates((current) => {
-        const previous = Object.hasOwn(current, key) ? current[key] : seed;
+        const previous = read(current);
         return {
           ...current,
           [key]:
@@ -67,7 +83,7 @@ function useScopedState<T>(initial: T): [T, Dispatch<SetStateAction<T>>] {
         };
       });
     },
-    [key, seed],
+    [key, read],
   );
   return [value, setValue];
 }
@@ -80,7 +96,13 @@ type ProviderProps = {
   disabled: boolean;
   applicationDraft?: ApplicationDraft | null;
   viewContext: AgentViewContext;
-  onApply: (plan: AgentPlan, target: Target, name: string) => Promise<void>;
+  /** Calls adopt(projectId) before switching to a project created by the plan. */
+  onApply: (
+    plan: AgentPlan,
+    target: Target,
+    name: string,
+    adopt: (projectId: string) => void,
+  ) => Promise<void>;
   onApplyApplication: (plan: AgentApplicationPlan) => Promise<void>;
 };
 function useController({
@@ -92,6 +114,8 @@ function useController({
   onApplyApplication,
 }: ProviderProps) {
   const tasks = useAgentTasks(project?.id ?? null);
+  const scope = useContext(ProjectScope);
+  const origins = useContext(ScopeOrigins);
   const [config, setConfig] = useState<AgentConfig | null>(null);
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [configError, setConfigError] = useState('');
@@ -275,6 +299,10 @@ function useController({
       const body = new FormData();
       body.append('prompt', message.trim());
       body.append('method', method);
+      // The page the user is looking at, so usage questions get page-specific steps.
+      body.append('ui_page', viewContext.page);
+      if (viewContext.flow_editor)
+        body.append('ui_flow_editor', viewContext.flow_editor);
       if (project) body.append('view_context', JSON.stringify(viewContext));
       if (resultSource)
         body.append('result_source', JSON.stringify(resultSource));
@@ -446,7 +474,9 @@ function useController({
     setApplyPhase('applying_plan');
     const epoch = operationEpoch.current;
     try {
-      await onApply(plan, actualTarget, name.trim());
+      await onApply(plan, actualTarget, name.trim(), (projectId) => {
+        if (projectId !== scope) origins.current[projectId] = scope;
+      });
       setApplied('流程已套用');
       setPreviewOpen(false);
     } catch (reason) {
@@ -566,10 +596,13 @@ function ConversationController(props: ProviderProps) {
   );
 }
 export function AgentConversationProvider(props: ProviderProps) {
+  const origins = useRef<Record<string, string>>({});
   return (
-    <ProjectScope.Provider value={props.project?.id ?? 'none'}>
-      <ConversationController {...props} />
-    </ProjectScope.Provider>
+    <ScopeOrigins.Provider value={origins}>
+      <ProjectScope.Provider value={props.project?.id ?? 'none'}>
+        <ConversationController {...props} />
+      </ProjectScope.Provider>
+    </ScopeOrigins.Provider>
   );
 }
 export function useAgentConversation() {

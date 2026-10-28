@@ -4,12 +4,15 @@ import hashlib
 import os
 from pathlib import Path
 import threading
+import weakref
 
 from .training_data import resize_roi
 from . import gpu_selection
 
 MODELS = {}
 MODEL_LOCK = threading.RLock()
+# Modules whose every parameter/buffer was verified on a device (module -> torch.device).
+_VERIFIED = weakref.WeakKeyDictionary()
 
 
 def _model_path(kind, model_path=None):
@@ -89,11 +92,19 @@ def _require_model_device(model, device):
     expected = torch.device(device)
 
     def check_module(module):
-        if not isinstance(module, torch.nn.Module) or any(
-                tensor.device != expected
-                for tensors in (module.parameters(), module.buffers())
-                for tensor in tensors):
+        if not isinstance(module, torch.nn.Module):
             raise NotReady(f'快取模型未位於指定 GPU {device}，請重新載入模型')
+        # Scan every tensor once per module and device; later frames re-check one
+        # parameter (a device move relocates all of them), keeping per-frame cost low.
+        if _VERIFIED.get(module) == expected:
+            first = next(module.parameters(), None)
+            if first is None or first.device == expected:
+                return
+        if any(tensor.device != expected
+               for tensors in (module.parameters(), module.buffers())
+               for tensor in tensors):
+            raise NotReady(f'快取模型未位於指定 GPU {device}，請重新載入模型')
+        _VERIFIED[module] = expected
 
     declared = getattr(model, 'device', None)
     if declared is not None and torch.device(declared) != expected:
@@ -155,11 +166,11 @@ def predict(kind, image, size, model_path=None, device=None, iou=.7, *, loaded_m
         raise NotReady('偵測模型未回傳方框資料')
     if result.boxes.data.device.type != 'cuda':
         raise NotReady('偵測推論未在 CUDA GPU 執行')
-    detections = []
-    for box in result.boxes:
-        x1, y1, x2, y2 = (float(v) for v in box.xyxy[0].cpu().numpy())
-        detections.append({
-            'bbox': [x1 * width / size, y1 * height / size, x2 * width / size, y2 * height / size],
-            'name': str(result.names[int(box.cls.item())]), 'confidence': float(box.conf.item()),
-        })
-    return {'detections': detections}
+    import torch
+    boxes = result.boxes
+    # One device-to-host copy for all boxes instead of several per box.
+    rows = torch.cat([boxes.xyxy, boxes.conf[:, None], boxes.cls[:, None]], 1).cpu().tolist()
+    return {'detections': [{
+        'bbox': [x1 * width / size, y1 * height / size, x2 * width / size, y2 * height / size],
+        'name': str(result.names[int(cls)]), 'confidence': float(conf),
+    } for x1, y1, x2, y2, conf, cls in rows]}

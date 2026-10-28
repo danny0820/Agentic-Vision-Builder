@@ -346,9 +346,10 @@ def execute_training(jid,samples):
                     raise InterruptedError('已取消')
                 img = cv2.imread(str(store.path(source_files[src['id']])))
                 job.update(current_image_id=src['id'],current_image_name=src['name'])
+                # Detectors train on the full frame, like inference; the ROI only filters detections.
                 prepared = prepare_image(training_project,img,golden,
                     on_node=lambda node,preview,trace:capture_node(job,directory,src['id'],node,preview,trace),
-                    on_node_start=lambda node:begin_node(job,node))
+                    on_node_start=lambda node:begin_node(job,node),full_frame=job['method']=='detector')
                 feature = next((n for n in training_project.workflow.nodes if n.data.kind=='train_patchcore'),None)
                 if feature:
                     begin_node(job,feature)

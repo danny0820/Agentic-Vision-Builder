@@ -542,8 +542,11 @@ function Studio() {
     plan: AgentPlan,
     target: 'new' | 'current',
     name: string,
+    adopt: (projectId: string) => void,
   ) {
     if (actionLock.current || busy) throw Error('請等待目前操作完成');
+    // From the floating window, stay in the workspace and show the applied flow.
+    const fromWorkspace = tab !== 'agent';
     if (target === 'current' && (!project || running))
       throw Error('請先選擇專案，並等待目前工作完成');
     actionLock.current = true;
@@ -559,6 +562,7 @@ function Studio() {
             : { name: name.trim() || plan.project_name },
         ),
       );
+      adopt(next.id);
       accept(next);
       projectRef.current = next;
       setProjects((items) => [
@@ -588,8 +592,14 @@ function Studio() {
       );
       setError('');
       setMessage('Agent 已準備好流程');
-      setAgentPanel({ projectId: next.id, id: 'project' });
-      setTab('agent');
+      if (fromWorkspace) {
+        setFlowEditor('models');
+        setTab('flow');
+        setAgentOpen(true);
+      } else {
+        setAgentPanel({ projectId: next.id, id: 'project' });
+        setTab('agent');
+      }
       void refreshResources(next.id).catch((reason: unknown) =>
         setError(reason instanceof Error ? reason.message : String(reason)),
       );

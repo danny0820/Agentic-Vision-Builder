@@ -63,8 +63,28 @@ def process_image(image, data):
     raise ValueError('不支援此影像處理節點')
 
 
-def prepare_image(project, image, golden=None, on_node=None, on_node_start=None):
-    """Same native-resolution ROI recipe for training and inference."""
+def detector_roi(project, image):
+    """Pixel bounds of a detector recipe's ROI on ``image`` (aligned frame), or None.
+
+    Object detectors always see the full frame; the ROI only selects which
+    detections are kept and shown (boxes lying entirely inside it).
+    """
+    if not any(node.data.kind == 'crop' for node in project.workflow.nodes):
+        return None
+    return list(bounds(project.roi, image))
+
+
+def inside(box, region):
+    return (region is None or (box[0] >= region[0] and box[1] >= region[1]
+                               and box[2] <= region[2] and box[3] <= region[3]))
+
+
+def prepare_image(project, image, golden=None, on_node=None, on_node_start=None, *, full_frame=False):
+    """Same native-resolution ROI recipe for training and inference.
+
+    ``full_frame`` (object detectors) keeps the whole image at the ROI node; the
+    caller filters detections with ``detector_roi`` instead of cropping.
+    """
     if image is None:
         raise ValueError('無法讀取圖片')
     current = image.copy()
@@ -79,7 +99,9 @@ def prepare_image(project, image, golden=None, on_node=None, on_node_start=None)
         if node.data.kind == 'align':
             current, shift, match = align_image(project, current, golden, node.data.match_threshold)
             extra = {'match_score':match,'translation':list(shift)}
-        if node.data.kind == 'crop':
+        if node.data.kind == 'crop' and full_frame:
+            extra = {'roi_filter': list(bounds(project.roi, current))}
+        elif node.data.kind == 'crop':
             current, offset = crop(current, project.roi)
         if node.data.kind in IMAGE_PROCESSING_KINDS:
             current = process_image(current, node.data)
@@ -152,6 +174,8 @@ def run_image(project: Project, golden, image, target_id=None, on_node=None, mod
     score, image_score = None, None
     value, traces = {}, []
     offset, shift, scale = (0,0), (0,0), (1.,1.)
+    # Object detectors run on the full frame; their ROI filters detections instead of cropping.
+    full_frame, roi_filter = project.method == 'detector', None
     heat_max = (model_resource or {}).get('heat_max', max(project.pixel_threshold*2, 1.))
     for node in order:
         if on_node_start:
@@ -164,6 +188,9 @@ def run_image(project: Project, golden, image, target_id=None, on_node=None, mod
         elif kind == 'align':
             current, shift, match = align_image(project,current,golden,node.data.match_threshold)
             extra = {'match_score':match, 'translation':list(shift)}
+        elif kind == 'crop' and full_frame:
+            roi_filter = list(bounds(project.roi, current))
+            extra = {'roi_filter': roi_filter}
         elif kind == 'crop':
             current, offset = crop(current,project.roi)
             if reference is not None:
@@ -210,9 +237,15 @@ def run_image(project: Project, golden, image, target_id=None, on_node=None, mod
             from .supervised import predict
             value = predict(kind,current,current.shape[1],model_path=model_resource['model_path'],device=model_resource['config'].get('device'),iou=node.data.iou)
             if kind == 'detector':
+                kept = []
                 for item in value['detections']:
                     x,y,x2,y2 = item['bbox']
-                    item['original_bbox'] = [x*scale[0]+offset[0]+shift[0],y*scale[1]+offset[1]+shift[1],x2*scale[0]+offset[0]+shift[0],y2*scale[1]+offset[1]+shift[1]]
+                    aligned = [x*scale[0]+offset[0],y*scale[1]+offset[1],x2*scale[0]+offset[0],y2*scale[1]+offset[1]]
+                    if not inside(aligned, roi_filter):
+                        continue
+                    item['original_bbox'] = [aligned[0]+shift[0],aligned[1]+shift[1],aligned[2]+shift[0],aligned[3]+shift[1]]
+                    kept.append(item)
+                value['detections'] = kept
                 value['raw_detections'] = [dict(item) for item in value['detections']]
             output_type = 'detections' if kind == 'detector' else 'classification'
         elif kind in ('detection_filter','detection_decision','classification_decision'):
@@ -228,6 +261,9 @@ def run_image(project: Project, golden, image, target_id=None, on_node=None, mod
                 _,overlay,_ = render(score,current,project.pixel_threshold,project.min_area,image_score,project.threshold,heat_max)
             else:
                 overlay = cv2.applyColorMap((np.clip(score/max(heat_max,1e-12),0,1)*255).astype(np.uint8),cv2.COLORMAP_TURBO)
+        if roi_filter is not None:
+            left, top, right, bottom = (round(v/scale[i % 2]) for i, v in enumerate(roi_filter))
+            cv2.rectangle(overlay,(left,top),(right-1,bottom-1),(40,190,255),2)
         for item in value.get('detections',[]):
             x,y,x2,y2 = map(int,item['bbox'])
             cv2.rectangle(overlay,(x,y),(x2,y2),(0,190,255),2)
@@ -238,4 +274,6 @@ def run_image(project: Project, golden, image, target_id=None, on_node=None, mod
         if on_node:
             on_node(node,None if output_type=='memory_bank' else overlay,trace)
     x,y = offset[0]+shift[0],offset[1]+shift[1]
-    return score,current,{'offset':[x,y],'scale':list(scale),'roi_bounds':[x,y,x+roi_image.shape[1],y+roi_image.shape[0]],'traces':traces,'output':value,'overlay_image':overlay}
+    roi_bounds = ([roi_filter[0]+shift[0],roi_filter[1]+shift[1],roi_filter[2]+shift[0],roi_filter[3]+shift[1]]
+                  if roi_filter is not None else [x,y,x+roi_image.shape[1],y+roi_image.shape[0]])
+    return score,current,{'offset':[x,y],'scale':list(scale),'roi_bounds':roi_bounds,'traces':traces,'output':value,'overlay_image':overlay}

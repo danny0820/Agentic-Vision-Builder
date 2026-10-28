@@ -13,7 +13,7 @@ from typing import Literal
 import cv2
 import psutil
 from fastapi import APIRouter, File, HTTPException, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -25,6 +25,9 @@ api = None
 ACTIVE = {'starting', 'running', 'stopping'}
 _runtimes = {}
 _frames = {}
+# Latest (frame_id, jpeg) per session for the live MJPEG stream; replaced atomically.
+_latest = {}
+_frame_ready = threading.Condition()
 MAX_HISTORY = 30
 MAX_EVENT_HISTORY_BYTES = 256 * 1024
 VIDEO_EXTENSIONS = {'.mp4', '.avi', '.mov', '.mkv', '.webm'}
@@ -274,21 +277,44 @@ def _prune():
                 if not saved.get('agent_task_id'):
                     connection.execute('DELETE FROM realtime_sessions WHERE id=?', (row['id'],))
                 _frames.pop(row['id'], None)
+                _latest.pop(row['id'], None)
+
+
+OVERLAY_PASS = (70, 210, 120)
+OVERLAY_REJECT = (60, 60, 230)
+# Decision labels or routes that mark an object as failing inspection (drawn red).
+REJECT_DECISIONS = {'NG', 'FAIL', 'REJECT', 'DEFECT', 'REVIEW', '不良', '不良品', '異常', '瑕疵'}
+
+
+def _rejected(obj):
+    if obj.get('pass') is False:
+        return True
+    return any(isinstance(obj.get(key), str) and obj[key].strip().upper() in REJECT_DECISIONS
+               for key in ('route', 'decision_label'))
 
 
 def _overlay(image, payload, flow):
     canvas = image.copy()
     for obj in payload['objects']:
         left, top, right, bottom = [round(value) for value in obj['bbox']]
-        cv2.rectangle(canvas, (left, top), (right, bottom), (70, 210, 120), 2)
+        color = OVERLAY_REJECT if _rejected(obj) else OVERLAY_PASS
+        cv2.rectangle(canvas, (left, top), (right, bottom), color, 2)
         label = obj.get('decision_label') or obj.get('classification', {}).get('label') or obj.get('label', '')
         text = f'#{obj["track_id"]} {label}' if obj.get('track_id') else str(label)
-        cv2.putText(canvas, text, (left, max(16, top-5)), cv2.FONT_HERSHEY_SIMPLEX, .5, (70, 210, 120), 1, cv2.LINE_AA)
+        cv2.putText(canvas, text, (left, max(16, top-5)), cv2.FONT_HERSHEY_SIMPLEX, .5, color, 1, cv2.LINE_AA)
     height, width = image.shape[:2]
+    # The region detections were actually kept in: the flow's ROI intersected with the version's.
+    effective = next((output['roi_bbox'] for output in payload['outputs'].values()
+                      if isinstance(output, dict) and output.get('roi_bbox')), None)
     for node in flow['nodes']:
         data = node['data']
-        if data['kind'] == 'detection_roi':
-            left, top, right, bottom = detection_roi_bounds(data.get('params', {}), width, height)
+        if data['kind'] == 'detection_roi' or (effective and data['kind'] == 'detector'):
+            if data['kind'] == 'detection_roi' and effective:
+                continue
+            left, top, right, bottom = ([round(value) for value in effective] if effective else
+                                        detection_roi_bounds(data.get('params', {}), width, height))
+            if effective and (left, top, right, bottom) == (0, 0, width, height):
+                continue  # a version ROI covering the whole frame filters nothing
             cv2.rectangle(canvas, (left, top), (right - 1, bottom - 1), (40, 190, 255), 2)
             cv2.putText(canvas, 'Detection ROI', (left + 4, max(16, top - 5)),
                         cv2.FONT_HERSHEY_SIMPLEX, .5, (40, 190, 255), 1, cv2.LINE_AA)
@@ -335,6 +361,9 @@ def _run(identifier, flow, source_path, stop):
             session.update(status='running', error=None)
             _save(session)
         last_input = time.monotonic()
+        # Video files play back on their own timeline, like a camera, instead of as
+        # fast as frames can be processed; slower processing simply never waits.
+        pace = None if session['source']['kind'] == 'camera' else []
         while not stop.is_set():
             try:
                 frame = capture.read()
@@ -346,6 +375,11 @@ def _run(identifier, flow, source_path, stop):
                 session['status'] = 'completed'
                 break
             frame_id, timestamp, image = frame
+            if pace is not None:
+                if not pace:
+                    pace[:] = [time.monotonic(), timestamp]
+                elif stop.wait(max(0., pace[0] + timestamp - pace[1] - time.monotonic())):
+                    break
             last_input = time.monotonic()
             source = session['source']
             source_id = source['index'] if source['kind'] == 'camera' else source['video_id']
@@ -364,6 +398,9 @@ def _run(identifier, flow, source_path, stop):
                 history[frame_id] = jpeg
                 while len(history) > 8:
                     del history[next(iter(history))]
+                _latest[identifier] = (frame_id, jpeg)
+            with _frame_ready:
+                _frame_ready.notify_all()
         if stop.is_set():
             session['status'] = 'stopped'
     except Exception as exc:
@@ -380,6 +417,8 @@ def _run(identifier, flow, source_path, stop):
             _save(session)
             _runtimes.pop(identifier, None)
             _prune()
+        with _frame_ready:
+            _frame_ready.notify_all()
 
 
 class Source(BaseModel):
@@ -523,6 +562,30 @@ def frame_image(identifier, frame_id: int):
         if cached is None:
             raise HTTPException(409, '此影格已更新或預覽已釋放，請重新取得相符的檢測結果')
         return Response(cached, media_type='image/jpeg', headers={'Cache-Control': 'no-store', 'X-Frame-Id': str(frame_id)})
+
+
+@router.get('/api/realtime/sessions/{identifier}/stream')
+def frame_stream(identifier):
+    """MJPEG of every processed frame as soon as it is ready; ends with the session."""
+    with api.lock:
+        _get(identifier)
+
+    def frames():
+        sent = None
+        while True:
+            with _frame_ready:
+                _frame_ready.wait_for(lambda: (_latest.get(identifier) or (None,))[0] != sent
+                                      or identifier not in _runtimes, timeout=1.)
+            latest = _latest.get(identifier)
+            if latest is not None and latest[0] != sent:
+                sent = latest[0]
+                yield (b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ' + str(len(latest[1])).encode()
+                       + b'\r\n\r\n' + latest[1] + b'\r\n')
+            elif identifier not in _runtimes:
+                return
+
+    return StreamingResponse(frames(), media_type='multipart/x-mixed-replace; boundary=frame',
+                             headers={'Cache-Control': 'no-store'})
 
 
 @router.post('/api/projects/{pid}/realtime/videos')
