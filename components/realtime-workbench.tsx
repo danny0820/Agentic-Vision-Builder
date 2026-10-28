@@ -1,8 +1,16 @@
 'use client';
 
-import type { AgentViewContext } from '@/lib/agent';
-
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+} from 'react';
 import {
   Camera,
   Pencil,
@@ -25,6 +33,13 @@ import StudioButton from '@/components/studio-button';
 import AgentActivity from '@/components/agent-activity';
 import { realtimeActivity, type Activity } from '@/lib/agent-activity';
 import type { RealtimePreviewFrame } from '@/components/realtime-preview';
+import {
+  notifyAgentHandoff,
+  registerAgentViewProvider,
+  registerHandoffPreparer,
+  resolveAgentAnchor,
+} from '@/lib/agent-bridge';
+import type { RunView } from '@/lib/agent-run';
 
 export type RealtimeTaskSelection = {
   projectId: string;
@@ -46,6 +61,159 @@ type RealtimeVideo = {
   source?: 'local' | 'upload';
   path?: string;
 };
+
+// ---------------------------------------------------------------------------
+// Agent bridge. Starting a session stays your click (handoff); the Agent only
+// preselects the pipeline and video it suggests, which glow briefly.
+
+type AgentField = 'pipeline' | 'source' | 'video';
+
+type RealtimeAgentSetters = {
+  setPipelines: Dispatch<SetStateAction<Pipeline[]>>;
+  setPipelineId: Dispatch<SetStateAction<string>>;
+  setSourceKind: Dispatch<SetStateAction<'camera' | 'video'>>;
+  setVideos: Dispatch<SetStateAction<RealtimeVideo[]>>;
+  setVideo: Dispatch<SetStateAction<RealtimeVideo | null>>;
+  setAgentFields: Dispatch<SetStateAction<AgentField[]>>;
+};
+
+type RealtimeAgentApi = RealtimeAgentSetters & {
+  project: Project | null;
+  initialized: boolean;
+  active: boolean;
+  busy: boolean;
+  pipelines: Pipeline[];
+  pipelineId: string;
+  sourceKind: 'camera' | 'video';
+  cameraDriver: 'flir' | 'usb';
+  cameraIndex: number;
+  videos: RealtimeVideo[];
+  video: RealtimeVideo | null;
+  session: RealtimeSession | null;
+};
+
+const wait = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function until(check: () => boolean, timeout = 3000) {
+  const deadline = Date.now() + timeout;
+  while (!check()) {
+    if (Date.now() > deadline) return false;
+    await wait(30);
+  }
+  return true;
+}
+
+function useRealtimeAgent(
+  agent: RefObject<RealtimeAgentApi | null>,
+  root: RefObject<HTMLElement | null>,
+) {
+  useEffect(() => {
+    function view(): Partial<RunView> {
+      const state = agent.current;
+      if (!state?.project) return {};
+      // Hidden workbenches only report a running session, to keep requests small.
+      const visible = !!root.current && root.current.offsetParent !== null;
+      if (!visible && !state.active) return {};
+      const pipeline = state.pipelines.find(
+        (item) => item.id === state.pipelineId,
+      );
+      return {
+        realtime: {
+          pipeline: pipeline ? `${pipeline.name} v${pipeline.version}` : null,
+          pipeline_id: pipeline?.id ?? null,
+          pipelines: state.pipelines.length,
+          source: state.sourceKind,
+          ...(state.sourceKind === 'video'
+            ? {
+                video: state.video?.name ?? null,
+                video_id: state.video?.id ?? null,
+                videos: state.videos.length,
+              }
+            : { camera: `${state.cameraDriver}#${state.cameraIndex}` }),
+          ...(state.session
+            ? {
+                session_id: state.session.id,
+                session: state.session.status,
+                processed: state.session.processed_frames,
+              }
+            : {}),
+          ...(visible ? {} : { hidden: true }),
+        },
+      };
+    }
+
+    async function prepareStart(prefill: Record<string, string>) {
+      await until(() => agent.current?.initialized === true, 6000);
+      const state = agent.current;
+      if (!state?.project) return null;
+      const projectId = state.project.id;
+      const edited: AgentField[] = [];
+      // A running session or a pending request locks the controls; only
+      // spotlight the button then.
+      if (!state.active && !state.busy) {
+        const pipelineId = (prefill.pipeline ?? '').trim();
+        if (pipelineId && pipelineId !== state.pipelineId) {
+          let saved = state.pipelines;
+          if (!saved.some((item) => item.id === pipelineId))
+            saved = await api<Pipeline[]>(`/projects/${projectId}/pipelines`)
+              .then((items) => {
+                state.setPipelines(items);
+                return items;
+              })
+              .catch(() => saved);
+          if (saved.some((item) => item.id === pipelineId)) {
+            state.setPipelineId(pipelineId);
+            edited.push('pipeline');
+          }
+        }
+        const videoId = (prefill.video ?? '').trim();
+        if (
+          videoId &&
+          (state.sourceKind !== 'video' || state.video?.id !== videoId)
+        ) {
+          let known = state.videos;
+          if (!known.some((item) => item.id === videoId))
+            known = await api<RealtimeVideo[]>(
+              `/projects/${projectId}/realtime/videos`,
+            )
+              .then((items) => {
+                state.setVideos((current) => [
+                  ...current,
+                  ...items.filter(
+                    (item) => !current.some((entry) => entry.id === item.id),
+                  ),
+                ]);
+                return items;
+              })
+              .catch(() => known);
+          const found = known.find((item) => item.id === videoId);
+          if (found) {
+            if (state.sourceKind !== 'video') edited.push('source');
+            state.setSourceKind('video');
+            state.setVideo(found);
+            edited.push('video');
+          }
+        }
+        if (edited.length) state.setAgentFields(edited);
+      }
+      await until(() => resolveAgentAnchor('realtime.start') !== null, 1200);
+      resolveAgentAnchor('realtime.start')?.scrollIntoView({
+        block: 'nearest',
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          ? 'auto'
+          : 'smooth',
+      });
+      return 'realtime.start';
+    }
+
+    const disposers = [
+      registerAgentViewProvider('realtime', view),
+      registerHandoffPreparer('realtime.start', prepareStart),
+    ];
+    return () => disposers.forEach((dispose) => dispose());
+  }, [agent, root]);
+}
 
 function MetricValues({ values }: { values: Record<string, unknown> }) {
   const items = Object.entries(values).flatMap(([node, value]) =>
@@ -103,7 +271,6 @@ function RealtimePanel({
   onSessionChange,
   onActivityChange,
   onPreviewChange,
-  onContextChange,
   taskSelection,
   onTaskSelectionConsumed,
 }: {
@@ -115,7 +282,6 @@ function RealtimePanel({
   onSessionChange?: (session: RealtimeSession | null) => void;
   onActivityChange?: (projectId: string, activity: Activity | null) => void;
   onPreviewChange?: (preview: RealtimePreviewFrame | null) => void;
-  onContextChange?: (context: Partial<AgentViewContext>) => void;
   taskSelection?: RealtimeTaskSelection | null;
   onTaskSelectionConsumed?: (selection: RealtimeTaskSelection) => void;
 }) {
@@ -141,7 +307,11 @@ function RealtimePanel({
   >(null);
   const [error, setError] = useState('');
   const [now, setNow] = useState(0);
+  // Controls the Agent just preselected for a handoff; they glow briefly.
+  const [agentFields, setAgentFields] = useState<AgentField[]>([]);
   const uploadRef = useRef<HTMLInputElement>(null);
+  const rootRef = useRef<HTMLElement>(null);
+  const agentRef = useRef<RealtimeAgentApi | null>(null);
   const seenPipelineRevision = useRef(pipelineRevision);
   const active = isActive(session);
   const stale = Boolean(
@@ -180,22 +350,6 @@ function RealtimePanel({
       onTaskSelectionConsumed?.(selection);
     },
   );
-  useEffect(() => {
-    onContextChange?.({
-      project_id: projectId ?? null,
-      pipeline_id: pipelineId || null,
-      video_id: sourceKind === 'video' ? (video?.id ?? null) : null,
-      session_id: session?.id ?? null,
-      has_unsaved_changes: false,
-    });
-  }, [
-    projectId,
-    pipelineId,
-    sourceKind,
-    video?.id,
-    session?.id,
-    onContextChange,
-  ]);
   useEffect(() => {
     if (
       !initialized ||
@@ -468,6 +622,41 @@ function RealtimePanel({
     [],
   );
 
+  // State setters never change; capture them once for the Agent bridge.
+  const [setters] = useState<RealtimeAgentSetters>(() => ({
+    setPipelines,
+    setPipelineId,
+    setSourceKind,
+    setVideos,
+    setVideo,
+    setAgentFields,
+  }));
+  useLayoutEffect(() => {
+    agentRef.current = {
+      ...setters,
+      project,
+      initialized,
+      active,
+      busy: busy !== null,
+      pipelines,
+      pipelineId,
+      sourceKind,
+      cameraDriver,
+      cameraIndex,
+      videos,
+      video,
+      session,
+    };
+  });
+  useRealtimeAgent(agentRef, rootRef);
+  useEffect(() => {
+    if (!agentFields.length) return;
+    const timer = setTimeout(() => setAgentFields([]), 6000);
+    return () => clearTimeout(timer);
+  }, [agentFields]);
+  const agentEdit = (field: AgentField) =>
+    agentFields.includes(field) ? 'changed' : undefined;
+
   async function reload() {
     if (!project) return;
     setBusy('load');
@@ -593,6 +782,10 @@ function RealtimePanel({
       setDisplay(null);
       setSession(created);
       setNow(Date.now());
+      notifyAgentHandoff('realtime.start', {
+        session_id: created.id,
+        pipeline_id: created.pipeline_id,
+      });
     } catch (reason) {
       setError(errorText(reason));
     } finally {
@@ -631,6 +824,7 @@ function RealtimePanel({
     );
   return (
     <section
+      ref={rootRef}
       className="cf-workbench cf-realtime"
       aria-label="Real-time 即時檢測"
     >
@@ -641,7 +835,12 @@ function RealtimePanel({
           </h2>
         </div>
         <div className="cf-row cf-wrap">
-          <label className="cf-inline-label">
+          <label
+            className="cf-inline-label"
+            data-agent-anchor="realtime.pipeline"
+            data-agent-edit={agentEdit('pipeline')}
+            data-agent-badge="J.A.R.V.I.S. 已選"
+          >
             檢測流程
             <select
               value={pipelineId}
@@ -687,7 +886,11 @@ function RealtimePanel({
       {!pipelines.length && <p className="cf-hint">尚未保存檢測流程</p>}
       <div className="cf-realtime-controls">
         <fieldset disabled={active || busy !== null} className="cf-row cf-wrap">
-          <label>
+          <label
+            data-agent-anchor="realtime.source"
+            data-agent-edit={agentEdit('source')}
+            data-agent-badge="J.A.R.V.I.S. 已選"
+          >
             取像來源
             <select
               value={sourceKind}
@@ -740,6 +943,7 @@ function RealtimePanel({
               />
               <StudioButton
                 type="button"
+                data-agent-anchor="realtime.upload-video"
                 onClick={() => uploadRef.current?.click()}
                 busy={busy === 'upload'}
               >
@@ -756,13 +960,18 @@ function RealtimePanel({
               </label>
               <StudioButton
                 type="button"
+                data-agent-anchor="realtime.link-video"
                 onClick={() => void linkLocalVideo()}
                 busy={busy === 'link'}
                 disabled={!localVideoPath.trim()}
               >
                 使用本機影片
               </StudioButton>
-              <label>
+              <label
+                data-agent-anchor="realtime.video"
+                data-agent-edit={agentEdit('video')}
+                data-agent-badge="J.A.R.V.I.S. 已選"
+              >
                 可用影片
                 <select
                   value={video?.id ?? ''}
@@ -789,6 +998,7 @@ function RealtimePanel({
           <StudioButton
             type="button"
             className="primary"
+            data-agent-anchor="realtime.start"
             onClick={() => void start()}
             busy={busy === 'start'}
             disabled={
@@ -804,6 +1014,7 @@ function RealtimePanel({
           <StudioButton
             type="button"
             className="danger-quiet"
+            data-agent-anchor="realtime.stop"
             onClick={() => void stop()}
             busy={busy === 'stop'}
             disabled={
@@ -815,6 +1026,19 @@ function RealtimePanel({
           </StudioButton>
         </div>
       </div>
+      <output className="sr-only">
+        {agentFields.length
+          ? `J.A.R.V.I.S. 已為你選好${agentFields
+              .map((field) =>
+                field === 'pipeline'
+                  ? '檢測流程'
+                  : field === 'video'
+                    ? '影片'
+                    : '取像來源',
+              )
+              .join('、')}，確認後按「開始檢測」`
+          : ''}
+      </output>
       {error && (
         <p className="cf-error" role="alert">
           {error}
@@ -860,7 +1084,7 @@ function RealtimePanel({
       <div
         className={`cf-realtime-grid${showResults ? '' : ' cf-realtime-grid-empty'}`}
       >
-        <div className="cf-live-preview">
+        <div className="cf-live-preview" data-agent-anchor="realtime.preview">
           {display ? (
             <>
               {/* eslint-disable-next-line next/no-img-element -- Exact backend JPEG is tied to the displayed inference frame, never optimized or cached. */}
@@ -993,7 +1217,6 @@ export default function RealtimeWorkbench({
   onSessionChange,
   onActivityChange,
   onPreviewChange,
-  onContextChange,
   taskSelection,
   onTaskSelectionConsumed,
 }: {
@@ -1005,7 +1228,6 @@ export default function RealtimeWorkbench({
   onSessionChange?: (session: RealtimeSession | null) => void;
   onActivityChange?: (projectId: string, activity: Activity | null) => void;
   onPreviewChange?: (preview: RealtimePreviewFrame | null) => void;
-  onContextChange?: (context: Partial<AgentViewContext>) => void;
   taskSelection?: RealtimeTaskSelection | null;
   onTaskSelectionConsumed?: (selection: RealtimeTaskSelection) => void;
 }) {
@@ -1020,7 +1242,6 @@ export default function RealtimeWorkbench({
       onSessionChange={onSessionChange}
       onActivityChange={onActivityChange}
       onPreviewChange={onPreviewChange}
-      onContextChange={onContextChange}
       taskSelection={taskSelection}
       onTaskSelectionConsumed={onTaskSelectionConsumed}
     />

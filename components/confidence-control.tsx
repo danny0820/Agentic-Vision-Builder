@@ -5,14 +5,25 @@ export default function ConfidenceControl({
   value,
   disabled,
   onChange,
+  anchor = 'calibration.confidence',
+  agentBadge,
 }: {
   value: number;
   disabled: boolean;
   onChange: (value: number) => void;
+  // Spotlight anchor for the Agent bridge.
+  anchor?: string;
+  // `from → to` badge while the Agent's latest change is highlighted.
+  agentBadge?: string;
 }) {
   const id = useId();
   return (
-    <div className="calibration-threshold">
+    <div
+      className="calibration-threshold"
+      data-agent-anchor={anchor}
+      data-agent-edit={agentBadge ? 'changed' : undefined}
+      data-agent-badge={agentBadge}
+    >
       <label htmlFor={id}>最低信心</label>
       <input
         id={id}

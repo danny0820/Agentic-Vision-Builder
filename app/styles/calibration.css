@@ -289,3 +289,79 @@
     padding: 12px;
   }
 }
+
+/* Values Gemini just changed (training fields, calibration rules, realtime
+   selections): a champagne ring that fades out with a from → to badge taken
+   from data-agent-badge. Draft-only edits; saving stays your click. */
+[data-agent-edit='changed'] {
+  position: relative;
+  outline: 1px solid transparent;
+  outline-offset: 4px;
+  animation: agent-field-edit 6s var(--ease-out) both;
+}
+[data-agent-edit='changed']:not(button) {
+  border-radius: 8px;
+}
+[data-agent-edit='changed'][data-agent-badge]::after {
+  content: attr(data-agent-badge);
+  /* Decorative: the change is announced through a live region instead. */
+  content: attr(data-agent-badge) / '';
+  position: absolute;
+  top: -11px;
+  right: -6px;
+  z-index: 2;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--champagne) 45%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--champagne) 16%, var(--surface-raised));
+  box-shadow: var(--shadow-sm);
+  color: var(--champagne);
+  font-family: var(--font-code);
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 17px;
+  letter-spacing: 0;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: pop-in 320ms var(--ease-out) both;
+}
+.training-agent-note {
+  display: block;
+  margin: 10px 0 0;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--champagne) 32%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--champagne) 8%, transparent);
+  color: var(--champagne);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  animation: rise-in 320ms var(--ease-out) both;
+}
+@keyframes agent-field-edit {
+  0%,
+  55% {
+    outline-color: color-mix(in srgb, var(--champagne) 70%, transparent);
+    background-color: color-mix(in srgb, var(--champagne) 8%, transparent);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--champagne) 8%, transparent);
+  }
+  100% {
+    outline-color: transparent;
+    background-color: transparent;
+    box-shadow: 0 0 0 4px transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* Static highlight; the attribute itself is removed after 6 s. */
+  [data-agent-edit='changed'] {
+    animation: none;
+    outline-color: color-mix(in srgb, var(--champagne) 70%, transparent);
+    background-color: color-mix(in srgb, var(--champagne) 8%, transparent);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--champagne) 8%, transparent);
+  }
+  [data-agent-edit='changed'][data-agent-badge]::after,
+  .training-agent-note {
+    animation: none;
+  }
+}

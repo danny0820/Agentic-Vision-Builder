@@ -1,5 +1,5 @@
 'use client';
-import { createContext, useContext, useId } from 'react';
+import { createContext, useContext, useEffect, useId, useState } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { Play, Eye } from 'lucide-react';
 import NodeIcon from '@/components/node-icon';
@@ -7,6 +7,31 @@ import { labels, nodeContracts, type InspectNode } from '@/lib/inspection';
 import NodeHelp from '@/components/node-help';
 import { augmentationKinds } from '@/lib/node-library';
 import { trainingNodeAction, nodeHasVisualOutput } from '@/lib/training-flow';
+import type { AgentChange } from '@/lib/agent-bridge';
+import { useAgentChange } from '@/lib/agent-ui-store';
+
+// Agent edits glow on the node with a short diff badge, then fade out.
+const AGENT_CHANGE_MS = 6000;
+const agentChangeText: Record<AgentChange['kind'], string> = {
+  added: '新增',
+  changed: '已調整',
+  removed: '移除',
+  targeted: '',
+};
+
+function useRecentAgentChange(id: string) {
+  const change = useAgentChange('flow', id);
+  const [expiredAt, setExpiredAt] = useState(0);
+  useEffect(() => {
+    if (!change) return;
+    const timer = window.setTimeout(
+      () => setExpiredAt(change.at),
+      Math.max(0, change.at + AGENT_CHANGE_MS - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [change]);
+  return change && change.at !== expiredAt ? change : null;
+}
 export const NodeExecutionContext = createContext<{
   run: (id: string) => void;
   show: (id: string) => void;
@@ -37,6 +62,10 @@ export default function InspectionNode({
   const context = useContext(NodeExecutionContext);
   const descriptionId = useId();
   const executing = context.executingNodeId === id;
+  const agentChange = useRecentAgentChange(id);
+  const agentLabel = agentChange
+    ? agentChange.label || agentChangeText[agentChange.kind]
+    : '';
   const trainingAction =
     context.mode === 'train' ? trainingNodeAction(data.kind) : null;
   const runLabel =
@@ -54,8 +83,27 @@ export default function InspectionNode({
       <div
         className={`inspection-node executable ${selected ? 'selected' : ''}`}
         data-executing={executing}
+        data-agent-state={agentChange?.kind}
         aria-busy={executing}
       >
+        {agentChange && (
+          <span
+            key={agentChange.at}
+            className="agent-op-node-glow"
+            aria-hidden
+          />
+        )}
+        {agentChange && agentLabel && (
+          <span
+            key={`diff-${agentChange.at}`}
+            className="agent-op-diff"
+            data-kind={agentChange.kind}
+            title={agentLabel}
+          >
+            <span className="sr-only">Agent：</span>
+            {agentLabel}
+          </span>
+        )}
         {!['input', 'reference', 'train_input'].includes(data.kind) &&
           !(data.kind === 'memory_bank' && context.mode === 'inference') && (
             <Handle type="target" position={Position.Left} />

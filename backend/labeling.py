@@ -164,74 +164,94 @@ def canonical_image(payload):
             return output.getvalue(), image.width, image.height
 
 
+# Read helpers shared by the routes below and the Agent's read-only tools.
+
+@contextmanager
+def connect(api):
+    """Database connection with the labeling tables ensured."""
+    # Resolve api.ROOT through its database helper on each request so tests
+    # and separate service instances never share annotation persistence.
+    with api.db() as connection:
+        connection.executescript('''
+            CREATE TABLE IF NOT EXISTS label_datasets(
+                id TEXT PRIMARY KEY, body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS label_images(
+                id TEXT PRIMARY KEY, dataset_id TEXT NOT NULL,
+                name TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
+                boxes TEXT NOT NULL, label TEXT, reviewed INTEGER NOT NULL DEFAULT 0,
+                removed INTEGER NOT NULL DEFAULT 0, class_id INTEGER);
+            CREATE INDEX IF NOT EXISTS idx_label_images_dataset
+                ON label_images(dataset_id, removed);
+        ''')
+        if 'class_id' not in {row['name'] for row in connection.execute('PRAGMA table_info(label_images)')}:
+            # Serialize migration across concurrent requests, then recheck.
+            connection.execute('BEGIN IMMEDIATE')
+            if 'class_id' not in {row['name'] for row in connection.execute('PRAGMA table_info(label_images)')}:
+                connection.execute('ALTER TABLE label_images ADD COLUMN class_id INTEGER')
+        yield connection
+
+
+def dataset_row(connection, did):
+    row = connection.execute('SELECT body FROM label_datasets WHERE id=?', (did,)).fetchone()
+    if row is None:
+        raise HTTPException(404, '找不到標註資料集')
+    dataset = json.loads(row['body'])
+    if dataset.get('deleted_at'):
+        raise HTTPException(404, '此標註資料集已刪除')
+    return dataset
+
+
+def image_row(connection, did, iid):
+    dataset_row(connection, did)
+    row = connection.execute(
+        'SELECT * FROM label_images WHERE dataset_id=? AND id=? AND removed=0',
+        (did, iid)).fetchone()
+    if row is None:
+        raise HTTPException(404, '找不到標註圖片')
+    return row
+
+
+def serialize_image(row):
+    return {'id': row['id'], 'name': row['name'], 'width': row['width'],
+            'height': row['height'], 'boxes': json.loads(row['boxes']),
+            'label': row['label'], 'class_id': row['class_id'], 'reviewed': bool(row['reviewed']),
+            'url': f'/api/labels/datasets/{row["dataset_id"]}/images/{row["id"]}/file'}
+
+
+def dataset_detail(connection, did, include_images=True):
+    dataset = dataset_row(connection, did)
+    counts = connection.execute(
+        'SELECT COUNT(*) AS images, COALESCE(SUM(reviewed),0) AS labeled '
+        'FROM label_images WHERE dataset_id=? AND removed=0', (did,)).fetchone()
+    result = {key: dataset[key] for key in ('id', 'name', 'mode', 'classes', 'created')}
+    result.update(image_count=counts['images'], labeled_count=counts['labeled'])
+    if include_images:
+        result['images'] = [serialize_image(row) for row in connection.execute(
+            'SELECT * FROM label_images WHERE dataset_id=? AND removed=0 ORDER BY rowid', (did,))]
+    return result
+
+
+def dataset_summaries(connection):
+    """Every non-deleted dataset without its images, newest first."""
+    ids = [row['id'] for row in connection.execute(
+        "SELECT id FROM label_datasets WHERE json_extract(body,'$.deleted_at') IS NULL ORDER BY rowid DESC")]
+    return [dataset_detail(connection, did, False) for did in ids]
+
+
+def image_path(api, did, iid):
+    return api.ROOT / 'labeling' / did / f'{iid}.png'
+
+
 def register(app, api):
     router = APIRouter(prefix='/api/labels/datasets', tags=['labeling'], route_class=LabelRoute)
 
-    @contextmanager
     def db():
-        # Resolve api.ROOT through its database helper on each request so tests
-        # and separate service instances never share annotation persistence.
-        with api.db() as connection:
-            connection.executescript('''
-                CREATE TABLE IF NOT EXISTS label_datasets(
-                    id TEXT PRIMARY KEY, body TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS label_images(
-                    id TEXT PRIMARY KEY, dataset_id TEXT NOT NULL,
-                    name TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
-                    boxes TEXT NOT NULL, label TEXT, reviewed INTEGER NOT NULL DEFAULT 0,
-                    removed INTEGER NOT NULL DEFAULT 0, class_id INTEGER);
-                CREATE INDEX IF NOT EXISTS idx_label_images_dataset
-                    ON label_images(dataset_id, removed);
-            ''')
-            if 'class_id' not in {row['name'] for row in connection.execute('PRAGMA table_info(label_images)')}:
-                # Serialize migration across concurrent requests, then recheck.
-                connection.execute('BEGIN IMMEDIATE')
-                if 'class_id' not in {row['name'] for row in connection.execute('PRAGMA table_info(label_images)')}:
-                    connection.execute('ALTER TABLE label_images ADD COLUMN class_id INTEGER')
-            yield connection
-
-    def dataset_row(connection, did):
-        row = connection.execute('SELECT body FROM label_datasets WHERE id=?', (did,)).fetchone()
-        if row is None:
-            raise HTTPException(404, '找不到標註資料集')
-        dataset = json.loads(row['body'])
-        if dataset.get('deleted_at'):
-            raise HTTPException(404, '此標註資料集已刪除')
-        return dataset
-
-    def image_row(connection, did, iid):
-        dataset_row(connection, did)
-        row = connection.execute(
-            'SELECT * FROM label_images WHERE dataset_id=? AND id=? AND removed=0',
-            (did, iid)).fetchone()
-        if row is None:
-            raise HTTPException(404, '找不到標註圖片')
-        return row
-
-    def serialize_image(row):
-        return {'id': row['id'], 'name': row['name'], 'width': row['width'],
-                'height': row['height'], 'boxes': json.loads(row['boxes']),
-                'label': row['label'], 'class_id': row['class_id'], 'reviewed': bool(row['reviewed']),
-                'url': f'/api/labels/datasets/{row["dataset_id"]}/images/{row["id"]}/file'}
-
-    def dataset_detail(connection, did, include_images=True):
-        dataset = dataset_row(connection, did)
-        counts = connection.execute(
-            'SELECT COUNT(*) AS images, COALESCE(SUM(reviewed),0) AS labeled '
-            'FROM label_images WHERE dataset_id=? AND removed=0', (did,)).fetchone()
-        result = {key: dataset[key] for key in ('id', 'name', 'mode', 'classes', 'created')}
-        result.update(image_count=counts['images'], labeled_count=counts['labeled'])
-        if include_images:
-            result['images'] = [serialize_image(row) for row in connection.execute(
-                'SELECT * FROM label_images WHERE dataset_id=? AND removed=0 ORDER BY rowid', (did,))]
-        return result
+        return connect(api)
 
     @router.get('')
     def list_datasets():
         with db() as connection:
-            ids = [row['id'] for row in connection.execute(
-                "SELECT id FROM label_datasets WHERE json_extract(body,'$.deleted_at') IS NULL ORDER BY rowid DESC")]
-            return [dataset_detail(connection, did, False) for did in ids]
+            return dataset_summaries(connection)
 
     @router.post('')
     def create_dataset(body: CreateDataset):
@@ -262,11 +282,12 @@ def register(app, api):
                     except ValueError as exc:
                         raise HTTPException(422, str(exc)) from exc
                     used = connection.execute(
-                        'SELECT class_id FROM label_images WHERE dataset_id=? AND removed=0 AND class_id IS NOT NULL', (did,))
+                        'SELECT class_id FROM label_images WHERE dataset_id=? AND removed=0 AND class_id IS NOT NULL',
+                        (did,)).fetchall()
                     if any(row['class_id'] >= len(body.classes) for row in used):
                         raise HTTPException(422, '無法刪除已有圖片使用的類別；請保留類別編號或先重新標註')
                 rows = connection.execute(
-                    'SELECT boxes FROM label_images WHERE dataset_id=? AND removed=0', (did,))
+                    'SELECT boxes FROM label_images WHERE dataset_id=? AND removed=0', (did,)).fetchall()
                 if any(box['class_id'] >= len(body.classes) for row in rows for box in json.loads(row['boxes'])):
                     raise HTTPException(422, '無法刪除已有標註使用的類別；類別編號必須保留')
                 dataset['classes'] = body.classes
@@ -421,7 +442,7 @@ def register(app, api):
     def get_image(did: str, iid: str):
         with db() as connection:
             image_row(connection, did, iid)
-        path = api.ROOT / 'labeling' / did / f'{iid}.png'
+        path = image_path(api, did, iid)
         if not path.is_file():
             raise HTTPException(404, '找不到標註圖片檔案')
         return FileResponse(path, media_type='image/png')

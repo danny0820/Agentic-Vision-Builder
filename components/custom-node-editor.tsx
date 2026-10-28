@@ -1,14 +1,22 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import {
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type Ref,
+} from 'react';
 import { Bot, Play, Save, X } from 'lucide-react';
 import StudioButton from '@/components/studio-button';
 import { api } from '@/lib/inspection';
+import { notifyAgentHandoff } from '@/lib/agent-bridge';
 import {
   errorText,
   isBundledDefinition,
   type AgentClarifyingQuestion,
   type AgentNodeReply,
+  type AgentNodeUsage,
   type CustomDefinition,
   type CustomTestResult,
   type JsonObject,
@@ -35,7 +43,36 @@ function objectJson(value: string, label: string): JsonObject {
   return parsed as JsonObject;
 }
 
+// Result of one generator round, reported to the Agent that requested it.
+export type CustomNodeDraftOutcome = {
+  status: 'passed' | 'questions' | 'failed';
+  names: string[];
+  questions: string[];
+  error?: string;
+  // Generator tokens, added to the run's usage meter by the workbench.
+  usage?: AgentNodeUsage;
+};
+
+export type CustomNodeEditorState = {
+  busy: 'agent' | 'test' | 'save' | null;
+  // True while the editor holds content that has not been saved.
+  dirty: boolean;
+  name: string;
+  status: 'idle' | 'generating' | 'questions' | 'passed' | 'failed';
+  tested: boolean | null;
+};
+
+// Lets the application workbench drive the editor for Agent steps without
+// duplicating its generator, test and save logic.
+export type CustomNodeEditorHandle = {
+  session: number;
+  generate: (request: string) => Promise<CustomNodeDraftOutcome>;
+  getState: () => CustomNodeEditorState;
+};
+
 export default function CustomNodeEditor({
+  ref,
+  session = 0,
   projectId,
   initialDefinition,
   currentFlow,
@@ -45,6 +82,9 @@ export default function CustomNodeEditor({
   onCandidateBatchReplaced,
   onClose,
 }: {
+  ref?: Ref<CustomNodeEditorHandle>;
+  // Identifies this mount, so callers can wait for a freshly opened editor.
+  session?: number;
   projectId: string;
   initialDefinition?: CustomDefinition;
   currentFlow?: Pick<Pipeline, 'name' | 'nodes' | 'edges'>;
@@ -107,6 +147,29 @@ export default function CustomNodeEditor({
     ready: boolean;
     detail: string;
   } | null>(null);
+  // Content fingerprint; the editor is dirty while it differs from the last
+  // saved (or initially loaded) definition.
+  const fingerprint = JSON.stringify([
+    definition.name,
+    definition.description,
+    definition.code,
+    paramsSchema,
+    inputSchema,
+    outputSchema,
+    initialState,
+    tests,
+  ]);
+  const [savedFingerprint, setSavedFingerprint] = useState(fingerprint);
+  const status: CustomNodeEditorState['status'] =
+    busy === 'agent'
+      ? 'generating'
+      : questions.length
+        ? 'questions'
+        : agentReply
+          ? agentReply.passed
+            ? 'passed'
+            : 'failed'
+          : 'idle';
 
   useEffect(() => {
     editorRef.current?.scrollIntoView({ block: 'start' });
@@ -175,18 +238,24 @@ export default function CustomNodeEditor({
     setSelectedCandidateIndex(candidateIndex);
   }
 
-  async function generate() {
+  // `request` replaces the prompt (Agent steps); answers are only sent when
+  // the person answers the generator's questions in this editor.
+  async function generate(request?: string): Promise<CustomNodeDraftOutcome> {
     setBusy('agent');
     setError('');
     try {
-      const submittedAnswers = questions
-        .filter((question) => answers[question.id]?.trim())
-        .map((question) => ({
-          question_id: question.id,
-          answer: answers[question.id].trim(),
-        }));
+      const submittedAnswers =
+        request === undefined
+          ? questions
+              .filter((question) => answers[question.id]?.trim())
+              .map((question) => ({
+                question_id: question.id,
+                answer: answers[question.id].trim(),
+              }))
+          : [];
       const answering = submittedAnswers.length > 0;
-      const requestPrompt = prompt.trim() || lastPrompt;
+      if (request !== undefined) setPrompt(request);
+      const requestPrompt = (request ?? prompt).trim() || lastPrompt;
       if (!requestPrompt) throw new Error('請先描述需要的節點功能。');
       const answerContext = answerHistory
         .map(({ question, answer }) => `${question}\n${answer}`)
@@ -213,8 +282,16 @@ export default function CustomNodeEditor({
         },
       );
       if (!reply.passed && !reply.questions?.length) {
-        setError(reply.error || '產生的節點尚未通過測試，請調整需求後重試。');
-        return;
+        const message =
+          reply.error || '產生的節點尚未通過測試，請調整需求後重試。';
+        setError(message);
+        return {
+          status: 'failed',
+          names: [],
+          questions: [],
+          error: message,
+          ...(reply.usage ? { usage: reply.usage } : {}),
+        };
       }
       setLastPrompt(requestPrompt);
       if (savedCandidateIndices.length) {
@@ -240,8 +317,26 @@ export default function CustomNodeEditor({
       if (reply.passed && !answering && reply.definitions[0])
         choose(reply.definitions[0], true, 0);
       if (reply.error) setError(reply.error);
+      return {
+        status: reply.questions?.length
+          ? 'questions'
+          : reply.passed
+            ? 'passed'
+            : 'failed',
+        names: reply.definitions
+          .map((item) => item.name)
+          .filter(Boolean)
+          .slice(0, 6),
+        questions: (reply.questions ?? [])
+          .map((item) => item.question)
+          .slice(0, 4),
+        ...(reply.error ? { error: reply.error.slice(0, 300) } : {}),
+        ...(reply.usage ? { usage: reply.usage } : {}),
+      };
     } catch (reason) {
-      setError(errorText(reason));
+      const message = errorText(reason);
+      setError(message);
+      return { status: 'failed', names: [], questions: [], error: message };
     } finally {
       setBusy(null);
     }
@@ -266,6 +361,11 @@ export default function CustomNodeEditor({
         },
       );
       setTestResult(response);
+      // The person ran the tests; a waiting Agent step can continue.
+      notifyAgentHandoff('custom_node.test', {
+        passed: response.passed,
+        ...(response.error ? { error: response.error.slice(0, 200) } : {}),
+      });
     } catch (reason) {
       setError(errorText(reason));
     } finally {
@@ -312,6 +412,18 @@ export default function CustomNodeEditor({
         base_version: toSave.version,
       });
       setDefinition(saved);
+      setSavedFingerprint(
+        JSON.stringify([
+          saved.name,
+          saved.description,
+          saved.code,
+          paramsSchema,
+          inputSchema,
+          outputSchema,
+          initialState,
+          tests,
+        ]),
+      );
       if (saved.id && saved.version)
         setLatestVersions((current) => ({
           ...current,
@@ -331,6 +443,14 @@ export default function CustomNodeEditor({
         saveMode,
         Boolean(initialAgentPrompt) && remaining.length === 0,
       );
+      // Agent-written nodes are re-tested before saving, which also answers a
+      // pending "test this node" handoff.
+      if (draft.origin === 'agent')
+        notifyAgentHandoff('custom_node.test', {
+          passed: true,
+          saved: true,
+          name: saved.name,
+        });
       if (remaining.length && candidates[remaining[0]])
         choose(candidates[remaining[0]], remaining[0] === 0, remaining[0]);
       else setSelectedCandidateIndex(null);
@@ -341,11 +461,24 @@ export default function CustomNodeEditor({
     }
   }
 
+  useImperativeHandle(ref, () => ({
+    session,
+    generate: (request) => generate(request),
+    getState: () => ({
+      busy,
+      dirty: fingerprint !== savedFingerprint,
+      name: definition.name,
+      status,
+      tested: testResult ? testResult.passed : null,
+    }),
+  }));
+
   return (
     <section
       ref={editorRef}
       className="cf-editor"
       aria-label="自訂功能節點編輯器"
+      aria-busy={busy !== null || undefined}
     >
       <header className="cf-row cf-between">
         <div>
@@ -359,6 +492,7 @@ export default function CustomNodeEditor({
           onClick={onClose}
           disabled={busy !== null}
           aria-label="關閉自訂節點編輯器"
+          data-agent-anchor="custom.close"
         >
           <X size={18} />
         </button>
@@ -374,20 +508,32 @@ export default function CustomNodeEditor({
           placeholder="例如：產品從左往右通過計數線時加 1，同一件產品不要重複計算，並顯示各類產品的累計數量。"
           rows={3}
           disabled={busy !== null}
+          data-agent-anchor="custom.prompt"
         />
+        {initialAgentPrompt && (
+          <p className="cf-hint">
+            這是 Agent
+            依你的需求帶入的描述。產生並通過測試後，請你確認名稱與內容再保存；保存後節點才會加入畫布。
+          </p>
+        )}
         {!questions.length && (
           <StudioButton
             type="button"
             onClick={() => void generate()}
             busy={busy === 'agent'}
             disabled={busy !== null || !prompt.trim()}
+            data-agent-anchor="custom.generate"
           >
             <Bot size={15} />{' '}
             {busy === 'agent' ? '正在建立並測試…' : '建立／修改功能'}
           </StudioButton>
         )}
         {agentReply && (
-          <div className="cf-agent-reply">
+          <div
+            className="cf-agent-reply"
+            aria-live="polite"
+            data-agent-anchor="custom.reply"
+          >
             <p>{agentReply.explanation}</p>
             {previousBatchSaved && (
               <p className="cf-warning">
@@ -448,6 +594,7 @@ export default function CustomNodeEditor({
                   onClick={() => void generate()}
                   busy={busy === 'agent'}
                   disabled={busy !== null || !hasAnswers}
+                  data-agent-anchor="custom.generate"
                 >
                   <Bot size={15} /> 送出回答並繼續
                 </StudioButton>
@@ -661,6 +808,7 @@ export default function CustomNodeEditor({
           onClick={() => void runTests()}
           busy={busy === 'test'}
           disabled={busy !== null || runner?.ready === false}
+          data-agent-anchor="custom.test"
         >
           <Play size={15} /> 重新測試功能
         </StudioButton>
@@ -669,6 +817,7 @@ export default function CustomNodeEditor({
           className="primary"
           onClick={() => void save()}
           busy={busy === 'save'}
+          data-agent-anchor="custom.save"
           disabled={
             busy !== null ||
             !definition.name.trim() ||

@@ -94,18 +94,27 @@ function ThresholdControl({
   maximum,
   disabled,
   onChange,
+  anchor,
+  agentBadge,
 }: {
   label: string;
   value: number;
   maximum: number;
   disabled: boolean;
   onChange: (value: number) => void;
+  anchor?: string;
+  agentBadge?: string;
 }) {
   const id = useId();
   // Keep the scale fixed while dragging; numeric entry may extend it.
   const [limit, setLimit] = useState(() => Math.max(maximum, value, 1));
   return (
-    <div className="calibration-threshold">
+    <div
+      className="calibration-threshold"
+      data-agent-anchor={anchor}
+      data-agent-edit={agentBadge ? 'changed' : undefined}
+      data-agent-badge={agentBadge}
+    >
       <label htmlFor={`${id}-number`}>{label}</label>
       <input
         id={`${id}-number`}
@@ -149,6 +158,8 @@ type Props = {
   pixelThreshold: number;
   minArea: number;
   confidence: number;
+  // `from → to` badges for values the Agent just changed.
+  agentBadges?: { threshold?: string; confidence?: string };
   onConfidence: (value: number) => void;
   onThreshold: (value: number) => void;
   onClose: () => void;
@@ -361,6 +372,7 @@ export default function CalibrationPreview(props: Props) {
             <ConfidenceControl
               value={props.confidence}
               disabled={props.disabled || !ready}
+              agentBadge={props.agentBadges?.confidence}
               onChange={props.onConfidence}
             />
           </div>
@@ -381,6 +393,8 @@ export default function CalibrationPreview(props: Props) {
                 value={threshold}
                 maximum={maximum}
                 disabled={props.disabled || !ready}
+                anchor="calibration.threshold"
+                agentBadge={props.agentBadges?.threshold}
                 onChange={props.onThreshold}
               />
             </div>

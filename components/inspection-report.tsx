@@ -58,7 +58,11 @@ export default function InspectionReport({
     }
   }
   return (
-    <section className="inspection-report" aria-label="獨立檢測評估">
+    <section
+      className="inspection-report"
+      aria-label="獨立檢測評估"
+      data-agent-anchor="results.report"
+    >
       <h3>
         {job.method === 'classifier'
           ? '分類統計'

@@ -53,10 +53,6 @@
   padding: 6px 24px;
   background: color-mix(in srgb, var(--surface-panel) 35%, transparent);
 }
-.agent-fullscreen > .agent-muted {
-  margin: 0;
-  padding: 8px 24px;
-}
 .agent-fullscreen .agent-chat-log {
   padding: 28px 24px 36px;
   scrollbar-gutter: stable;
@@ -86,6 +82,13 @@
 .agent-fullscreen .agent-chat-message.user {
   max-width: min(78%, 660px);
   margin: 12px 0 22px auto;
+}
+.agent-fullscreen .agent-chat-message.agent-run-message {
+  margin-bottom: 30px;
+}
+/* Clear the faded bottom edge of the conversation. */
+.agent-fullscreen .agent-jump-latest {
+  bottom: 28px;
 }
 
 /* Welcome hero. */
@@ -695,12 +698,6 @@
   }
   .agent-project-steps {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .agent-plan-card {
-    flex-wrap: wrap;
-  }
-  .agent-question-answers {
-    padding-left: 0;
   }
   .agent-header-actions {
     flex-wrap: wrap;

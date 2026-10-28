@@ -16,6 +16,7 @@ export function Choice({
   label,
   id,
   disabled = false,
+  anchor,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -23,6 +24,8 @@ export function Choice({
   label: string;
   id?: string;
   disabled?: boolean;
+  // Agent spotlight target (lib/agent-bridge resolveAgentAnchor).
+  anchor?: string;
 }) {
   const hasEmptyOption = options.some((option) => option.value === '');
   const normalizedOptions = options.map((option) => ({
@@ -42,7 +45,12 @@ export function Choice({
         if (v !== null) onChange(v === EMPTY_CHOICE_VALUE ? '' : String(v));
       }}
     >
-      <SelectTrigger id={id} aria-label={label} className="choice">
+      <SelectTrigger
+        id={id}
+        aria-label={label}
+        className="choice"
+        data-agent-anchor={anchor}
+      >
         <SelectValue />
       </SelectTrigger>
       <SelectContent

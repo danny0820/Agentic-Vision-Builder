@@ -600,6 +600,195 @@
   }
 }
 
+/* Agent operations. Nodes the Agent added, changed, removed or inspected glow
+   in a status colour with a short diff badge; both fade after ~6 s
+   (components/inspection-node.tsx). */
+.inspection-node.executable[data-agent-state] {
+  --agent-tone: var(--champagne);
+  border-color: color-mix(in srgb, var(--agent-tone) 72%, var(--line-strong));
+}
+.inspection-node.executable[data-agent-state='added'] {
+  --agent-tone: var(--sage);
+  animation: agent-node-arrive 620ms var(--ease-out) backwards;
+}
+.inspection-node.executable[data-agent-state='changed'] {
+  animation: agent-node-nudge 520ms var(--ease-out);
+}
+.inspection-node.executable[data-agent-state='removed'] {
+  --agent-tone: var(--clay);
+  animation: agent-node-leave 420ms var(--ease-in-out) forwards;
+}
+.inspection-node.executable[data-agent-state='targeted'] {
+  --agent-tone: var(--signal);
+}
+.agent-op-node-glow {
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  overflow: hidden;
+  border-radius: 15px;
+  pointer-events: none;
+  box-shadow:
+    0 0 0 1px var(--agent-tone),
+    0 0 0 6px color-mix(in srgb, var(--agent-tone) 14%, transparent),
+    0 0 34px -6px color-mix(in srgb, var(--agent-tone) 70%, transparent);
+  animation: agent-node-glow 6s var(--ease-out) both;
+}
+/* An inspected node is swept once by a reading beam. */
+.inspection-node[data-agent-state='targeted'] .agent-op-node-glow::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 20%,
+    color-mix(in srgb, var(--agent-tone) 24%, transparent),
+    transparent 80%
+  );
+  animation: agent-node-scan 900ms var(--ease-in-out) both;
+}
+.agent-op-diff {
+  position: absolute;
+  top: -11px;
+  right: 10px;
+  z-index: 3;
+  max-width: calc(100% - 20px);
+  overflow: hidden;
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--agent-tone) 45%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--agent-tone) 14%, var(--surface-raised));
+  box-shadow: var(--shadow-sm);
+  color: var(--agent-tone);
+  font-family: var(--font-code);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  animation: agent-diff-life 6s var(--ease-out) both;
+}
+@keyframes agent-node-arrive {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.9);
+    filter: blur(4px);
+  }
+  60% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.02);
+    filter: blur(0);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+    filter: blur(0);
+  }
+}
+@keyframes agent-node-nudge {
+  0%,
+  100% {
+    transform: none;
+  }
+  35% {
+    transform: scale(1.035);
+  }
+}
+@keyframes agent-node-leave {
+  to {
+    opacity: 0.38;
+    transform: scale(0.94);
+    filter: saturate(0.2);
+  }
+}
+@keyframes agent-node-glow {
+  0% {
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  45% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes agent-node-scan {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+@keyframes agent-diff-life {
+  0% {
+    opacity: 0;
+    transform: translateY(5px) scale(0.86);
+  }
+  6%,
+  88% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+/* While the Agent edits the draft, the canvas frame glows softly and a scan
+   line crosses its top edge, matching the topbar activity bar. */
+.lifecycle-canvas {
+  transition:
+    border-color var(--motion-standard),
+    box-shadow var(--motion-slow) var(--ease-out);
+}
+.lifecycle-canvas[data-agent-editing='true'] {
+  border-color: var(--gold-line);
+  box-shadow:
+    var(--shadow-hairline),
+    var(--shadow-md),
+    0 0 0 1px color-mix(in srgb, var(--champagne) 30%, transparent),
+    0 0 36px -14px var(--glow);
+}
+.lifecycle-canvas[data-agent-editing='true'] .lifecycle-flow-surface::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 5;
+  width: 40%;
+  height: 2px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--amber-fill) 40%,
+    var(--amber-bright) 55%,
+    transparent
+  );
+  box-shadow: 0 0 12px var(--glow);
+  animation: scan-sweep 1.6s var(--ease-in-out) infinite;
+}
+/* Reduced motion keeps every Agent mark static until it expires. */
+@media (prefers-reduced-motion: reduce) {
+  .inspection-node.executable[data-agent-state],
+  .agent-op-node-glow,
+  .agent-op-diff {
+    animation: none;
+  }
+  .inspection-node.executable[data-agent-state='removed'] {
+    opacity: 0.45;
+  }
+  .inspection-node[data-agent-state='targeted'] .agent-op-node-glow::after,
+  .lifecycle-canvas[data-agent-editing='true'] .lifecycle-flow-surface::after {
+    display: none;
+  }
+}
+
 /* Inspector. */
 .lifecycle-inspector {
   --pane-min-width: 240px;

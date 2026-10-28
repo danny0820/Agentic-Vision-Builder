@@ -14,6 +14,9 @@ import DetectionRoiEditor from '@/components/detection-roi-editor';
 import LineParameterEditor from '@/components/line-parameter-editor';
 import StructuredParameterField from '@/components/structured-parameter-field';
 
+// Parameters an Agent step just changed; `at` restarts the highlight.
+export type ParameterFlash = { keys: string[]; at: number };
+
 type Props = {
   node: PipelineNode;
   fields: Record<string, ParameterSchema>;
@@ -25,6 +28,7 @@ type Props = {
   upstreamRoi?: Rect;
   disabled?: boolean;
   scope?: 'all' | 'visual' | 'other' | 'compact' | 'structured';
+  flash?: ParameterFlash | null;
 };
 
 export function isVisualApplicationField(
@@ -50,6 +54,7 @@ export default function ApplicationParameterFields({
   upstreamRoi,
   disabled = false,
   scope = 'all',
+  flash,
 }: Props) {
   return (
     <>
@@ -82,12 +87,18 @@ export default function ApplicationParameterFields({
           const lineField = schema.type === 'line' || schema.format === 'line';
           const complexField =
             schema.type === 'object' || schema.type === 'array';
+          const flashed = Boolean(flash?.keys.includes(key));
 
           return (
             <div
               className={`cf-param${roiField || lineField ? ' cf-param-spatial' : complexField ? ' cf-param-complex' : ''}`}
               key={`${node.id}-${key}`}
+              data-agent-anchor={`pipeline.param.${key}`}
+              data-agent-changed={flashed || undefined}
             >
+              {flashed && flash && (
+                <span key={flash.at} className="cf-param-flash" aria-hidden />
+              )}
               <label title={schema.description}>{schema.title ?? key}</label>
               {roiField ? (
                 <DetectionRoiEditor

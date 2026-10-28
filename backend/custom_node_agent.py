@@ -353,11 +353,16 @@ def generate(api, pid, body):
     questions = []
     reply, purposes = {}, set()
     attempts, last_reviewable = [], None
+    # Every attempt is a separate model call; callers meter the sum (the Agent run's token budget).
+    usage = {'prompt': 0, 'cached': 0, 'output': 0, 'thoughts': 0}
     for attempt in range(3):
         try:
             reply = agent_provider.complete(api.ROOT, system_prompt(),
                 json.dumps(context, ensure_ascii=False, allow_nan=False), [], session=session,
                 max_output_tokens=32768)
+            for key, value in (reply.get('usage') or {}).items():
+                if key in usage and isinstance(value, int):
+                    usage[key] += value
         except HTTPException as exc:
             if last_reviewable is None:
                 raise
@@ -455,7 +460,7 @@ def generate(api, pid, body):
             'attempts': attempts,
             'passed': bool(definitions) and not errors, 'error': '\n'.join(errors) or None,
             'repair_attempts': attempt, 'provider': reply.get('provider', session.provider),
-            'model': reply.get('model', session.model), 'project_revision': revision,
+            'model': reply.get('model', session.model), 'usage': usage, 'project_revision': revision,
             'runner': readiness, 'guidance_version': GUIDANCE_VERSION,
             'required_checks': required,
             'prerequisites': prerequisites(set(required) | purposes, body.current_flow, models, body.upstream_sample)}

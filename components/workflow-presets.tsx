@@ -26,6 +26,7 @@ export default function WorkflowPresets({
           title={`載入${title}預建流程`}
           aria-pressed={selected === kind}
           disabled={disabled}
+          data-agent-anchor={`flow.preset.${kind}`}
           onClick={() => onSelect(kind)}
         >
           <Icon size={16} aria-hidden />

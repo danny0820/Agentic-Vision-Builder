@@ -15,6 +15,7 @@ PatchCore 異常檢測、EfficientNet V2-M 影像分類與 YOLO 物件偵測
 
 [快速開始](#快速開始) · [資料準備](#資料準備) ·
 [完整系統介紹](docs/system-introduction.md) ·
+[J.A.R.V.I.S. 操作架構](docs/agent-runtime.md) ·
 [系統介紹圖像索引](docs/images/system-introduction/README.md) ·
 [部署與執行指南](部署與執行指南.md) ·
 [Windows 本機 GPU 工作站](docs/windows-local.md) ·
@@ -65,25 +66,55 @@ Label 是獨立的標註工作區，可匯入圖片、資料夾或 ZIP，並分�
 三種標註彼此獨立，只匯出已完成的標註，不會把圖片重複包進輸出檔，也不會
 把其他分類類別自動當成異常。
 
-### Agent
+### J.A.R.V.I.S.（Agent）
 
-Application 畫布下方提供專用聊天框，可直接描述組合或修改需求。
-Agent 先釐清必要條件；有待確認問題時不生成流程。需求完整後，建議會套用到
-目前畫布草稿，可復原上次 Agent 修改，再手動保存流程版本。
-每次請求包含當前節點與連線；等待回覆時若手動修改畫布，舊建議不會自動覆蓋。
+「J.A.R.V.I.S.」分頁與其他頁面右下角的小視窗是同一個 Agent，由 Google Gemini
+驅動，以多步工具呼叫直接操作工作站，每一步都走與按鈕相同的程式路徑。
 
-Agent 提供資料準備、標註、訓練與檢測操作問答，也能根據自然語言與附加的
-參考圖片提出 Train／Inference 流程或 Application 節點組合。一般問答不會
-直接建立流程；建議會先顯示設計理由、節點用途與資料擴增評估，由使用者預覽
-後再套用。
+| 類型                     | J.A.R.V.I.S. 直接執行                                                                                                    |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| 讀取（R0）               | 專案摘要、圖片清單、版本、結果分析、門檻試算、診斷、檢查接線                                                             |
+| 畫面與草稿（R1）         | 切換頁面、套用整套訓練＋檢測流程配方、加入／移除節點、調參數、框 ROI、選圖片集、訓練與校準設定、應用流程草稿、建議標註框 |
+| 不留永久變更的運算（R2） | 用已保存版本檢測圖片、用已保存應用測試影片、應用流程試跑、停止自己啟動的工作                                             |
 
-Application 流程 Agent 依現有模型、節點庫與畫布建立可編輯的節點及連線，
-本身不直接產生 Python。需要新功能時，另由自訂節點 Agent 產生可編輯的 Python、
-測試資料與 schema，經隔離 worker 測試後，由使用者保存並加入畫布。這些功能依賴外部 Agent
-服務；測試替身通過只能證明本機介面與契約。2026-09-22 的真實外部服務驗證
-第一次收到上游暫時性錯誤，重試時確認上游回傳 HTTP 503；本機 API 正確回報
-502，但兩次都沒有產生可執行節點。因此目前不能把該次紀錄描述為真實 Agent
-生成成功，需在外部服務恢復後重新驗證。
+保存草稿、建立專案、上傳圖片、開始訓練、執行與保存校準、發布或選用版本、保存
+應用、開始即時檢測、建立資料集、保存標註、測試或保存自訂節點等永久操作一律
+**交棒**：畫面會框出真正的按鈕並說明原因，由你親手按下（或按「略過」），
+J.A.R.V.I.S. 收到結果後才繼續。刪除資料、啟動相機、登錄本機路徑與匯入外部模型不屬於
+Agent 的能力；你自己開始的即時相機檢測也不會被 Agent 停止。
+
+操作過程全部看得見：
+
+- 對話時間軸：計畫清單、「我的判斷」（觀察 → 決定）、每個步驟與理由、失敗後
+  的「修正」、等待工作的即時進度、提問與交棒卡片，以及最後的洞察與建議下一步。
+- 操作列：顯示目前步驟、待辦進度與 token 用量，可「跟隨畫面」、暫停或停止。
+- 虛擬游標與焦點框指出正在操作的位置；畫布上的新節點逐一出現並發光，參數變化
+  顯示「前 → 後」標記。
+- J.A.R.V.I.S. 操作某一步時你動手點擊或輸入，任務會自動暫停；按「繼續」恢復。
+- 只有開啟輸入框旁的「看圖」時，J.A.R.V.I.S. 才能查看結果圖或標註圖。
+
+每個任務最多 40 個步驟、預設 60,000 有效 token；系統提示與工具宣告固定放在
+請求前段以命中 Gemini 隱式快取，專案狀態只用 `img3`、`v1` 這類短參照。
+2026-10-28 以 `gemini-3.5-flash` 實測：建立 PatchCore＋CLAHE 流程並設定參數
+2 次呼叫約 5.8k 有效 token（快取 84%），同一對話追問約 2.5k；閒置一段時間後的
+第一個任務因快取失效約 14k–29k。架構、完整工具清單與可靠性規則見
+[J.A.R.V.I.S. 操作架構](docs/agent-runtime.md)。
+
+驗證 Agent：
+
+```bash
+python scripts/verify_agent_runs.py
+```
+
+以模擬模型檢查執行協定（計畫、server／瀏覽器步驟、失敗後修正、交棒、回覆）；
+加上 `--live` 會用真實 Gemini 執行三個情境並列出 token 用量（會產生 API 費用）。
+2026-10-28 的 live 驗證與桌面瀏覽器操作（建立流程 → 檢查接線 → 交棒保存 → 繼續）
+皆完成；訓練、校準與推論因該環境未設定模型權重，只以模擬與測試工具驗證。
+
+需要新功能時，`custom_node.draft` 會開啟自訂節點編輯器，由自訂節點產生器產生
+可編輯的 Python、測試資料與 schema，並在隔離 worker 中測試；保存與加入畫布仍由
+你按下。舊版單次回覆的 `/api/agent/chat` 與測試任務 API 仍保留在後端以維持相容，
+介面已不再使用。
 
 ### Real-time
 
@@ -205,14 +236,14 @@ YOLO 原生擴增會同步調整框標註。擴增仍須保留標籤語意：方
 
 ```mermaid
 flowchart LR
-    Browser[瀏覽器<br/>流程建置 / Label / Agent / Real-time]
+    Browser[瀏覽器<br/>流程建置 / Label / J.A.R.V.I.S. / Real-time]
     Proxy[Caddy<br/>選用 HTTPS]
     Frontend[React + TypeScript + Vinext]
     API[FastAPI<br/>契約、資料、工作與版本]
     Workers[背景工作 / 訓練子程序 / 隔離節點]
     Models[PatchCore / EfficientNet V2-M / YOLO]
     Store[(SQLite + 伺服器磁碟)]
-    Agent[外部 Agent 服務]
+    Agent[Google Gemini API]
 
     Browser --> Frontend
     Browser -. production HTTPS .-> Proxy
@@ -222,7 +253,8 @@ flowchart LR
     API --> Workers --> Models
     API --> Store
     Models --> Store
-    API -. 明確使用 Agent 時 .-> Agent
+    API -. 使用 J.A.R.V.I.S. 時 .-> Agent
+    API -->|Agent 任務事件| Frontend
 ```
 
 開發模式由前端代理 `/api/*` 至固定監聽 `127.0.0.1:8000` 的 FastAPI。前端
@@ -428,26 +460,28 @@ Windows 正式模式使用同一支 Python 管理腳本（先執行 `npm run bui
 `scripts/launch.py` 只從 `.env` 載入明列的變數；直接啟動 Uvicorn 時必須先自行
 匯出變數。
 
-| 變數                          | 用途與預設                                                |
-| ----------------------------- | --------------------------------------------------------- |
-| `INSPECTFLOW_DATA`            | 執行資料根目錄；預設 `data/`                              |
-| `PATCHCORE_MODEL_PATH`        | 可信任的 WideResNet50-2 ImageNet state dict               |
-| `CLASSIFIER_MODEL_PATH`       | 可信任的 EfficientNet V2-M `.pth` 初始權重                |
-| `DETECTOR_MODEL_PATH`         | 可信任的 YOLO26m `.pt` 初始權重                           |
-| `INSPECTFLOW_REQUIRE_GPU`     | 舊版相容設定；目前一律強制 CUDA，設為 `0` 也不允許 CPU  |
-| `INSPECTFLOW_INFERENCE_DEVICE` | 模型執行裝置；預設 `cuda:0`，CUDA 不可用會報錯            |
-| `CUDA_VISIBLE_DEVICES`        | 限制可見 GPU；固定 GPU 模式的 `cuda:0` 指第一張可見卡     |
-| `CUDA_DEVICE_ORDER`           | 選用的 CUDA 裝置排序，例如 `PCI_BUS_ID`                   |
-| `INSPECTFLOW_HOST`            | 前端監聽位址；預設 `127.0.0.1`                            |
-| `INSPECTFLOW_ALLOWED_ORIGINS` | 允許呼叫 API 的瀏覽器 origin；供其他裝置或 HTTPS 入口使用 |
-| `INSPECTFLOW_PUBLIC_URL`      | 對外顯示與健康檢查網址；預設為前端網址                    |
-| `VINEXT_TRUSTED_HOSTS`        | 反向代理後前端信任的 Host                                 |
-| `INSPECTFLOW_CADDY_BINARY`    | Caddy 執行檔；啟用 Caddy 時預設 `data/bin/caddy`          |
-| `INSPECTFLOW_CADDY_CONFIG`    | Caddyfile 路徑；設定後才啟用 Caddy                        |
-| `GEMINI_API_KEY`              | Agent 的伺服器端憑證；不得放在前端或提交 repository       |
-| `OLLAMA_MODEL`、`OLLAMA_URL`  | 僅供舊版 `/plan`；URL 預設 `http://127.0.0.1:11434`       |
-| `INSPECTFLOW_CUSTOM_RUNNER`   | 預設 `auto`；Windows 原生 `windows-appcontainer`、Linux `bwrap` |
-| `INSPECTFLOW_CUSTOM_PYTHON`   | 僅 Linux 的系統 Python，例如 `/usr/bin/python3.12`        |
+| 變數                             | 用途與預設                                                             |
+| -------------------------------- | ---------------------------------------------------------------------- |
+| `INSPECTFLOW_DATA`               | 執行資料根目錄；預設 `data/`                                           |
+| `PATCHCORE_MODEL_PATH`           | 可信任的 WideResNet50-2 ImageNet state dict                            |
+| `CLASSIFIER_MODEL_PATH`          | 可信任的 EfficientNet V2-M `.pth` 初始權重                             |
+| `DETECTOR_MODEL_PATH`            | 可信任的 YOLO26m `.pt` 初始權重                                        |
+| `INSPECTFLOW_REQUIRE_GPU`        | 舊版相容設定；目前一律強制 CUDA，設為 `0` 也不允許 CPU                 |
+| `INSPECTFLOW_INFERENCE_DEVICE`   | 模型執行裝置；預設 `cuda:0`，CUDA 不可用會報錯                         |
+| `CUDA_VISIBLE_DEVICES`           | 限制可見 GPU；固定 GPU 模式的 `cuda:0` 指第一張可見卡                  |
+| `CUDA_DEVICE_ORDER`              | 選用的 CUDA 裝置排序，例如 `PCI_BUS_ID`                                |
+| `INSPECTFLOW_HOST`               | 前端監聽位址；預設 `127.0.0.1`                                         |
+| `INSPECTFLOW_ALLOWED_ORIGINS`    | 允許呼叫 API 的瀏覽器 origin；供其他裝置或 HTTPS 入口使用              |
+| `INSPECTFLOW_PUBLIC_URL`         | 對外顯示與健康檢查網址；預設為前端網址                                 |
+| `VINEXT_TRUSTED_HOSTS`           | 反向代理後前端信任的 Host                                              |
+| `INSPECTFLOW_CADDY_BINARY`       | Caddy 執行檔；啟用 Caddy 時預設 `data/bin/caddy`                       |
+| `INSPECTFLOW_CADDY_CONFIG`       | Caddyfile 路徑；設定後才啟用 Caddy                                     |
+| `GEMINI_API_KEY`                 | J.A.R.V.I.S. 呼叫 Gemini 的伺服器端憑證；不得放在前端或提交 repository |
+| `INSPECTFLOW_AGENT_TOKEN_BUDGET` | 每個 Agent 任務的有效 token 上限；預設 `60000`                         |
+| `INSPECTFLOW_AGENT_MAX_CALLS`    | 每個 Agent 任務的 Gemini 呼叫上限；預設 `14`                           |
+| `OLLAMA_MODEL`、`OLLAMA_URL`     | 僅供舊版 `/plan`；URL 預設 `http://127.0.0.1:11434`                    |
+| `INSPECTFLOW_CUSTOM_RUNNER`      | 預設 `auto`；Windows 原生 `windows-appcontainer`、Linux `bwrap`        |
+| `INSPECTFLOW_CUSTOM_PYTHON`      | 僅 Linux 的系統 Python，例如 `/usr/bin/python3.12`                     |
 
 讓區域網路上的其他裝置連線時，前端可監聽 `0.0.0.0:5173`，但 API 仍固定在
 `127.0.0.1:8000`，並透過前端轉送：
@@ -471,8 +505,10 @@ INSPECTFLOW_ALLOWED_ORIGINS=http://192.168.1.100:5173
 代表磁碟空間立即釋放；系統沒有完整的自動保留期限或每人容量配額，部署者需
 自行安排磁碟監控、備份及清理。
 
-一般訓練與檢測不會把圖片送到外部 Agent 服務。明確使用 Agent 時，需求文字、
-先前問答及附加參考圖片會送至後端管理的 Google Gemini 服務；應用規劃還會傳送
+一般訓練與檢測不會把圖片送到外部服務。使用 J.A.R.V.I.S. 時，需求文字、先前對話
+摘要、專案狀態摘要（名稱、數量與短參照，不含 UUID 與模型路徑）、目前畫面與
+未保存草稿的摘要、工具結果及附加參考圖片會送至後端管理的 Google Gemini 服務；
+結果圖與標註圖只有在你開啟「看圖」時才會縮小後送出。應用規劃還會傳送
 模型／類別、節點參數與畫布。自訂節點生成／修改可包含程式、測試、既有定義及
 上游結構化輸出樣本。一般應用規劃不傳送權重檔、模型路徑或即時相機串流。
 自訂 Python 只在 Windows 原生 LPAC／Job 或 Linux
@@ -559,6 +595,14 @@ npm run build:local
 完全空閒。用 `CUDA_VISIBLE_DEVICES` 指定可見卡，確認 CUDA 版 PyTorch 與驅動
 可用；若顯存不足，降低 Batch size 或停止其他占用 GPU 的工作。程式不會
 自動改用 CPU。環境變數修改後需重新啟動服務。
+
+### J.A.R.V.I.S. 停在「等你操作」或「畫面連線中斷」
+
+「等你操作」表示 J.A.R.V.I.S. 已把需要永久保存的操作交給你：按下被框出的按鈕，或按
+「略過」讓它改用其他做法。瀏覽器步驟 45 秒沒有回應（例如分頁被關閉或切到背景）
+時任務會暫停，回到頁面按操作列的「繼續」即可重新執行同一步。同一任務只由一個
+分頁執行，其他分頁只同步顯示；在另一個分頁按「繼續」會把執行權移過去。
+狀態顯示「未設定金鑰」時，請在 `.env` 設定 `GEMINI_API_KEY` 後重新啟動服務。
 
 ### Agent 回報 502 或上游 503
 

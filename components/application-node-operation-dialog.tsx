@@ -11,9 +11,11 @@ import {
 import StudioButton from '@/components/studio-button';
 import ApplicationParameterFields, {
   isVisualApplicationField,
+  type ParameterFlash,
 } from '@/components/application-parameter-fields';
 import type { Project, Rect } from '@/lib/inspection';
 import {
+  describePipelineValue,
   pipelineLabels,
   type JsonObject,
   type ParameterSchema,
@@ -30,37 +32,81 @@ type Props = {
   upstreamRoi?: Rect;
   disabled: boolean;
   onApply: (params: JsonObject, imageId: string) => void;
+  // Parameters an Agent step just changed, highlighted in the summary.
+  flash?: ParameterFlash | null;
 };
+
+const SUMMARY_LIMIT = 8;
 
 export default function ApplicationNodeOperationDialog(props: Props) {
   const [open, setOpen] = useState(false);
-  const { node, fields } = props;
+  const { node, fields, flash } = props;
   const hasVisualField = Object.entries(fields).some(([key, schema]) =>
     isVisualApplicationField(node, key, schema),
   );
+  const entries = Object.entries(fields);
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger
-        render={
-          <StudioButton className="primary full" disabled={props.disabled} />
-        }
-      >
-        <Maximize2 size={16} /> 開啟節點操作
-      </DialogTrigger>
-      <DialogContent className="cf-workbench application-node-dialog">
-        <DialogTitle>
-          {node.data.label || pipelineLabels[node.data.kind]} 操作
-        </DialogTitle>
-        {open && (
-          <OperationForm
-            {...props}
-            hasVisualField={hasVisualField}
-            close={() => setOpen(false)}
-          />
-        )}
-      </DialogContent>
-    </Dialog>
+    <>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogTrigger
+          render={
+            <StudioButton
+              className="primary full"
+              disabled={props.disabled}
+              data-agent-anchor="pipeline.node-dialog.open"
+            />
+          }
+        >
+          <Maximize2 size={16} /> 開啟節點操作
+        </DialogTrigger>
+        <DialogContent className="cf-workbench application-node-dialog">
+          <DialogTitle>
+            {node.data.label || pipelineLabels[node.data.kind]} 操作
+          </DialogTitle>
+          {open && (
+            <OperationForm
+              {...props}
+              hasVisualField={hasVisualField}
+              close={() => setOpen(false)}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+      {entries.length > 0 && (
+        // Current settings at a glance, so edits made outside the dialog
+        // (including Agent steps) stay visible in the inspector.
+        <dl className="application-node-summary" aria-label="目前節點設定">
+          {entries.slice(0, SUMMARY_LIMIT).map(([key, schema]) => {
+            const flashed = Boolean(flash?.keys.includes(key));
+            return (
+              <div
+                key={key}
+                data-agent-anchor={`pipeline.param.${key}`}
+                data-agent-changed={flashed || undefined}
+              >
+                {flashed && flash && (
+                  <span key={flash.at} className="cf-param-flash" aria-hidden />
+                )}
+                <dt title={schema.description}>{schema.title ?? key}</dt>
+                <dd>
+                  {describePipelineValue(
+                    schema,
+                    node.data.params[key] ?? schema.default,
+                  )}
+                </dd>
+              </div>
+            );
+          })}
+          {entries.length > SUMMARY_LIMIT && (
+            <div>
+              <dt>其他設定</dt>
+              <dd>{entries.length - SUMMARY_LIMIT} 項</dd>
+            </div>
+          )}
+        </dl>
+      )}
+    </>
   );
 }
 
@@ -80,6 +126,15 @@ function OperationForm({
   const [draftParams, setDraftParams] = useState<JsonObject>(() =>
     structuredClone(node.data.params),
   );
+  // Parameters can change while the dialog is open (an Agent step writes the
+  // canvas directly). Adopt them so 套用設定 never restores stale values.
+  const [sourceParams, setSourceParams] = useState(node.data.params);
+  const [synced, setSynced] = useState(false);
+  if (sourceParams !== node.data.params) {
+    setSourceParams(node.data.params);
+    setDraftParams(structuredClone(node.data.params));
+    setSynced(true);
+  }
   const [draftImageId, setDraftImageId] = useState(() =>
     project.images.some((image) => image.id === initialImageId)
       ? initialImageId
@@ -104,6 +159,11 @@ function OperationForm({
         close();
       }}
     >
+      {synced && (
+        <output className="cf-hint application-node-dialog-synced">
+          Agent 剛更新了這個節點，表單已同步為最新設定。
+        </output>
+      )}
       <fieldset
         className="cf-fields application-node-dialog-fields"
         disabled={disabled}
@@ -189,7 +249,12 @@ function OperationForm({
         <button type="button" onClick={close}>
           取消
         </button>
-        <button type="submit" className="primary" disabled={disabled}>
+        <button
+          type="submit"
+          className="primary"
+          disabled={disabled}
+          data-agent-anchor="pipeline.node-dialog.apply"
+        >
           套用設定
         </button>
       </div>

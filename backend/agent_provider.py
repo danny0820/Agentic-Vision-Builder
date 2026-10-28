@@ -332,6 +332,26 @@ def _post(url, headers, payload):
         raise HTTPException(502, 'Agent API 回覆格式無法解析。') from None
 
 
+def _usage(provider, result) -> dict:
+    """Token counts of one reply as {prompt, cached, output, thoughts}; missing fields count as 0."""
+    meta = result.get('usageMetadata' if provider == 'gemini' else 'usage')
+    meta = meta if isinstance(meta, dict) else {}
+
+    def number(value):
+        return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else 0
+
+    if provider == 'gemini':
+        prompt, cached = number(meta.get('promptTokenCount')), number(meta.get('cachedContentTokenCount'))
+        output, thoughts = number(meta.get('candidatesTokenCount')), number(meta.get('thoughtsTokenCount'))
+    else:
+        details, reasoning = (value if isinstance(value, dict) else {} for value in (
+            meta.get('prompt_tokens_details'), meta.get('completion_tokens_details')))
+        prompt, cached = number(meta.get('prompt_tokens')), number(details.get('cached_tokens'))
+        thoughts = number(reasoning.get('reasoning_tokens'))
+        output = max(number(meta.get('completion_tokens')) - thoughts, 0)
+    return {'prompt': prompt, 'cached': min(cached, prompt), 'output': output, 'thoughts': thoughts}
+
+
 def complete(root, system: str, prompt: str, images: list[dict], *, session=None,
              max_output_tokens=MAX_OUTPUT_TOKENS):
     if (isinstance(max_output_tokens, bool) or not isinstance(max_output_tokens, int)
@@ -394,7 +414,8 @@ def complete(root, system: str, prompt: str, images: list[dict], *, session=None
         raise HTTPException(502, 'Agent 沒有回傳可使用的內容。')
     # Even a misbehaving upstream must not reflect the authentication header
     # into a persisted workflow plan or the browser response.
-    return {'text': text.strip().replace(key, '[REDACTED]'), 'provider': provider, 'model': model}
+    return {'text': text.strip().replace(key, '[REDACTED]'), 'provider': provider, 'model': model,
+            'usage': _usage(provider, result)}
 
 
 def register(app, api):

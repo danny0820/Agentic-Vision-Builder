@@ -8,15 +8,18 @@ export default function FlowImagePicker({
   selected,
   onChange,
   disabled,
+  anchor,
 }: {
   label: string;
   images: Asset[];
   selected: string[];
   onChange: (ids: string[]) => void;
   disabled: boolean;
+  // Agent spotlight target (lib/agent-bridge resolveAgentAnchor).
+  anchor?: string;
 }) {
   return (
-    <div className="flow-image-picker">
+    <div className="flow-image-picker" data-agent-anchor={anchor}>
       <CollapsibleSection title={`${label} · 已選 ${selected.length} 張`}>
         <div className="toolbar">
           <button

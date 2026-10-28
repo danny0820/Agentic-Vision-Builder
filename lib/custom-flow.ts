@@ -58,7 +58,16 @@ export type AgentClarifyingQuestion = {
   question: string;
   options: string[];
 };
+// Gemini tokens spent by one generator request (summed over its attempts).
+export type AgentNodeUsage = {
+  prompt: number;
+  cached: number;
+  output: number;
+  thoughts: number;
+};
+
 export type AgentNodeReply = {
+  usage?: AgentNodeUsage;
   drafts?: JsonObject[];
   diagnostics?: JsonObject[];
   attempts?: JsonObject[];
@@ -346,4 +355,494 @@ export function validatePipeline(
   if (visited.size !== nodes.length)
     errors.push('流程包含未連接的節點或迴圈。');
   return [...new Set(errors)];
+}
+
+// ---------------------------------------------------------------------------
+// Application canvas editing helpers shared by the workbench UI and the
+// Agent commands that drive it. Node references are a node id, a kind that
+// occurs once, or `kind#n` (the n-th node of that kind in canvas order).
+
+// Parameters of built-in nodes; custom nodes use their own params_schema.
+// Mirrors backend/pipeline_runtime.py NATIVE_PARAMS and its value ranges.
+export const pipelineBuiltinSchemas: Partial<
+  Record<PipelineKind, Record<string, ParameterSchema>>
+> = {
+  detection_roi: {
+    roi: {
+      type: 'object',
+      format: 'detection_roi',
+      title: '檢測區域',
+      default: { x: 0, y: 0, w: 1, h: 1 },
+    },
+  },
+  detector: {
+    class_agnostic_nms: {
+      type: 'boolean',
+      title: '跨類別合併高度重疊框（計數用）',
+      default: false,
+    },
+    confidence: {
+      type: 'number',
+      title: '最低信心',
+      default: 0.25,
+      minimum: 0,
+      maximum: 1,
+    },
+    iou: {
+      type: 'number',
+      title: '重疊框抑制 IoU',
+      default: 0.7,
+      minimum: 0,
+      maximum: 1,
+    },
+  },
+  tracker: {
+    class_agnostic: {
+      type: 'boolean',
+      title: '類別變動時保留同一物件編號',
+      default: false,
+    },
+    iou_threshold: {
+      type: 'number',
+      title: '配對 IoU 門檻',
+      default: 0.1,
+      minimum: 0,
+      maximum: 1,
+    },
+    max_missed: {
+      type: 'integer',
+      title: '保留遺失影格數',
+      default: 8,
+      minimum: 0,
+      maximum: 300,
+    },
+    max_distance: {
+      type: 'number',
+      title: '最大配對距離（原圖對角線比例）',
+      default: 0.15,
+      minimum: 0,
+      maximum: 1,
+    },
+  },
+  object_crop: {
+    padding: {
+      type: 'number',
+      title: '邊界留白比例',
+      default: 0,
+      minimum: 0,
+      maximum: 1,
+    },
+  },
+  preprocess: {
+    size: {
+      type: 'integer',
+      title: '前處理縮放尺寸',
+      default: 224,
+      minimum: 16,
+      maximum: 2048,
+    },
+  },
+};
+
+// Kinds a linear application flow may contain only once (backend graph rules).
+export const pipelineSingletonKinds: readonly PipelineKind[] = [
+  'input',
+  'detection_roi',
+  'detector',
+  'tracker',
+  'object_crop',
+  'result',
+];
+
+// Footprint used for layout and camera framing before React Flow measures.
+export const PIPELINE_NODE_BOX = { width: 214, height: 90 };
+
+export function isJsonObject(value: unknown): value is JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function isPipelineKind(value: unknown): value is PipelineKind {
+  return typeof value === 'string' && Object.hasOwn(pipelineLabels, value);
+}
+
+export function pipelineNodeTitle(node: PipelineNode): string {
+  return node.data.label || pipelineLabels[node.data.kind];
+}
+
+export function pipelineNodeRef(
+  nodes: PipelineNode[],
+  node: PipelineNode,
+): string {
+  const same = nodes.filter((item) => item.data.kind === node.data.kind);
+  if (same.length <= 1) return node.data.kind;
+  return `${node.data.kind}#${same.findIndex((item) => item.id === node.id) + 1}`;
+}
+
+export function resolvePipelineNode(
+  nodes: PipelineNode[],
+  value: unknown,
+): { node: PipelineNode } | { error: string } {
+  const listing = () =>
+    nodes.map((node) => pipelineNodeRef(nodes, node)).join('、') ||
+    '（畫布沒有節點）';
+  if (typeof value !== 'string' || !value.trim())
+    return { error: `缺少節點參照；目前節點：${listing()}` };
+  const ref = value.trim().replace(/^pnode:/, '');
+  const byId = nodes.find((node) => node.id === ref);
+  if (byId) return { node: byId };
+  const numbered = /^([a-z_]+)\s*#\s*(\d{1,3})$/i.exec(ref);
+  const kind = (numbered ? numbered[1] : ref).toLowerCase();
+  if (isPipelineKind(kind)) {
+    const same = nodes.filter((node) => node.data.kind === kind);
+    if (numbered) {
+      const node = same[Number(numbered[2]) - 1];
+      if (node) return { node };
+    } else if (same.length === 1) return { node: same[0] };
+    else if (same.length > 1)
+      return {
+        error: `畫布有 ${same.length} 個 ${kind} 節點，請改用 ${same
+          .map((_, index) => `${kind}#${index + 1}`)
+          .join('、')}`,
+      };
+  }
+  const byLabel = nodes.filter((node) => pipelineNodeTitle(node) === ref);
+  if (byLabel.length === 1) return { node: byLabel[0] };
+  return {
+    error: `找不到節點「${ref.slice(0, 40)}」；目前節點：${listing()}`,
+  };
+}
+
+// Nodes in data-flow order from the input node, plus anything not reached.
+export function pipelineChain(
+  nodes: PipelineNode[],
+  edges: { source: string; target: string }[],
+) {
+  const order: PipelineNode[] = [];
+  const seen = new Set<string>();
+  let current =
+    nodes.find((node) => node.data.kind === 'input') ??
+    nodes.find((node) => !edges.some((edge) => edge.target === node.id));
+  while (current && !seen.has(current.id)) {
+    const node: PipelineNode = current;
+    seen.add(node.id);
+    order.push(node);
+    const next = edges.find((edge) => edge.source === node.id)?.target;
+    current = nodes.find((item) => item.id === next);
+  }
+  return { order, unlinked: nodes.filter((node) => !seen.has(node.id)) };
+}
+
+export function pipelineChainText(
+  nodes: PipelineNode[],
+  edges: { source: string; target: string }[],
+): string {
+  if (!nodes.length) return '（空白畫布）';
+  const { order, unlinked } = pipelineChain(nodes, edges);
+  const ref = (node: PipelineNode) => pipelineNodeRef(nodes, node);
+  const chain = order.map(ref).join(' → ');
+  return unlinked.length
+    ? `${chain}；未連接：${unlinked.map(ref).join('、')}`
+    : chain;
+}
+
+// Short, user-facing reason a node blocks saving (null when it looks fine).
+export function pipelineNodeProblem(
+  node: PipelineNode,
+  edges: { source: string; target: string }[],
+): string | null {
+  const { kind } = node.data;
+  if (
+    (kind === 'detector' || kind === 'classifier') &&
+    !node.data.artifact_id &&
+    !node.data.version_id
+  )
+    return '缺模型';
+  if (
+    kind === 'custom_logic' &&
+    (!node.data.definition_id || !node.data.definition_version)
+  )
+    return '未綁定版本';
+  const incoming = edges.filter((edge) => edge.target === node.id).length;
+  const outgoing = edges.filter((edge) => edge.source === node.id).length;
+  if (
+    incoming !== (kind === 'input' ? 0 : 1) ||
+    outgoing !== (kind === 'result' ? 0 : 1)
+  )
+    return '待連接';
+  if (
+    kind === 'detection_roi' &&
+    node.data.params.roi !== undefined &&
+    !isDetectionRoi(node.data.params.roi)
+  )
+    return 'ROI 無效';
+  return null;
+}
+
+type ParamValueCheck =
+  | { ok: true; value: unknown }
+  | { ok: false; error: string };
+
+function lenientNumber(value: unknown) {
+  return typeof value === 'string' && value.trim() !== ''
+    ? Number(value)
+    : value;
+}
+
+function checkParamValue(
+  key: string,
+  schema: ParameterSchema,
+  raw: unknown,
+): ParamValueCheck {
+  const name = schema.title ? `${schema.title}（${key}）` : key;
+  const fail = (rule: string): ParamValueCheck => ({
+    ok: false,
+    error: `${name}${rule}`,
+  });
+  if (schema.format === 'detection_roi') {
+    if (!isDetectionRoi(raw))
+      return fail('需為 0–1 的 {x, y, w, h}，寬高大於 0 且不可超出畫面');
+    return { ok: true, value: { x: raw.x, y: raw.y, w: raw.w, h: raw.h } };
+  }
+  if (schema.type === 'line' || schema.format === 'line') {
+    if (
+      !isLine(raw) ||
+      ![raw.x1, raw.y1, raw.x2, raw.y2].every(
+        (value) => Number.isFinite(value) && value >= 0 && value <= 1,
+      )
+    )
+      return fail('需為 0–1 的 {x1, y1, x2, y2} 端點');
+    if (raw.x1 === raw.x2 && raw.y1 === raw.y2)
+      return fail('的兩個端點不可重疊');
+    return {
+      ok: true,
+      value: { x1: raw.x1, y1: raw.y1, x2: raw.x2, y2: raw.y2 },
+    };
+  }
+  if (schema.enum) {
+    const match = schema.enum.find(
+      (item) => item === raw || String(item) === String(raw),
+    );
+    return match === undefined
+      ? fail(`只能是：${schema.enum.join('、')}`)
+      : { ok: true, value: match };
+  }
+  switch (schema.type) {
+    case 'boolean':
+      if (typeof raw === 'boolean') return { ok: true, value: raw };
+      if (raw === 'true' || raw === 'false')
+        return { ok: true, value: raw === 'true' };
+      return fail('必須是 true 或 false');
+    case 'number':
+    case 'integer': {
+      const value = lenientNumber(raw);
+      if (typeof value !== 'number' || !Number.isFinite(value))
+        return fail('必須是數字');
+      if (schema.type === 'integer' && !Number.isInteger(value))
+        return fail('必須是整數');
+      if (
+        (schema.minimum !== undefined && value < schema.minimum) ||
+        (schema.maximum !== undefined && value > schema.maximum)
+      )
+        return fail(
+          `需介於 ${schema.minimum ?? '−∞'} 到 ${schema.maximum ?? '∞'}`,
+        );
+      return { ok: true, value };
+    }
+    case 'string':
+      return typeof raw === 'string' && raw.length <= 2000
+        ? { ok: true, value: raw }
+        : fail('必須是文字');
+    case 'object':
+      if (!isJsonObject(raw)) return fail('必須是物件');
+      if (
+        key === 'thresholds' &&
+        Object.values(raw).some(
+          (value) =>
+            typeof value !== 'number' ||
+            !Number.isFinite(value) ||
+            value < 0 ||
+            value > 1,
+        )
+      )
+        return fail('的每個門檻必須是 0–1 數值');
+      if (
+        key === 'routes' &&
+        Object.values(raw).some(
+          (value) => typeof value !== 'string' || !value.trim(),
+        )
+      )
+        return fail('的每個類別都要對應非空白的通道名稱');
+      return { ok: true, value: raw };
+    case 'array':
+      return Array.isArray(raw) ? { ok: true, value: raw } : fail('必須是陣列');
+    default:
+      return { ok: true, value: raw };
+  }
+}
+
+// Validates an Agent parameter patch against a node's schema. `null` values
+// are kept so callers can reset that parameter to its default.
+export function checkPipelineParams(
+  fields: Record<string, ParameterSchema>,
+  patch: JsonObject,
+  owner: string,
+): { ok: true; params: JsonObject } | { ok: false; error: string } {
+  const keys = Object.keys(fields);
+  const params: JsonObject = {};
+  for (const [key, raw] of Object.entries(patch)) {
+    const schema = fields[key];
+    if (!schema)
+      return {
+        ok: false,
+        error: keys.length
+          ? `「${owner}」沒有參數「${key}」；可用：${keys.join('、')}`
+          : `「${owner}」沒有可調整的參數`,
+      };
+    if (raw === null) {
+      params[key] = null;
+      continue;
+    }
+    const checked = checkParamValue(key, schema, raw);
+    if (!checked.ok) return checked;
+    params[key] = checked.value;
+  }
+  return { ok: true, params };
+}
+
+export function formatPipelineNumber(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  return Number.isInteger(value) ? String(value) : String(+value.toFixed(3));
+}
+
+const percentText = (value: number) => `${Math.round(value * 100)}%`;
+
+// One short diff label for a canvas badge, e.g. 「最低信心 0.25→0.4」.
+export function pipelineParamDiff(
+  fields: Record<string, ParameterSchema>,
+  before: JsonObject,
+  after: JsonObject,
+  keys: string[],
+): string {
+  const read = (params: JsonObject, key: string) =>
+    params[key] ?? fields[key]?.default;
+  const changed = keys.filter(
+    (key) =>
+      JSON.stringify(read(before, key)) !== JSON.stringify(read(after, key)),
+  );
+  if (!changed.length) return '設定未變';
+  const key = changed[0];
+  const schema = fields[key] ?? {};
+  const title = schema.title && schema.title.length <= 8 ? schema.title : key;
+  const next = read(after, key);
+  let text: string;
+  if (schema.format === 'detection_roi' && isDetectionRoi(next))
+    text = `ROI ${percentText(next.w)}×${percentText(next.h)}`;
+  else if (isLine(next)) text = `${title}已移動`;
+  else if (typeof next === 'number')
+    text = `${title} ${formatPipelineNumber(read(before, key))}→${formatPipelineNumber(next)}`;
+  else if (typeof next === 'boolean') text = `${title} ${next ? '開' : '關'}`;
+  else if (typeof next === 'string') text = `${title} → ${next.slice(0, 12)}`;
+  else text = `${title}已更新`;
+  return changed.length > 1 ? `${text} 等 ${changed.length} 項` : text;
+}
+
+// Readable value for parameter summaries (percentages for spatial values).
+export function describePipelineValue(
+  schema: ParameterSchema,
+  value: unknown,
+): string {
+  if (value === undefined || value === null) return '—';
+  if (schema.format === 'detection_roi' && isDetectionRoi(value))
+    return value.x === 0 && value.y === 0 && value.w === 1 && value.h === 1
+      ? '全畫面'
+      : `左 ${percentText(value.x)}・上 ${percentText(value.y)}・${percentText(value.w)}×${percentText(value.h)}`;
+  if (isLine(value))
+    return `(${percentText(value.x1)}, ${percentText(value.y1)}) → (${percentText(value.x2)}, ${percentText(value.y2)})`;
+  if (typeof value === 'boolean') return value ? '是' : '否';
+  if (typeof value === 'number') return formatPipelineNumber(value);
+  if (typeof value === 'string') return value || '—';
+  if (Array.isArray(value)) return `${value.length} 項`;
+  if (isJsonObject(value)) return `${Object.keys(value).length} 項`;
+  return '—';
+}
+
+// Short schema hints so the model knows which values a node accepts.
+export function pipelineFieldHints(fields: Record<string, ParameterSchema>) {
+  return Object.fromEntries(
+    Object.entries(fields)
+      .slice(0, 16)
+      .map(([key, schema]) => {
+        if (schema.format === 'detection_roi') return [key, 'roi{x,y,w,h} 0–1'];
+        if (schema.type === 'line' || schema.format === 'line')
+          return [key, 'line{x1,y1,x2,y2} 0–1'];
+        if (schema.enum) return [key, `enum ${schema.enum.join('/')}`];
+        if (schema.type === 'number' || schema.type === 'integer')
+          return [
+            key,
+            schema.minimum !== undefined || schema.maximum !== undefined
+              ? `${schema.type} ${schema.minimum ?? ''}..${schema.maximum ?? ''}`
+              : schema.type,
+          ];
+        return [key, schema.type ?? 'any'];
+      }),
+  );
+}
+
+// Rounds numbers and truncates nesting so Agent tool results stay small.
+export function compactPipelineValue(value: unknown, depth = 0): unknown {
+  if (typeof value === 'number')
+    return Number.isInteger(value) ? value : Number(value.toPrecision(4));
+  if (typeof value === 'string')
+    return value.length > 80 ? `${value.slice(0, 79)}…` : value;
+  if (Array.isArray(value))
+    return depth > 2
+      ? `${value.length} 項`
+      : value.slice(0, 8).map((item) => compactPipelineValue(item, depth + 1));
+  if (isJsonObject(value))
+    return depth > 2
+      ? `${Object.keys(value).length} 項`
+      : Object.fromEntries(
+          Object.entries(value)
+            .slice(0, 16)
+            .map(([key, item]) => [key, compactPipelineValue(item, depth + 1)]),
+        );
+  return value;
+}
+
+// First free slot near the preferred points, falling back to the grid the
+// palette has always used, so new nodes never land on top of existing ones.
+export function freePipelinePosition(
+  nodes: PipelineNode[],
+  preferred: { x: number; y: number }[] = [],
+): { x: number; y: number } {
+  const clear = (point: { x: number; y: number }) =>
+    nodes.every(
+      (node) =>
+        Math.abs(node.position.x - point.x) >= PIPELINE_NODE_BOX.width + 22 ||
+        Math.abs(node.position.y - point.y) >= PIPELINE_NODE_BOX.height + 24,
+    );
+  for (const point of preferred) if (clear(point)) return point;
+  for (let row = 0; row < 60; row += 1)
+    for (let column = 0; column < 3; column += 1) {
+      const point = { x: 100 + column * 260, y: 100 + row * 150 };
+      if (clear(point)) return point;
+    }
+  return { x: 100, y: 100 + nodes.length * 150 };
+}
+
+export function pipelineBounds(nodes: PipelineNode[]) {
+  if (!nodes.length) return null;
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const node of nodes) {
+    const width = node.measured?.width ?? PIPELINE_NODE_BOX.width;
+    const height = node.measured?.height ?? PIPELINE_NODE_BOX.height;
+    left = Math.min(left, node.position.x);
+    top = Math.min(top, node.position.y);
+    right = Math.max(right, node.position.x + width);
+    bottom = Math.max(bottom, node.position.y + height);
+  }
+  return { x: left, y: top, width: right - left, height: bottom - top };
 }

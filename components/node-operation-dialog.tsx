@@ -49,6 +49,10 @@ type Props = {
   onRemove: (asset: Asset) => void;
   onRemoveAll: (assets: Asset[]) => void;
   onApply: (changes: NodeOperationChanges) => Promise<void>;
+  // Optional controlled state, so an Agent handoff can open the dialog and
+  // point at the real upload button. Uncontrolled when `open` is omitted.
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 };
 
 const taskNames: Partial<Record<Kind, string>> = {
@@ -203,8 +207,13 @@ const imageOperationFields: Partial<Record<Kind, ImageOperationField[]>> = {
 };
 
 export default function NodeOperationDialog(props: Props) {
-  const [open, setOpen] = useState(false);
+  const [localOpen, setLocalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const open = props.open ?? localOpen;
+  const setOpen = (value: boolean) => {
+    if (props.open === undefined) setLocalOpen(value);
+    props.onOpenChange?.(value);
+  };
   const { node, project } = props;
   const supervisedInput =
     node.data.kind === 'train_input' && project.method !== 'patchcore';
@@ -239,7 +248,11 @@ export default function NodeOperationDialog(props: Props) {
     >
       <DialogTrigger
         render={
-          <StudioButton className="primary full" disabled={props.disabled} />
+          <StudioButton
+            className="primary full"
+            disabled={props.disabled}
+            data-agent-anchor="node-dialog.open"
+          />
         }
       >
         <Maximize2 size={16} />
@@ -617,6 +630,7 @@ function OperationForm({
                 type="button"
                 className="primary"
                 disabled={locked}
+                data-agent-anchor="images.upload"
                 onClick={onUpload}
               >
                 <Upload size={16} />
@@ -626,6 +640,7 @@ function OperationForm({
                 type="button"
                 className="secondary"
                 disabled={locked}
+                data-agent-anchor="images.upload-folder"
                 onClick={onFolder}
               >
                 上傳資料夾
@@ -917,6 +932,7 @@ function OperationForm({
               <StudioButton
                 type="submit"
                 className="primary save-action"
+                data-agent-anchor="node-dialog.save"
                 busy={saving}
                 disabled={
                   locked ||

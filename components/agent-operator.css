@@ -1,0 +1,990 @@
+/* Agent operating overlays: operating bar, ghost cursor, spotlight and the
+   handoff callout. Amber means J.A.R.V.I.S. is acting, signal blue means it is
+   your turn. Only the bar, callout, edge hint and toast take pointer input.
+   Layers: bar 46 (over the agent window, under menus and popovers at 50),
+   raised to 55 while a dialog is open so 暫停 and 停止 stay reachable over
+   it (the bar then docks below the dialog's title); ring 60, tag and edge
+   hint 61, callout and notes 62, cursor 63, toast 64 (all above dialogs so
+   J.A.R.V.I.S. can point inside them). */
+.agent-op-layer {
+  display: contents;
+  --agent-op-z-bar: 46;
+  --agent-op-z-ring: 60;
+  --agent-op-z-tag: 61;
+  --agent-op-z-callout: 62;
+  --agent-op-z-cursor: 63;
+  --agent-op-z-toast: 64;
+}
+body:has(
+    [data-slot='dialog-content'],
+    [data-slot='alert-dialog-content'],
+    [data-slot='sheet-content']
+  )
+  .agent-op-layer {
+  --agent-op-z-bar: 55;
+}
+
+/* ---------------------------------------------------------------------
+   Operating bar */
+.agent-op-bar {
+  --agent-op-tone: var(--champagne);
+  position: fixed;
+  top: calc(var(--topbar-height) + 8px);
+  left: 50%;
+  z-index: var(--agent-op-z-bar);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: max-content;
+  max-width: min(980px, calc(100vw - 32px));
+  min-height: 46px;
+  padding: 5px 5px 5px 14px;
+  border: 1px solid
+    color-mix(in srgb, var(--agent-op-tone) 32%, var(--line-strong));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-panel) 86%, transparent);
+  box-shadow:
+    var(--shadow-hairline),
+    var(--shadow-md),
+    0 0 0 4px color-mix(in srgb, var(--agent-op-tone) 6%, transparent);
+  backdrop-filter: blur(18px) saturate(1.4);
+  color: var(--foreground);
+  font-size: 12px;
+  line-height: 1.35;
+  translate: -50% 0;
+  transition:
+    border-color var(--motion-standard) var(--ease-out),
+    box-shadow var(--motion-standard) var(--ease-out);
+  animation: agent-op-drop 460ms var(--ease-out) both;
+}
+.agent-op-bar[data-dock='bottom'] {
+  top: auto;
+  bottom: 20px;
+  animation-name: agent-op-rise;
+}
+/* A finished run stays for a moment with its outcome, then fades. */
+.agent-op-bar:not([data-live]) {
+  animation:
+    agent-op-drop 460ms var(--ease-out) both,
+    agent-op-fade 420ms 2.3s var(--ease-in-out) forwards;
+}
+.agent-op-bar[data-dock='bottom']:not([data-live]) {
+  animation-name: agent-op-rise, agent-op-fade;
+}
+.agent-op-bar[data-tone='attention'] {
+  --agent-op-tone: var(--signal);
+}
+.agent-op-bar[data-tone='paused'],
+.agent-op-bar[data-tone='idle'] {
+  --agent-op-tone: var(--muted-foreground);
+}
+.agent-op-bar[data-tone='warning'] {
+  --agent-op-tone: var(--warning);
+}
+.agent-op-bar[data-tone='success'] {
+  --agent-op-tone: var(--sage);
+}
+.agent-op-bar[data-tone='error'] {
+  --agent-op-tone: var(--clay);
+}
+
+/* Light beam along the lower edge while the Agent works; becomes a
+   determinate fill while it waits for a job with known progress. */
+.agent-op-bar-beam {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.agent-op-bar-beam::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 40%;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--amber-fill) 40%,
+    var(--amber-bright) 55%,
+    transparent
+  );
+  box-shadow: 0 0 12px var(--glow);
+  opacity: 0;
+  transition: opacity 400ms var(--ease-out);
+  animation: scan-sweep 1.8s var(--ease-in-out) infinite;
+}
+.agent-op-bar[data-tone='working'] .agent-op-bar-beam::after {
+  opacity: 1;
+}
+.agent-op-bar-beam:has(.agent-op-bar-progress)::after {
+  opacity: 0;
+}
+.agent-op-bar-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--amber-deep), var(--amber-bright));
+  box-shadow: 0 0 10px var(--glow);
+  transform-origin: left center;
+  transition: transform var(--motion-slow) var(--ease-out);
+}
+
+.agent-op-bar-status {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.agent-op-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  color: var(--agent-op-tone);
+  background: currentColor;
+  box-shadow: 0 0 10px currentColor;
+}
+.agent-op-bar[data-tone='working'] .agent-op-dot,
+.agent-op-bar[data-tone='attention'] .agent-op-dot {
+  animation: led-pulse 1.6s ease-out infinite;
+}
+.agent-op-bar[data-tone='attention'] .agent-op-dot {
+  animation-duration: 1.2s;
+}
+.agent-op-bar-copy {
+  display: grid;
+  min-width: 0;
+}
+.agent-op-bar-title {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+.agent-op-bar-title small {
+  flex: none;
+  color: var(--faint-foreground);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.agent-op-bar-copy strong {
+  overflow: hidden;
+  color: var(--agent-op-tone);
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* The highlight mixes toward the foreground, so it brightens in dark theme
+   and deepens in light theme without losing contrast. */
+.agent-op-bar[data-tone='working'] .agent-op-bar-copy strong {
+  background: linear-gradient(
+      100deg,
+      var(--champagne) 0 40%,
+      color-mix(in srgb, var(--champagne) 45%, var(--foreground)) 50%,
+      var(--champagne) 60% 100%
+    )
+    0 0 / 250% 100%;
+  background-clip: text;
+  color: transparent;
+  animation: agent-op-shimmer 2.4s linear infinite;
+}
+.agent-op-bar-copy strong svg {
+  margin-right: 5px;
+  vertical-align: -2px;
+}
+.agent-op-bar-detail {
+  overflow: hidden;
+  max-width: 320px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.agent-op-bar[data-collapsed] .agent-op-bar-detail {
+  display: none;
+}
+
+.agent-op-bar-meters {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  padding-left: 12px;
+  border-left: 1px solid var(--line-soft);
+}
+.agent-op-meter {
+  --agent-op-meter: var(--amber-fill);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font-family: var(--font-code);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.agent-op-meter > svg {
+  color: var(--faint-foreground);
+}
+.agent-op-meter[data-kind='todo'] {
+  --agent-op-meter: var(--sage);
+}
+.agent-op-meter[data-level='high'] {
+  --agent-op-meter: var(--warning);
+}
+.agent-op-meter[data-level='critical'] {
+  --agent-op-meter: var(--clay);
+}
+.agent-op-meter-value small {
+  color: var(--faint-foreground);
+  font-size: 10.5px;
+}
+.agent-op-track {
+  position: relative;
+  width: 32px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-inset);
+  box-shadow: var(--shadow-inset);
+}
+.agent-op-track > span {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--agent-op-meter);
+  transform-origin: left center;
+  transition:
+    transform var(--motion-slow) var(--ease-out),
+    background-color var(--motion-standard);
+}
+.agent-op-cached {
+  color: var(--faint-foreground);
+  font-family: var(--font-body);
+  font-size: 10.5px;
+}
+
+.agent-op-bar-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.agent-op-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  min-width: 34px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    color var(--motion-fast),
+    background-color var(--motion-fast),
+    border-color var(--motion-fast),
+    transform var(--motion-fast) var(--ease-out);
+}
+.agent-op-button:not(:disabled):hover {
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+  color: var(--foreground);
+}
+.agent-op-button:not(:disabled):active {
+  transform: scale(0.96);
+}
+.agent-op-button[aria-pressed='true'] {
+  border-color: var(--gold-line);
+  background: var(--accent);
+  color: var(--champagne);
+}
+.agent-op-button[data-variant='primary'] {
+  border-color: color-mix(in srgb, var(--champagne) 42%, transparent);
+  background: color-mix(in srgb, var(--champagne) 14%, var(--surface-control));
+  color: var(--champagne);
+}
+.agent-op-button[data-variant='primary']:not(:disabled):hover {
+  border-color: color-mix(in srgb, var(--champagne) 64%, transparent);
+  background: color-mix(in srgb, var(--champagne) 20%, var(--surface-control));
+  color: var(--champagne);
+}
+.agent-op-button[data-variant='danger'] {
+  color: var(--clay);
+}
+.agent-op-button[data-variant='danger']:not(:disabled):hover {
+  border-color: color-mix(in srgb, var(--clay) 40%, transparent);
+  background: color-mix(in srgb, var(--clay) 12%, transparent);
+  color: var(--clay);
+}
+.agent-op-button[data-variant='icon'] {
+  width: 34px;
+  padding: 0;
+}
+.agent-op-spin {
+  animation: spin 900ms linear infinite;
+}
+
+/* ---------------------------------------------------------------------
+   Spotlight */
+.agent-op-ring {
+  --agent-op-ring: var(--champagne);
+  --agent-op-dim: transparent;
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: var(--agent-op-z-ring);
+  border-radius: 12px;
+  color: var(--agent-op-ring);
+  box-shadow:
+    0 0 0 1.5px var(--agent-op-ring),
+    0 0 0 6px color-mix(in srgb, var(--agent-op-ring) 12%, transparent),
+    0 18px 38px -18px var(--glow),
+    0 0 0 200vmax var(--agent-op-dim);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-standard) var(--ease-out);
+  will-change: transform;
+}
+.agent-op-ring[data-ready='true'] {
+  opacity: 1;
+}
+.agent-op-ring[data-leaving] {
+  opacity: 0;
+  transition-duration: 200ms;
+}
+/* Focus brackets contract onto the target like an autofocus lock. */
+.agent-op-ring::before {
+  content: '';
+  position: absolute;
+  inset: -8px;
+  --reticle-inset: -7px;
+  background: var(--reticle);
+  background-repeat: no-repeat;
+  animation: reticle-lock var(--motion-slow) var(--ease-out) both;
+}
+.agent-op-ring[data-mode='show'] {
+  --agent-op-dim: color-mix(in srgb, var(--surface-overlay) 60%, transparent);
+}
+.agent-op-ring[data-mode='handoff'] {
+  --agent-op-ring: var(--signal);
+  --agent-op-dim: color-mix(in srgb, var(--surface-overlay) 80%, transparent);
+  box-shadow:
+    0 0 0 2px var(--agent-op-ring),
+    0 0 0 7px color-mix(in srgb, var(--agent-op-ring) 14%, transparent),
+    0 18px 42px -16px color-mix(in srgb, var(--signal) 55%, transparent),
+    0 0 0 200vmax var(--agent-op-dim);
+}
+/* Your-turn beacon: a ring that keeps rippling out from the button. */
+.agent-op-ring[data-mode='handoff']::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  animation: agent-op-beacon 1.8s var(--ease-out) infinite;
+}
+
+.agent-op-tag {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: var(--agent-op-z-tag);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 5px 11px 5px 9px;
+  border: 1px solid var(--gold-line);
+  border-radius: 999px;
+  background: var(--surface-glass);
+  box-shadow: var(--shadow-md);
+  backdrop-filter: blur(14px) saturate(1.3);
+  color: var(--foreground);
+  font-size: 12px;
+  opacity: 0;
+  pointer-events: none;
+}
+.agent-op-tag svg {
+  flex: none;
+  color: var(--champagne);
+}
+.agent-op-tag span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.agent-op-tag[data-ready='true'] {
+  opacity: 1;
+  animation: agent-op-pop 320ms var(--ease-out) both;
+}
+.agent-op-tag[data-leaving] {
+  opacity: 0;
+  transition: opacity 200ms var(--ease-out);
+}
+
+/* Handoff callout: what to press and a way to skip it. */
+.agent-op-callout {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: var(--agent-op-z-callout);
+  width: min(340px, calc(100vw - 24px));
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--signal) 42%, var(--line-strong));
+  border-radius: var(--radius-card);
+  background: var(--surface-raised);
+  box-shadow:
+    var(--shadow-hairline),
+    var(--shadow-lg),
+    0 0 0 4px color-mix(in srgb, var(--signal) 8%, transparent);
+  color: var(--foreground);
+  opacity: 0;
+}
+.agent-op-callout[data-ready='true'],
+.agent-op-callout[data-placement='center'] {
+  opacity: 1;
+  animation: agent-op-pop 360ms var(--ease-out) both;
+}
+/* Positioned by script everywhere except when the target is missing. */
+.agent-op-callout[data-placement='center'] {
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+}
+/* The toast stacks above the operating bar when that is docked low too. */
+body:has(.agent-op-bar[data-dock='bottom']) .agent-op-toast-region {
+  bottom: 84px;
+}
+.agent-op-callout[data-leaving] {
+  opacity: 0;
+  transition: opacity 200ms var(--ease-out);
+}
+.agent-op-callout-arrow {
+  position: absolute;
+  left: var(--agent-op-arrow, 50%);
+  width: 12px;
+  height: 12px;
+  border: inherit;
+  background: inherit;
+  translate: -50% 0;
+  rotate: 45deg;
+}
+.agent-op-callout[data-placement='below'] .agent-op-callout-arrow {
+  top: -7px;
+  border-right: 0;
+  border-bottom: 0;
+}
+.agent-op-callout[data-placement='above'] .agent-op-callout-arrow {
+  bottom: -7px;
+  border-top: 0;
+  border-left: 0;
+}
+/* Side placements point sideways from the vertical middle of the target. */
+.agent-op-callout[data-placement='right'] .agent-op-callout-arrow,
+.agent-op-callout[data-placement='left'] .agent-op-callout-arrow {
+  top: var(--agent-op-arrow-y, 50%);
+  translate: 0 -50%;
+}
+.agent-op-callout[data-placement='right'] .agent-op-callout-arrow {
+  left: -7px;
+  border-top: 0;
+  border-right: 0;
+}
+.agent-op-callout[data-placement='left'] .agent-op-callout-arrow {
+  right: -7px;
+  left: auto;
+  border-bottom: 0;
+  border-left: 0;
+}
+.agent-op-callout[data-placement='free'] .agent-op-callout-arrow,
+.agent-op-callout[data-placement='center'] .agent-op-callout-arrow {
+  display: none;
+}
+.agent-op-callout-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.agent-op-callout-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--signal) 14%, transparent);
+  color: var(--signal);
+}
+.agent-op-callout-head strong {
+  color: var(--signal);
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+}
+/* Another project is open: nothing to press here until you switch back. */
+.agent-op-callout[data-blocked] {
+  border-color: color-mix(in srgb, var(--warning) 42%, var(--line-strong));
+}
+.agent-op-callout[data-blocked] .agent-op-callout-icon {
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  color: var(--warning);
+}
+.agent-op-callout[data-blocked] .agent-op-callout-head strong {
+  color: var(--warning);
+}
+.agent-op-callout-action {
+  overflow: hidden;
+  margin-left: auto;
+  padding: 2px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.agent-op-callout p {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.agent-op-callout-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+}
+.agent-op-callout-foot small {
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.agent-op-skip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface-control);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 600;
+  transition:
+    color var(--motion-fast),
+    border-color var(--motion-fast),
+    background-color var(--motion-fast);
+}
+.agent-op-skip:not(:disabled):hover {
+  border-color: color-mix(in srgb, var(--signal) 45%, var(--line-strong));
+  background: var(--surface-control-hover);
+  color: var(--foreground);
+}
+
+/* Off-screen target: a pill at the edge brings it back. */
+.agent-op-edge {
+  --agent-op-ring: var(--champagne);
+  position: fixed;
+  left: 50%;
+  bottom: 84px;
+  z-index: var(--agent-op-z-tag);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid color-mix(in srgb, var(--agent-op-ring) 45%, transparent);
+  border-radius: 999px;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-md);
+  color: var(--agent-op-ring);
+  font-size: 12px;
+  font-weight: 600;
+  translate: -50% 0;
+  animation: agent-op-pop 320ms var(--ease-out) both;
+}
+.agent-op-edge[data-mode='handoff'] {
+  --agent-op-ring: var(--signal);
+}
+.agent-op-edge[data-edge='above'] {
+  top: calc(var(--topbar-height) + 64px);
+  bottom: auto;
+}
+
+/* Missing anchor: say what the step does instead of pointing at nothing. */
+.agent-op-missing {
+  position: fixed;
+  top: calc(var(--topbar-height) + 68px);
+  left: 50%;
+  z-index: var(--agent-op-z-callout);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(440px, calc(100vw - 24px));
+  padding: 10px 16px 10px 10px;
+  border: 1px solid var(--gold-line);
+  border-radius: var(--radius-card);
+  background: var(--surface-glass);
+  box-shadow: var(--shadow-lg);
+  backdrop-filter: blur(16px) saturate(1.3);
+  color: var(--foreground);
+  pointer-events: none;
+  translate: -50% 0;
+  animation: agent-op-pop 320ms var(--ease-out) both;
+}
+.agent-op-missing[data-leaving] {
+  opacity: 0;
+  transition: opacity 200ms var(--ease-out);
+}
+.agent-op-missing-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--champagne);
+}
+.agent-op-missing-copy {
+  display: grid;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.agent-op-missing-copy small {
+  color: var(--muted-foreground);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+.agent-op-missing-copy span {
+  overflow-wrap: anywhere;
+}
+
+/* ---------------------------------------------------------------------
+   Ghost cursor */
+.agent-op-cursor {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: var(--agent-op-z-cursor);
+  opacity: 0;
+  pointer-events: none;
+  scale: 0.6;
+  transform-origin: 0 0;
+  transition:
+    translate 420ms var(--ease-out),
+    opacity var(--motion-standard) var(--ease-out),
+    scale var(--motion-standard) var(--ease-spring);
+  will-change: translate;
+}
+.agent-op-cursor[data-instant='true'] {
+  transition:
+    opacity var(--motion-standard) var(--ease-out),
+    scale var(--motion-standard) var(--ease-spring);
+}
+.agent-op-cursor[data-visible='true'] {
+  opacity: 1;
+  scale: 1;
+}
+.agent-op-pointer {
+  display: block;
+  margin: -1.5px 0 0 -2px;
+  fill: var(--amber-fill);
+  stroke: var(--ink);
+  stroke-width: 1.3;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 0 7px var(--glow));
+}
+:root.light .agent-op-pointer {
+  fill: var(--amber-deep);
+  stroke: var(--graphite);
+}
+.agent-op-ripple {
+  position: absolute;
+  top: -15px;
+  left: -15px;
+  width: 30px;
+  height: 30px;
+  border: 2px solid var(--amber-bright);
+  border-radius: 50%;
+  pointer-events: none;
+  animation: agent-op-ripple 520ms var(--ease-out) both;
+}
+:root.light .agent-op-ripple {
+  border-color: var(--amber-deep);
+}
+.agent-op-cursor-label {
+  position: absolute;
+  top: 21px;
+  left: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, var(--champagne) 30%, var(--line-strong));
+  border-radius: 999px;
+  background: var(--surface-glass);
+  box-shadow: var(--shadow-md);
+  backdrop-filter: blur(12px) saturate(1.3);
+  color: var(--foreground);
+  font-size: 11.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+  animation: agent-op-pop 260ms var(--ease-out) both;
+}
+.agent-op-cursor[data-flip='true'] .agent-op-cursor-label {
+  right: 6px;
+  left: auto;
+}
+.agent-op-cursor-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-op-cursor-label[data-thinking] {
+  color: var(--muted-foreground);
+}
+.agent-op-dots {
+  display: inline-flex;
+  gap: 2px;
+}
+.agent-op-dots i {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--champagne);
+  animation: dot-bounce 1.1s var(--ease-in-out) infinite;
+}
+.agent-op-dots i:nth-child(2) {
+  animation-delay: 140ms;
+}
+.agent-op-dots i:nth-child(3) {
+  animation-delay: 280ms;
+}
+
+/* ---------------------------------------------------------------------
+   Take-over toast */
+.agent-op-toast-region {
+  position: fixed;
+  bottom: 28px;
+  left: 50%;
+  z-index: var(--agent-op-z-toast);
+  translate: -50% 0;
+}
+.agent-op-toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 7px 7px 14px;
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--line-strong));
+  border-radius: 999px;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-lg);
+  color: var(--foreground);
+  font-size: 13px;
+  white-space: nowrap;
+  animation: agent-op-rise 360ms var(--ease-out) both;
+}
+.agent-op-toast > svg {
+  color: var(--warning);
+}
+.agent-op-toast button {
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid color-mix(in srgb, var(--champagne) 42%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--champagne) 14%, var(--surface-control));
+  color: var(--champagne);
+  font-size: 12px;
+  font-weight: 600;
+}
+.agent-op-toast button:hover {
+  background: color-mix(in srgb, var(--champagne) 20%, var(--surface-control));
+}
+
+/* ---------------------------------------------------------------------
+   Motion */
+@keyframes agent-op-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes agent-op-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes agent-op-fade {
+  to {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+/* Positioned elements animate `scale` so their inline transform stays put. */
+@keyframes agent-op-pop {
+  from {
+    opacity: 0;
+    scale: 0.94;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+@keyframes agent-op-beacon {
+  0% {
+    box-shadow: 0 0 0 0
+      color-mix(in srgb, var(--agent-op-ring) 55%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 16px transparent;
+  }
+}
+@keyframes agent-op-ripple {
+  from {
+    opacity: 0.9;
+    scale: 0.3;
+  }
+  to {
+    opacity: 0;
+    scale: 1.7;
+  }
+}
+@keyframes agent-op-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -150% 0;
+  }
+}
+
+/* Mid widths: the workspace bar is denser, so the operating bar slims down. */
+@media (max-width: 1279px) {
+  .agent-op-button[data-variant='toggle'] {
+    width: 34px;
+    padding: 0;
+  }
+  .agent-op-button[data-variant='toggle'] > span,
+  .agent-op-cached {
+    display: none;
+  }
+  .agent-op-bar-detail {
+    max-width: 260px;
+  }
+}
+
+/* ---------------------------------------------------------------------
+   Phone width: full-width bar in two rows, icon-only controls. */
+@media (max-width: 760px) {
+  .agent-op-bar {
+    left: 8px;
+    right: 8px;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    width: auto;
+    max-width: none;
+    padding: 6px 6px 6px 12px;
+    border-radius: 18px;
+    translate: none;
+  }
+  .agent-op-bar[data-dock='bottom'] {
+    bottom: 12px;
+  }
+  .agent-op-bar-status {
+    flex: 1 1 0;
+  }
+  .agent-op-bar-detail {
+    max-width: none;
+  }
+  .agent-op-bar-actions {
+    order: 2;
+  }
+  .agent-op-bar-meters {
+    order: 3;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    padding: 6px 0 2px;
+    border-top: 1px solid var(--line-soft);
+    border-left: 0;
+  }
+  .agent-op-button {
+    width: 34px;
+    padding: 0;
+  }
+  .agent-op-button > span {
+    display: none;
+  }
+  .agent-op-cursor-label {
+    max-width: 180px;
+  }
+  .agent-op-toast-region {
+    bottom: 16px;
+  }
+  /* The two-row bar is taller here. */
+  body:has(.agent-op-bar[data-dock='bottom']) .agent-op-toast-region {
+    bottom: 116px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-op-cursor {
+    transition: opacity var(--motion-fast) linear;
+  }
+  .agent-op-bar-beam::after,
+  .agent-op-ripple {
+    display: none;
+  }
+  .agent-op-dot,
+  .agent-op-bar-copy strong,
+  .agent-op-ring::before,
+  .agent-op-ring::after,
+  .agent-op-dots i {
+    animation: none !important;
+  }
+  .agent-op-bar[data-tone='working'] .agent-op-bar-copy strong {
+    background: none;
+    color: var(--agent-op-tone);
+  }
+}
+
+@media (forced-colors: active) {
+  .agent-op-ring {
+    outline: 3px solid Highlight;
+    outline-offset: -3px;
+  }
+  .agent-op-pointer {
+    fill: Highlight;
+    stroke: CanvasText;
+  }
+}

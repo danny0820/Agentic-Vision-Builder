@@ -23,12 +23,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.agent-muted {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 1.6;
-}
 .agent-error {
   display: flex;
   align-items: flex-start;
@@ -51,6 +45,30 @@
 .agent-error > span {
   min-width: 0;
 }
+/* A setup notice (e.g. the missing Gemini key) rather than a failure. */
+.agent-error[data-tone='warning'] {
+  border-color: color-mix(in srgb, var(--warning) 38%, transparent);
+  background: color-mix(in srgb, var(--warning) 8%, transparent);
+  color: var(--warning);
+}
+.agent-error[data-tone='warning'] > span {
+  color: var(--foreground);
+}
+.agent-error-action {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 2px 10px;
+  border: 1px solid color-mix(in srgb, currentColor 40%, transparent);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+.agent-error-action:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
 
 /* Chat shell. */
 .agent-workbench.agent-chat-shell {
@@ -58,8 +76,7 @@
   flex-direction: column;
   overflow: hidden;
 }
-.agent-heading,
-.agent-section-heading {
+.agent-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -184,6 +201,15 @@
   color: var(--clay);
   border-color: color-mix(in srgb, var(--clay) 35%, transparent);
 }
+/* Gemini waits for your answer or your click. */
+.agent-status[data-tone='attention'] {
+  color: var(--signal);
+  border-color: color-mix(in srgb, var(--signal) 40%, transparent);
+  background: color-mix(in srgb, var(--signal) 9%, transparent);
+}
+.agent-status[data-tone='attention'] > i {
+  animation: led-pulse 1.6s var(--ease-out) infinite;
+}
 .agent-work-activities {
   display: flex;
   flex-wrap: wrap;
@@ -296,6 +322,103 @@
 .agent-chat-message.user .agent-chat-speaker {
   justify-content: flex-end;
 }
+/* Each request is followed by the run Gemini performed for it. */
+.agent-chat-message.agent-run-message {
+  width: 100%;
+  max-width: 100%;
+}
+.agent-request-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+}
+.agent-request-meta > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border: 1px solid var(--agent-line);
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1.6;
+}
+/* Back to the live run after scrolling up to read. */
+.agent-jump-latest {
+  position: sticky;
+  z-index: 3;
+  bottom: 16px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  margin: 0 auto;
+  padding: 6px 14px;
+  border: 1px solid var(--gold-line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-raised) 92%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-hairline), var(--shadow-md);
+  color: var(--champagne);
+  font-size: 12px;
+  font-weight: 600;
+  animation: float-in 280ms var(--ease-spring) both;
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+.agent-jump-latest:hover {
+  transform: translateY(-1px);
+}
+.agent-jump-latest svg {
+  animation: dot-bounce 1.4s var(--ease-in-out) infinite;
+}
+/* The conversation's history on its way (reload, project switch). It fades
+   in late, so a quick load never shows it. */
+.agent-history-skeleton {
+  display: grid;
+  gap: 14px;
+  padding: 8px 0 18px;
+  animation: fade-in 240ms 160ms var(--ease-out) both;
+}
+.agent-skeleton-bubble,
+.agent-skeleton-card > span {
+  display: block;
+  border-radius: 999px;
+  background: linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--foreground) 5%, transparent) 30%,
+      color-mix(in srgb, var(--foreground) 10%, transparent) 50%,
+      color-mix(in srgb, var(--foreground) 5%, transparent) 70%
+    )
+    0 0 / 300% 100%;
+  animation: agent-shimmer 1.8s linear infinite;
+}
+.agent-skeleton-bubble {
+  justify-self: end;
+  width: min(62%, 360px);
+  height: 44px;
+  border-radius: 18px 18px 6px 18px;
+}
+.agent-skeleton-card {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--line-soft);
+  border-radius: 14px;
+}
+.agent-skeleton-card > span {
+  height: 10px;
+}
+.agent-skeleton-card > span:nth-child(1) {
+  width: 34%;
+}
+.agent-skeleton-card > span:nth-child(2) {
+  width: 88%;
+}
+.agent-skeleton-card > span:nth-child(3) {
+  width: 64%;
+}
 /* Assistant replies: readable paragraphs and lists. */
 .agent-rich-text {
   display: grid;
@@ -335,105 +458,6 @@
   border-radius: 6px;
   background: var(--surface-inset);
   font-size: 0.88em;
-}
-.agent-message-plan {
-  margin-top: 12px;
-}
-/* A suggestion attached to the reply that made it. */
-.agent-plan-card {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  width: 100%;
-  max-width: 620px;
-  margin-top: 14px;
-  padding: 14px 16px;
-  border: 1px solid var(--gold-line);
-  border-radius: 16px;
-  background:
-    radial-gradient(
-      120% 140% at 0% 0%,
-      color-mix(in srgb, var(--champagne) 12%, transparent),
-      transparent 60%
-    ),
-    var(--surface-panel);
-  color: var(--foreground);
-  text-align: left;
-  box-shadow: var(--shadow-hairline), var(--shadow-md);
-  cursor: pointer;
-  animation: rise-in 520ms 120ms var(--ease-out) both;
-  transition:
-    transform var(--motion-standard) var(--ease-out),
-    box-shadow var(--motion-standard) var(--ease-out),
-    border-color var(--motion-fast);
-}
-.agent-plan-card:hover {
-  transform: translateY(-2px);
-  border-color: color-mix(in srgb, var(--champagne) 60%, transparent);
-  box-shadow:
-    var(--shadow-hairline),
-    0 20px 40px -22px var(--glow);
-}
-.agent-plan-card:active {
-  transform: translateY(0) scale(0.99);
-}
-.agent-plan-card-icon {
-  display: grid;
-  place-items: center;
-  flex: 0 0 auto;
-  width: 40px;
-  height: 40px;
-  border: 1px solid var(--gold-line);
-  border-radius: 12px;
-  background: var(--accent);
-  color: var(--champagne);
-}
-.agent-plan-card-body {
-  display: grid;
-  flex: 1;
-  gap: 5px;
-  min-width: 0;
-}
-.agent-plan-card-body strong {
-  overflow: hidden;
-  font-family: var(--font-display);
-  font-size: 15px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.agent-plan-card-facts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.agent-plan-card-facts > span {
-  padding: 1px 9px;
-  border: 1px solid var(--line-soft);
-  border-radius: 999px;
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
-.agent-plan-card-facts > .agent-plan-card-attention {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border-color: color-mix(in srgb, var(--warning) 35%, transparent);
-  color: var(--warning);
-}
-.agent-plan-card-action {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 0 auto;
-  gap: 6px;
-  color: var(--champagne);
-  font-size: 13px;
-  font-weight: 600;
-}
-.agent-plan-card-action svg {
-  transition: transform var(--motion-standard) var(--ease-spring);
-}
-.agent-plan-card:hover .agent-plan-card-action svg {
-  transform: translateX(3px);
 }
 .agent-message-images {
   display: flex;
@@ -499,152 +523,6 @@
   }
 }
 
-/* Clarifying questions. */
-.agent-questions {
-  display: grid;
-  gap: 12px;
-  max-width: 720px;
-  margin: 0 0 24px;
-  padding: 18px;
-  border: 1px solid var(--agent-line);
-  border-radius: 16px;
-  background: color-mix(in srgb, var(--surface-panel) 88%, transparent);
-  box-shadow: var(--shadow-hairline), var(--shadow-md);
-  animation: rise-in 460ms var(--ease-out) both;
-}
-.agent-questions-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.agent-questions h3 {
-  margin: 0;
-  font-size: 15px;
-}
-.agent-questions-progress {
-  padding: 2px 10px;
-  border: 1px solid var(--line-soft);
-  border-radius: 999px;
-  color: var(--muted-foreground);
-  font-family: var(--font-display);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  transition:
-    color var(--motion-standard),
-    border-color var(--motion-standard);
-}
-.agent-questions-progress[data-complete='true'] {
-  border-color: color-mix(in srgb, var(--sage) 40%, transparent);
-  color: var(--sage);
-}
-.agent-questions fieldset {
-  display: grid;
-  gap: 10px;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-.agent-questions fieldset + fieldset {
-  margin-top: 6px;
-}
-.agent-question-answers {
-  display: grid;
-  gap: 10px;
-  padding-left: 32px;
-}
-.agent-questions legend {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  margin-bottom: 10px;
-  padding: 0;
-  font-weight: 600;
-  line-height: 1.55;
-  overflow-wrap: anywhere;
-}
-.agent-question-index {
-  display: grid;
-  place-items: center;
-  flex: 0 0 auto;
-  width: 22px;
-  height: 22px;
-  margin-top: 1px;
-  border: 1px solid var(--gold-line);
-  border-radius: 50%;
-  color: var(--champagne);
-  font-family: var(--font-display);
-  font-size: 12px;
-  transition:
-    background-color var(--motion-standard),
-    color var(--motion-standard);
-}
-.agent-question-index[data-answered='true'] {
-  border-color: var(--amber-fill);
-  background: var(--amber-fill);
-  color: var(--primary-foreground);
-  animation: float-in 300ms var(--ease-spring) both;
-}
-/* Options are chips; the native radio stays for keyboard and screen readers. */
-.agent-question-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.agent-workbench .agent-question-option {
-  position: relative;
-  display: inline-flex;
-  flex-direction: row;
-  align-items: center;
-  margin: 0;
-  padding: 7px 14px;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  background: var(--surface-control);
-  color: var(--foreground);
-  font-size: 13px;
-  line-height: 1.4;
-  cursor: pointer;
-  transition:
-    background-color var(--motion-fast),
-    border-color var(--motion-fast),
-    color var(--motion-fast),
-    transform var(--motion-fast) var(--ease-out);
-}
-.agent-workbench .agent-question-option:hover {
-  border-color: color-mix(in srgb, var(--champagne) 45%, var(--line-strong));
-}
-.agent-workbench .agent-question-option:active {
-  transform: scale(0.97);
-}
-.agent-workbench .agent-question-option:has(input:checked) {
-  border-color: var(--amber-fill);
-  background: var(--accent);
-  color: var(--champagne);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--champagne) 12%, transparent);
-}
-.agent-workbench .agent-question-option:has(input:focus-visible) {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-.agent-question-option input[type='radio'] {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  border: 0;
-  border-radius: inherit;
-  background: transparent;
-  box-shadow: none;
-  opacity: 0;
-  cursor: pointer;
-}
-.agent-questions-submit {
-  justify-self: end;
-}
-
 /* Composer. */
 .agent-request {
   display: grid;
@@ -669,6 +547,36 @@
   color: var(--champagne);
   background: var(--accent);
 }
+/* Image permission: a switch that stays visible beside the attach button. */
+.agent-composer-tools .agent-image-permission {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: auto;
+  min-width: 36px;
+  padding: 6px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    color var(--motion-fast),
+    background-color var(--motion-fast),
+    border-color var(--motion-fast);
+}
+.agent-composer-tools .agent-image-permission:not(:disabled):hover {
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+  color: var(--foreground);
+}
+.agent-composer-tools .agent-image-permission[aria-checked='true'] {
+  border-color: var(--gold-line);
+  background: var(--accent);
+  color: var(--champagne);
+}
 .agent-composer-field {
   position: relative;
   isolation: isolate;
@@ -688,6 +596,11 @@
   line-height: 1.6;
   field-sizing: content;
   resize: none;
+}
+/* Read-only while Gemini works, so focus can stay; looks disabled. */
+.agent-composer-field textarea[aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 /* Thinking: a light ring runs along the field border only. */
 .agent-composer-field[data-thinking='true']::before {
@@ -741,26 +654,31 @@
 .agent-generate.is-loading {
   opacity: 1;
 }
+/* Stopping is always available while Gemini operates. */
+.agent-generate.agent-stop {
+  border-color: color-mix(in srgb, var(--clay) 42%, transparent);
+  background: color-mix(in srgb, var(--clay) 10%, var(--surface-control));
+  color: var(--clay);
+}
+.agent-generate.agent-stop:not(:disabled):hover {
+  border-color: color-mix(in srgb, var(--clay) 64%, transparent);
+  background: color-mix(in srgb, var(--clay) 17%, var(--surface-control));
+  color: var(--clay);
+}
+.agent-generate.agent-stop:not(:disabled):hover svg {
+  transform: scale(0.9);
+}
+/* Stopping waits for Gemini's current call: busy, not pressable again. */
+.agent-generate.agent-stop[aria-disabled='true'],
+.agent-generate.agent-stop[aria-disabled='true']:hover {
+  border-color: color-mix(in srgb, var(--clay) 42%, transparent);
+  background: color-mix(in srgb, var(--clay) 10%, var(--surface-control));
+  opacity: 1;
+  cursor: progress;
+}
 .agent-generate .button-spinner {
   width: 20px;
   height: 20px;
-}
-.agent-composer-options {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--line-soft);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--surface-panel) 80%, transparent);
-  animation: rise-in 280ms var(--ease-out) both;
-}
-.agent-composer-options label {
-  width: min(260px, 100%);
-}
-.agent-composer-options small {
-  color: var(--muted-foreground);
 }
 .agent-attachment-chips {
   display: flex;
@@ -803,347 +721,18 @@
   background: color-mix(in srgb, var(--clay) 12%, transparent);
 }
 
-/* Plan preview dialogs. */
-.agent-workbench.agent-plan-dialog {
-  display: flex;
-  flex-direction: column;
-  width: min(1000px, calc(100vw - 32px));
-  max-width: min(1000px, calc(100vw - 32px));
-  max-height: 90dvh;
-  padding: 24px;
-  overflow: hidden;
-  border-color: var(--agent-line);
-}
-.agent-preview-header {
-  display: flex;
-  flex-direction: row;
-  flex-shrink: 0;
-  align-items: start;
-  justify-content: space-between;
-  gap: 16px;
-}
-.agent-preview-header [data-slot='dialog-description'] {
-  margin: 8px 0 0;
-}
-.agent-result-column {
-  position: relative;
-  display: grid;
-  gap: 18px;
-  min-width: 0;
-}
-.agent-plan-dialog .agent-result-column {
-  min-height: 0;
-  padding: 0 6px 0 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-.agent-plan-summary {
-  min-width: 0;
-}
-.agent-plan-summary h2 {
-  font-size: 18px;
-  overflow-wrap: anywhere;
-}
-.agent-plan-summary p {
-  margin: 12px 0 8px;
-  font-size: 13px;
-  line-height: 1.75;
-  overflow-wrap: anywhere;
-}
-.agent-plan-summary > small {
-  color: var(--muted-foreground);
-  font-size: 11px;
-  overflow-wrap: anywhere;
-}
-.agent-section-heading {
-  flex-wrap: wrap;
-  gap: 6px 12px;
-}
-.agent-section-heading h2 {
-  margin: 0;
-  font-size: 15px;
-}
-.agent-section-heading > span {
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
-.agent-flow-pair {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  align-items: start;
-  gap: 14px;
-}
-.agent-flow-preview {
-  min-width: 0;
-  padding: 16px 14px;
-  border: 1px solid var(--line-soft);
-  border-radius: 14px;
-  background:
-    radial-gradient(
-      120% 60% at 50% 0%,
-      color-mix(in srgb, var(--champagne) 6%, transparent),
-      transparent 70%
-    ),
-    var(--surface-inset);
-}
-.agent-flow-preview h3 {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 5px 8px;
-  margin: 0 0 14px;
-  font-size: 13px;
-}
-.agent-flow-preview h3 > span {
-  color: var(--muted-foreground);
-  font-family: var(--font-display);
-  font-size: 11px;
-  font-weight: 400;
-  letter-spacing: 0.04em;
-}
-.agent-flow-chain {
-  display: grid;
-}
-.agent-flow-stage {
-  display: grid;
-  justify-items: center;
-  gap: 6px;
-}
-.agent-flow-stage + .agent-flow-stage {
-  margin-top: 6px;
-}
-.agent-flow-stage > div {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
-  width: 100%;
-}
-.agent-flow-arrow {
-  color: var(--faint-foreground);
-  animation: breathe 2.4s var(--ease-in-out) infinite;
-}
-.agent-flow-node {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  max-width: 100%;
-  padding: 8px 12px;
-  border: 1px solid var(--agent-line);
-  border-radius: 10px;
-  background: var(--agent-tint);
-  color: var(--foreground);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-  box-shadow: var(--shadow-hairline);
-  animation: rise-in 420ms var(--ease-out) both;
-}
-.agent-flow-stage:nth-child(2) .agent-flow-node {
-  animation-delay: 60ms;
-}
-.agent-flow-stage:nth-child(3) .agent-flow-node {
-  animation-delay: 120ms;
-}
-.agent-flow-stage:nth-child(4) .agent-flow-node {
-  animation-delay: 180ms;
-}
-.agent-flow-stage:nth-child(n + 5) .agent-flow-node {
-  animation-delay: 240ms;
-}
-.agent-flow-node svg {
-  flex-shrink: 0;
-  color: var(--champagne);
-}
-.agent-application-node > span {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-  text-align: center;
-}
-.agent-application-node small {
-  color: var(--muted-foreground);
-  font-size: 11px;
-}
-.agent-model-resource {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: 5px;
-  color: var(--muted-foreground);
-  font-size: 11px;
-}
-.agent-node-settings {
-  margin-top: 16px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line-soft);
-}
-.agent-node-settings summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--muted-foreground);
-  font-size: 11px;
-  list-style: none;
-}
-.agent-node-settings summary::-webkit-details-marker {
-  display: none;
-}
-.agent-node-settings summary svg {
-  transition: transform var(--motion-standard) var(--ease-out);
-}
-.agent-node-settings[open] summary svg {
-  transform: rotate(180deg);
-}
-.agent-node-settings dl {
-  display: grid;
-  gap: 10px;
-  margin: 12px 0 0;
-  font-size: 11px;
-}
-.agent-node-settings dt {
-  color: var(--foreground);
-}
-.agent-node-settings dd {
-  margin: 3px 0 0;
-  color: var(--muted-foreground);
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-.agent-plan-details {
-  border: 1px solid var(--agent-line);
-  border-radius: 12px;
-}
-.agent-plan-details > summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 11px 14px;
-  color: var(--foreground);
-  font-size: 13px;
-  list-style: none;
-}
-.agent-plan-details > summary::-webkit-details-marker {
-  display: none;
-}
-.agent-plan-details > summary > span {
-  color: var(--muted-foreground);
-  font-size: 11px;
-}
-.agent-plan-details > summary > svg {
-  flex-shrink: 0;
-  margin-left: auto;
-  transition: transform var(--motion-standard) var(--ease-out);
-}
-.agent-plan-details[open] > summary > svg {
-  transform: rotate(180deg);
-}
-.agent-plan-details ul {
-  display: grid;
-  gap: 8px;
-  margin: 0;
-  padding: 2px 18px 14px 30px;
-  color: var(--muted-foreground);
-  font-size: 13px;
-  line-height: 1.6;
-}
-.agent-plan-details li {
-  overflow-wrap: anywhere;
-}
-.agent-plan-details .agent-warnings {
-  padding-left: 14px;
-  color: var(--warning);
-  list-style: none;
-}
-.agent-warnings li {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-.agent-warnings svg {
-  flex-shrink: 0;
-  margin-top: 3px;
-}
-.agent-reasoning-body {
-  display: grid;
-  gap: 10px;
-  padding: 0 16px 14px;
-  color: color-mix(in srgb, var(--foreground) 82%, var(--muted-foreground));
-  font-size: 13px;
-  line-height: 1.7;
-  overflow-wrap: anywhere;
-  animation: rise-in 320ms var(--ease-out) both;
-}
-.agent-reasoning-body ul {
-  padding: 0 0 0 18px;
-}
-.agent-reasoning-body p {
-  margin: 0;
-}
-section.agent-followups {
-  padding: 14px 16px;
-}
-.agent-followups > h3 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 8px;
-  color: var(--warning);
-  font-size: 14px;
-}
-.agent-followups > ul {
-  padding: 0 0 0 22px;
-}
-.agent-apply {
-  display: grid;
-  gap: 13px;
-  padding-top: 18px;
-  border-top: 1px solid var(--line-soft);
-}
-.agent-apply h3 {
-  margin: 0;
-  font-size: 14px;
-}
-.agent-apply > button {
-  justify-self: start;
-  min-width: 170px;
-}
-.agent-replace-note {
-  margin: 0;
-  color: var(--warning);
-  font-size: 12px;
-  line-height: 1.65;
-}
-.agent-apply-notice {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  margin: 0;
-  color: var(--sage);
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
-.agent-apply-notice svg {
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-
 @media (max-width: 640px) {
-  .agent-flow-pair {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .agent-workbench.agent-plan-dialog {
-    padding: 16px;
-  }
   .agent-composer-tools button {
     width: 32px;
     min-height: 32px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .agent-composer-field[data-thinking='true']::before {
+  .agent-composer-field[data-thinking='true']::before,
+  .agent-status[data-tone='attention'] > i,
+  .agent-jump-latest svg,
+  .agent-skeleton-bubble,
+  .agent-skeleton-card > span {
     animation: none;
   }
 }

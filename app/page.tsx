@@ -1,7 +1,14 @@
 'use client';
 /* eslint-disable next/no-img-element -- Local dataset and inference images retain original pixels. */
 import '../instrumentation-client';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -14,6 +21,7 @@ import {
   type NodeChange,
   type EdgeChange,
   type Connection,
+  type Edge,
   type Viewport,
 } from '@xyflow/react';
 import {
@@ -60,6 +68,19 @@ import {
   registerNodeUpload,
 } from '@/lib/node-images';
 import {
+  notifyAgentHandoff,
+  registerAgentCommands,
+  registerAgentNavigator,
+  registerAgentViewProvider,
+  registerHandoffPreparer,
+} from '@/lib/agent-bridge';
+import {
+  createPageAgent,
+  workspaceOf,
+  type AgentPageState,
+  type AgentTrainingHandle,
+} from '@/lib/page-agent';
+import {
   availableNodeGroups,
   insertWorkflowNode,
   removeWorkflowNode,
@@ -75,7 +96,6 @@ import LabelWorkbench from '@/components/label-workbench';
 import AgentWorkbench from '@/components/agent-workbench';
 import { AgentConversationProvider } from '@/components/agent-conversation-provider';
 import { AgentSurface } from '@/components/agent-floating-window';
-import type { AgentTask, AgentViewContext } from '@/lib/agent';
 import WorkflowMonitor from '@/components/workflow-monitor';
 import PipelineWorkbench from '@/components/pipeline-workbench';
 import RealtimeWorkbench, {
@@ -88,11 +108,6 @@ import type { RealtimeSession } from '@/lib/custom-flow';
 import type { Activity } from '@/lib/agent-activity';
 import './custom-flow.css';
 import './agent-page.css';
-import type {
-  AgentApplicationPlan,
-  AgentPlan,
-  ApplicationDraft,
-} from '@/lib/agent';
 import FlowImagePicker from '@/components/flow-image-picker';
 import NodeOutputPreview from '@/components/node-output-preview';
 import NodeOutputAnchor from '@/components/node-output-anchor';
@@ -123,7 +138,6 @@ import {
   type Project,
   type Method,
   type WorkspaceMode,
-  type Workspace,
   type Flow,
   type Kind,
   type InspectNode,
@@ -149,20 +163,6 @@ type Health = Partial<Record<Method, ModelStatus>> & {
 const active = (job: Job | null | undefined) =>
   !!job && ['queued', 'running'].includes(job.status);
 const time = (stamp: number) => new Date(stamp * 1000).toLocaleString();
-function workspaceOf(p: Project, workflow = p.workflow): Workspace {
-  return {
-    workflow,
-    roi: p.roi,
-    template_roi: p.template_roi,
-    golden_id: p.golden_id,
-    threshold: p.threshold,
-    pixel_threshold: p.pixel_threshold ?? p.threshold,
-    min_area: p.min_area,
-    training: { ...defaultTraining, ...p.training },
-    image_sets: { ...emptyImageSets(), ...p.image_sets },
-    image_collections: nodeCollections(p),
-  };
-}
 function normalize(p: Project): Project {
   return {
     ...p,
@@ -196,6 +196,7 @@ function signature(p: Project, f: Flow) {
     edges: f.edges.map((e) => [e.source, e.target, e.targetHandle]),
   });
 }
+
 function Studio() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [project, setProject] = useState<Project | null>(null);
@@ -219,12 +220,6 @@ function Studio() {
     projectId: string | null;
     flowEditor: string;
   } | null>(null);
-  const [realtimeContext, setRealtimeContext] = useState<
-    Partial<AgentViewContext>
-  >({});
-  const [pipelineContext, setPipelineContext] = useState<
-    Partial<AgentViewContext>
-  >({});
   const [realtimeTaskSelection, setRealtimeTaskSelection] =
     useState<RealtimeTaskSelection | null>(null);
   const consumeRealtimeTaskSelection = useCallback(
@@ -261,15 +256,6 @@ function Studio() {
     },
     [],
   );
-  const [customEditorSignal, setCustomEditorSignal] = useState(0);
-  const [customEditorPrompt, setCustomEditorPrompt] = useState<{
-    projectId: string;
-    value: string;
-  } | null>(null);
-  const [applicationDraft, setApplicationDraft] =
-    useState<ApplicationDraft | null>(null);
-  const [applicationPlan, setApplicationPlan] =
-    useState<AgentApplicationPlan | null>(null);
   const [editPipelineRequest, setEditPipelineRequest] = useState<{
     projectId: string;
     id: string;
@@ -297,13 +283,24 @@ function Studio() {
   const [resultFilter, setResultFilter] = useState('all');
   const [resultView, setResultView] = useState('overlay');
   const [resultsOpen, setResultsOpen] = useState(false);
+  // Results Gemini opened stay non-modal, so the run's controls and its
+  // explanation remain usable beside them.
+  const [resultsByAgent, setResultsByAgent] = useState(false);
+  // `${workspaceKey}:${nodeId}` of the open node dialog (an Agent handoff can
+  // open it to point at the upload button).
+  const [operationDialog, setOperationDialog] = useState<string | null>(null);
+  // Only a dialog the Agent opened may be closed by the Agent; one you opened
+  // holds your unapplied edits.
+  const [operationByAgent, setOperationByAgent] = useState(false);
+  const [agentEditing, setAgentEditing] = useState(false);
   const uploadRef = useRef<HTMLInputElement>(null);
   const folderRef = useRef<HTMLInputElement>(null);
   const calibrationUploadRef = useRef<HTMLInputElement>(null);
   const calibrationFolderRef = useRef<HTMLInputElement>(null);
   const actionLock = useRef(false);
   const trainingPanelRef = useRef<TrainingPanelHandle>(null);
-  const { fitView } = useReactFlow();
+  const reactFlow = useReactFlow<InspectNode, Edge>();
+  const { fitView } = reactFlow;
   const running = active(job),
     locked = busy || running,
     isTrain = project?.mode === 'train',
@@ -374,11 +371,7 @@ function Studio() {
   }, [project]);
   const accept = useCallback((value: Project) => {
     const next = normalize(value);
-    if (projectRef.current?.id !== next.id) {
-      setRealtimeTaskSelection(null);
-      setCustomEditorPrompt(null);
-      setCustomEditorSignal(0);
-    }
+    if (projectRef.current?.id !== next.id) setRealtimeTaskSelection(null);
     setProject(next);
     setFlow(next.workflow);
     setDirty(false);
@@ -397,40 +390,17 @@ function Studio() {
     setReturnTarget({ page: tab, projectId: project?.id ?? null, flowEditor });
     setTab('agent');
   }
+  // Your own way in: a modal dialog (Gemini's opens beside the run).
+  function openResults() {
+    setResultsByAgent(false);
+    setResultsOpen(true);
+  }
   function returnToWorkspace() {
     if (!returnTarget) return;
     setFlowEditor(returnTarget.flowEditor);
     setTab(returnTarget.page);
     setAgentOpen(true);
     setReturnTarget(null);
-  }
-  async function openAgentTask(task: AgentTask) {
-    if (task.project_id !== project?.id) return;
-    if (task.operation === 'run_video') {
-      setPipelineSelection(null);
-      if (task.session_id)
-        setRealtimeTaskSelection({
-          projectId: task.project_id,
-          sessionId: task.session_id,
-          requestId: crypto.randomUUID(),
-        });
-      openRealtime();
-    } else {
-      if (task.job_id) {
-        const next = await api<Job>(`/jobs/${task.job_id}`);
-        if (projectRef.current?.id !== task.project_id) return;
-        rememberJob(next);
-      }
-      setResultsOpen(true);
-    }
-  }
-  function createAgentCustomNode(request: string) {
-    if (!project) return;
-    setFlowEditor('application');
-    setPipelineVisited(true);
-    setCustomEditorPrompt({ projectId: project.id, value: request });
-    setCustomEditorSignal((value) => value + 1);
-    setTab('flow');
   }
   async function action(fn: () => Promise<unknown>) {
     if (actionLock.current) return;
@@ -504,110 +474,6 @@ function Studio() {
   async function save() {
     if (!project) throw Error('請先建立專案');
     return persist(project);
-  }
-  async function applyApplicationPlan(plan: AgentApplicationPlan) {
-    if (actionLock.current || busy || running)
-      throw Error('請等待目前操作完成');
-    if (!projectRef.current || projectRef.current.id !== plan.project_id)
-      throw Error('這份建議屬於另一個專案，請切回該專案或重新請 Agent 建立。');
-    if (plan.ready) {
-      actionLock.current = true;
-      setBusy(true);
-      try {
-        const saved = await api<{ id: string }>(
-          `/projects/${plan.project_id}/pipelines`,
-          'POST',
-          {
-            name: plan.name,
-            nodes: plan.nodes,
-            edges: plan.edges,
-          },
-        );
-        setPipelineSelection({ projectId: plan.project_id, id: saved.id });
-        setPipelineRevision((value) => value + 1);
-        openRealtime();
-        setMessage(`「${plan.name}」已保存`);
-      } finally {
-        actionLock.current = false;
-        setBusy(false);
-      }
-      return;
-    }
-    setApplicationPlan({ ...plan, id: crypto.randomUUID() });
-    setFlowEditor('application');
-    setPipelineVisited(true);
-    setTab('flow');
-  }
-  async function applyAgentPlan(
-    plan: AgentPlan,
-    target: 'new' | 'current',
-    name: string,
-    adopt: (projectId: string) => void,
-  ) {
-    if (actionLock.current || busy) throw Error('請等待目前操作完成');
-    // From the floating window, stay in the workspace and show the applied flow.
-    const fromWorkspace = tab !== 'agent';
-    if (target === 'current' && (!project || running))
-      throw Error('請先選擇專案，並等待目前工作完成');
-    actionLock.current = true;
-    setBusy(true);
-    try {
-      const current = project && dirty ? await save() : project;
-      const next = normalize(
-        await api<Project>(
-          `/agent/plans/${plan.id}/apply`,
-          'POST',
-          target === 'current' && current
-            ? { project_id: current.id, expected_revision: current.revision }
-            : { name: name.trim() || plan.project_name },
-        ),
-      );
-      adopt(next.id);
-      accept(next);
-      projectRef.current = next;
-      setProjects((items) => [
-        next,
-        ...items.filter((item) => item.id !== next.id),
-      ]);
-      setSelected(null);
-      setShown(null);
-      setSelectedImage(next.images[0]?.id || '');
-      setJob(null);
-      setResultsOpen(false);
-      setArtifacts([]);
-      setVersions([]);
-      const replaced = new Set([
-        `${next.id}:${plan.method}:train`,
-        `${next.id}:${plan.method}:inference`,
-      ]);
-      setHistory((items) =>
-        Object.fromEntries(
-          Object.entries(items).filter(([key]) => !replaced.has(key)),
-        ),
-      );
-      setViewports((items) =>
-        Object.fromEntries(
-          Object.entries(items).filter(([key]) => !replaced.has(key)),
-        ),
-      );
-      setError('');
-      setMessage('Agent 已準備好流程');
-      if (fromWorkspace) {
-        setFlowEditor('models');
-        setTab('flow');
-        setAgentOpen(true);
-      } else {
-        setAgentPanel({ projectId: next.id, id: 'project' });
-        setTab('agent');
-      }
-      void refreshResources(next.id).catch((reason: unknown) =>
-        setError(reason instanceof Error ? reason.message : String(reason)),
-      );
-      setTimeout(() => void fitView({ padding: 0.2, maxZoom: 1 }), 50);
-    } finally {
-      actionLock.current = false;
-      setBusy(false);
-    }
   }
   async function openProject(pid: string) {
     if (project && dirty) await save();
@@ -722,6 +588,100 @@ function Studio() {
       clearTimeout(timer);
     };
   }, [jobId, running, rememberJob, refreshResources]);
+  // Agent commands read the latest committed state through this ref and wait
+  // for their own updates to commit between visible steps.
+  const agentState = useRef<AgentPageState | null>(null);
+  useLayoutEffect(() => {
+    agentState.current = {
+      project,
+      flow,
+      tab,
+      flowEditor,
+      dirty,
+      busy,
+      running,
+      selected,
+      history,
+      workspaceKey,
+      job,
+      inferenceSources,
+      resultsOpen,
+      operationDialog,
+      operationByAgent,
+      flowView: reactFlow,
+      openProject,
+    };
+  });
+  useEffect(() => {
+    let editingTimer: ReturnType<typeof setTimeout> | undefined;
+    const agent = createPageAgent({
+      read: () => {
+        if (!agentState.current) throw Error('工作站尚未就緒，請稍候再試。');
+        return agentState.current;
+      },
+      set: {
+        setTab,
+        setFlowEditor,
+        setLabelVisited,
+        setRealtimeVisited,
+        setPipelineVisited,
+        setProject,
+        setFlow,
+        setDirty,
+        setHistory,
+        setViewports,
+        setSelected,
+        setShown,
+        setJob,
+        setResultsOpen,
+        setResultsByAgent,
+        setResultFilter,
+        setResultImage,
+        setResultView,
+        setPipelineSelection,
+        setRealtimeTaskSelection,
+        setCreateOpen,
+        setNewName,
+        setOperationDialog,
+        setOperationByAgent,
+        setMessage,
+        setError,
+      },
+      training: () => trainingPanelRef.current as AgentTrainingHandle | null,
+      rememberJob,
+      withLock: async (fn) => {
+        if (actionLock.current)
+          throw Error('工作站正在處理其他操作，請稍候再試。');
+        actionLock.current = true;
+        setBusy(true);
+        setError('');
+        setMessage('');
+        try {
+          return await fn();
+        } finally {
+          actionLock.current = false;
+          setBusy(false);
+        }
+      },
+      editing: (active) => {
+        clearTimeout(editingTimer);
+        if (active) setAgentEditing(true);
+        else editingTimer = setTimeout(() => setAgentEditing(false), 700);
+      },
+    });
+    const disposers = [
+      registerAgentCommands('page', agent.commands),
+      registerAgentNavigator(agent.navigate),
+      registerAgentViewProvider('page', agent.view),
+      ...agent.preparers.map(([target, prepare]) =>
+        registerHandoffPreparer(target, prepare),
+      ),
+    ];
+    return () => {
+      clearTimeout(editingTimer);
+      disposers.forEach((dispose) => dispose());
+    };
+  }, [rememberJob]);
   async function switchWorkspace(method: Method, mode: WorkspaceMode) {
     if (!project) return;
     if (project.method === method && project.mode === mode) return flow;
@@ -758,6 +718,12 @@ function Studio() {
     );
     if (!viewports[`${project.id}:${method}:${mode}`])
       setTimeout(() => void fitView({ padding: 0.2, maxZoom: 1 }), 50);
+    // Only user actions switch workspaces (it saves first), so this completes
+    // an Agent handoff that asked for the mode change.
+    notifyAgentHandoff(
+      mode === 'train' ? 'flow.mode_train' : 'flow.mode_inference',
+      { project_id: project.id },
+    );
     return nextWorkspace.workflow;
   }
   async function openModelWorkspace(mode: WorkspaceMode) {
@@ -912,7 +878,7 @@ function Studio() {
           ...(split ? { split } : {}),
         }),
       );
-      if (tab !== 'agent') setResultsOpen(true);
+      if (tab !== 'agent') openResults();
     });
   }
   async function upload(
@@ -955,6 +921,10 @@ function Studio() {
             images: remote.images,
             revision: remote.revision,
             ...registerNodeUpload(project, ids, purpose),
+          });
+          notifyAgentHandoff('images.upload', {
+            count: ids.length,
+            split: purpose,
           });
         }
         if (ids.length) setSelectedImage(ids[0]);
@@ -1041,49 +1011,8 @@ function Studio() {
     );
   const result =
     visibleResults.find((r) => r.image_id === resultImage) || visibleResults[0];
-  const emptyViewContext: AgentViewContext = {
-    project_id: project?.id ?? null,
-    page: tab as AgentViewContext['page'],
-    flow_editor:
-      tab === 'flow' ? (flowEditor as AgentViewContext['flow_editor']) : null,
-    selected_node_id: null,
-    version_id: null,
-    pipeline_id: null,
-    video_id: null,
-    job_id: null,
-    session_id: null,
-    has_unsaved_changes: false,
-  };
-  const viewContext: AgentViewContext = {
-    ...emptyViewContext,
-    ...(tab === 'flow' && flowEditor === 'models'
-      ? {
-          selected_node_id: selected,
-          version_id: version?.id ?? null,
-          job_id: job && job.project_id === project?.id ? job.id : null,
-          has_unsaved_changes: dirty,
-        }
-      : {}),
-    ...(tab === 'flow' &&
-    flowEditor === 'application' &&
-    pipelineContext.project_id === project?.id
-      ? pipelineContext
-      : {}),
-    ...(tab === 'realtime' && realtimeContext.project_id === project?.id
-      ? realtimeContext
-      : {}),
-  };
   return (
-    <AgentConversationProvider
-      project={project}
-      disabled={locked}
-      applicationDraft={
-        applicationDraft?.project_id === project?.id ? applicationDraft : null
-      }
-      viewContext={viewContext}
-      onApply={applyAgentPlan}
-      onApplyApplication={applyApplicationPlan}
-    >
+    <AgentConversationProvider project={project}>
       <main className={`studio${tab === 'agent' ? ' agent-page' : ''}`}>
         <header className="topbar">
           <div className="brand">
@@ -1103,19 +1032,19 @@ function Studio() {
             className="lifecycle-navigation main-navigation"
           >
             <TabsList aria-label="主要工作區">
-              <TabsTrigger value="agent">
+              <TabsTrigger value="agent" data-agent-anchor="nav.agent">
                 <Sparkles size={16} />
-                Agent 工作台
+                J.A.R.V.I.S.
               </TabsTrigger>
-              <TabsTrigger value="label">
+              <TabsTrigger value="label" data-agent-anchor="nav.label">
                 <Tags size={16} />
                 資料標註
               </TabsTrigger>
-              <TabsTrigger value="realtime">
+              <TabsTrigger value="realtime" data-agent-anchor="nav.realtime">
                 <ScanLine size={16} />
                 影片與即時檢測
               </TabsTrigger>
-              <TabsTrigger value="flow">
+              <TabsTrigger value="flow" data-agent-anchor="nav.flow">
                 <Workflow size={16} />
                 進階流程
               </TabsTrigger>
@@ -1140,6 +1069,7 @@ function Studio() {
             <Choice
               id="current-project"
               label="切換專案"
+              anchor="project.select"
               value={project?.id || ''}
               disabled={locked}
               onChange={(id) => void action(() => openProject(id))}
@@ -1151,6 +1081,7 @@ function Studio() {
             <StudioButton
               className="secondary"
               disabled={locked}
+              data-agent-anchor="project.create"
               onClick={() => setCreateOpen(true)}
             >
               <Plus size={16} />
@@ -1208,16 +1139,23 @@ function Studio() {
                       <TabsTrigger
                         value="train"
                         disabled={locked && project.mode !== 'train'}
+                        data-agent-anchor="flow.mode.train"
                       >
                         訓練
                       </TabsTrigger>
                       <TabsTrigger
                         value="inference"
                         disabled={locked && project.mode !== 'inference'}
+                        data-agent-anchor="flow.mode.inference"
                       >
                         檢測
                       </TabsTrigger>
-                      <TabsTrigger value="application">應用</TabsTrigger>
+                      <TabsTrigger
+                        value="application"
+                        data-agent-anchor="flow.mode.application"
+                      >
+                        應用
+                      </TabsTrigger>
                       <TabsIndicator />
                     </TabsList>
                   </Tabs>
@@ -1239,10 +1177,14 @@ function Studio() {
               <StudioButton
                 className="primary save-action"
                 disabled={locked || !project}
+                data-agent-anchor="project.save"
                 onClick={() =>
                   void action(async () => {
-                    await save();
+                    const saved = await save();
                     setMessage('流程草稿已儲存');
+                    notifyAgentHandoff('project.save', {
+                      project_id: saved.id,
+                    });
                   })
                 }
               >
@@ -1350,6 +1292,7 @@ function Studio() {
                   setVersions([]);
                   setCreateOpen(false);
                   setNewName('');
+                  notifyAgentHandoff('project.create', { project_id: p.id });
                 });
               }}
             >
@@ -1358,6 +1301,7 @@ function Studio() {
                 <input
                   value={newName}
                   maxLength={100}
+                  data-agent-anchor="project.create.name"
                   onChange={(e) => setNewName(e.target.value)}
                 />
               </label>
@@ -1365,6 +1309,7 @@ function Studio() {
                 type="submit"
                 className="primary full"
                 disabled={busy || !newName.trim()}
+                data-agent-anchor="project.create.submit"
               >
                 建立專案
               </StudioButton>
@@ -1386,13 +1331,7 @@ function Studio() {
         >
           <AgentWorkbench
             variant={tab === 'agent' ? 'full' : 'compact'}
-            onOpenWorkspace={(task) =>
-              void openAgentTask(task).catch((reason: unknown) =>
-                setError(
-                  reason instanceof Error ? reason.message : '無法開啟工作',
-                ),
-              )
-            }
+            page={tab === 'flow' ? flowEditor : tab}
             activePanel={
               tab === 'agent' && agentPanel?.projectId === (project?.id ?? null)
                 ? agentPanel.id
@@ -1554,7 +1493,7 @@ function Studio() {
                               )}
                               <StudioButton
                                 className="secondary"
-                                onClick={() => setResultsOpen(true)}
+                                onClick={openResults}
                               >
                                 查看完整工作與結果
                               </StudioButton>
@@ -1614,15 +1553,12 @@ function Studio() {
                         }
                       : null
             }
-            disabled={locked}
-            onCreateCustomNode={createAgentCustomNode}
           />
         </AgentSurface>
         {realtimeVisited && (
           <div hidden={tab !== 'realtime'}>
             <RealtimeWorkbench
               project={project}
-              onContextChange={setRealtimeContext}
               taskSelection={realtimeTaskSelection}
               onTaskSelectionConsumed={consumeRealtimeTaskSelection}
               onSessionChange={setRealtimeSession}
@@ -1654,24 +1590,11 @@ function Studio() {
               project={project}
               disabled={locked}
               active={tab === 'flow' && flowEditor === 'application'}
-              openCustomEditorSignal={
-                customEditorPrompt?.projectId === project.id
-                  ? customEditorSignal
-                  : 0
-              }
-              openCustomEditorPrompt={
-                customEditorPrompt?.projectId === project.id
-                  ? customEditorPrompt.value
-                  : ''
-              }
-              applicationPlan={applicationPlan}
               editPipelineRequest={editPipelineRequest}
               pipelineRevision={pipelineRevision}
               onPipelinesChanged={() =>
                 setPipelineRevision((value) => value + 1)
               }
-              onContextChange={setPipelineContext}
-              onDraftChange={setApplicationDraft}
             />
           </div>
         )}
@@ -1698,6 +1621,7 @@ function Studio() {
                       <Choice
                         id="inference-version"
                         label="選擇檢測模型"
+                        anchor="flow.version-select"
                         value={version?.id || ''}
                         disabled={locked}
                         onChange={(id) =>
@@ -1710,6 +1634,9 @@ function Studio() {
                             setSelected(null);
                             setShown(null);
                             setMessage('已載入檢測版本與完整流程設定');
+                            notifyAgentHandoff('version.activate', {
+                              version_id: id,
+                            });
                           })
                         }
                         options={[
@@ -1737,6 +1664,7 @@ function Studio() {
                     <StudioButton
                       className="secondary"
                       disabled={locked}
+                      data-agent-anchor="flow.version-edit"
                       onClick={() =>
                         void action(async () => {
                           const saved = await save(),
@@ -1769,6 +1697,9 @@ function Studio() {
                               },
                               trainingFlow,
                             );
+                            notifyAgentHandoff('flow.mode_train', {
+                              project_id: saved.id,
+                            });
                           } else await switchWorkspace(project.method, 'train');
                           setSelected(null);
                           setShown(null);
@@ -1813,6 +1744,7 @@ function Studio() {
                     className="job-progress panel"
                     aria-label="工作進度"
                     aria-busy={running}
+                    data-agent-anchor="job.progress"
                   >
                     <div className="section-row">
                       <div>
@@ -1829,6 +1761,7 @@ function Studio() {
                           <StudioButton
                             className="danger-quiet"
                             disabled={busy || job.cancel_requested}
+                            data-agent-anchor="job.cancel"
                             onClick={() =>
                               void action(async () =>
                                 rememberJob(
@@ -1846,7 +1779,8 @@ function Studio() {
                         )}
                         <StudioButton
                           className="secondary"
-                          onClick={() => setResultsOpen(true)}
+                          data-agent-anchor="job.results"
+                          onClick={openResults}
                         >
                           工作與結果
                         </StudioButton>
@@ -1863,7 +1797,10 @@ function Studio() {
                 <ResizableWorkspace
                   className={`lifecycle-workspace${node ? ' has-selection' : ''}`}
                 >
-                  <aside className="panel lifecycle-palette">
+                  <aside
+                    className="panel lifecycle-palette"
+                    data-agent-anchor="flow.palette"
+                  >
                     <PanelResizeHandle side="left" label="節點清單" />
                     <h2>節點庫</h2>
                     <div className="palette-items">
@@ -1905,6 +1842,7 @@ function Studio() {
                                   }
                                   aria-pressed={!!item && selected === item.id}
                                   disabled={!item && (!editable || !!issue)}
+                                  data-agent-anchor={`palette:${kind}`}
                                   onClick={() => chooseLibraryNode(kind)}
                                 >
                                   <NodeIcon kind={kind} />
@@ -1918,7 +1856,10 @@ function Studio() {
                       ))}
                     </div>
                   </aside>
-                  <section className="panel lifecycle-canvas">
+                  <section
+                    className="panel lifecycle-canvas"
+                    data-agent-editing={agentEditing || undefined}
+                  >
                     <div className="canvas-toolbar">
                       <strong>
                         {methods.find((m) => m.value === project.method)?.label}{' '}
@@ -1928,7 +1869,8 @@ function Studio() {
                         {job && !running && (
                           <StudioButton
                             className="secondary"
-                            onClick={() => setResultsOpen(true)}
+                            data-agent-anchor="flow.results"
+                            onClick={openResults}
                           >
                             工作與結果
                           </StudioButton>
@@ -1937,6 +1879,7 @@ function Studio() {
                           className="secondary"
                           disabled={!editable || !history[workspaceKey]?.length}
                           aria-label="復原流程變更"
+                          data-agent-anchor="flow.undo"
                           onClick={() => {
                             const stack = history[workspaceKey];
                             if (stack?.length) {
@@ -1953,6 +1896,7 @@ function Studio() {
                         </StudioButton>
                         <StudioButton
                           className="secondary"
+                          data-agent-anchor="flow.fit"
                           onClick={() =>
                             void fitView({ padding: 0.2, maxZoom: 1 })
                           }
@@ -1962,6 +1906,7 @@ function Studio() {
                         <StudioButton
                           className="secondary"
                           disabled={locked}
+                          data-agent-anchor="flow.validate"
                           onClick={() =>
                             void action(async () => {
                               await api('/validate', 'POST', {
@@ -1975,7 +1920,10 @@ function Studio() {
                         </StudioButton>
                       </div>
                     </div>
-                    <div className="lifecycle-flow-surface">
+                    <div
+                      className="lifecycle-flow-surface"
+                      data-agent-anchor="flow.canvas"
+                    >
                       <NodeExecutionContext.Provider
                         value={{
                           run: (id) => void runUntil(id),
@@ -2102,6 +2050,7 @@ function Studio() {
                   <aside
                     className="panel lifecycle-inspector"
                     aria-label="節點操作"
+                    data-agent-anchor="flow.inspector"
                   >
                     <PanelResizeHandle side="right" label="節點操作" />
                     <div className="inspector-heading">
@@ -2151,6 +2100,15 @@ function Studio() {
                           ].includes(node.data.kind) && (
                             <NodeOperationDialog
                               key={`${workspaceKey}:${node.id}`}
+                              open={
+                                operationDialog === `${workspaceKey}:${node.id}`
+                              }
+                              onOpenChange={(open) => {
+                                setOperationDialog(
+                                  open ? `${workspaceKey}:${node.id}` : null,
+                                );
+                                setOperationByAgent(false);
+                              }}
                               project={{ ...project, workflow: flow }}
                               node={node}
                               selectedImage={
@@ -2185,7 +2143,7 @@ function Studio() {
                                       : n,
                                   ),
                                 };
-                                await persist(
+                                const saved = await persist(
                                   {
                                     ...project,
                                     ...changes.project,
@@ -2195,6 +2153,10 @@ function Studio() {
                                 );
                                 setSelectedImage(changes.selectedImage);
                                 setMessage('節點設定已保存');
+                                // The whole draft was saved with the node.
+                                notifyAgentHandoff('project.save', {
+                                  project_id: saved.id,
+                                });
                               }}
                             />
                           )}
@@ -2205,6 +2167,7 @@ function Studio() {
                                 <Choice
                                   id="inference-image"
                                   label="待測圖片"
+                                  anchor="flow.inference-image"
                                   value={inference.imageId}
                                   onChange={setSelectedImage}
                                   disabled={locked}
@@ -2224,6 +2187,7 @@ function Studio() {
                                   !version?.valid ||
                                   !inference.imageId
                                 }
+                                data-agent-anchor="flow.run-image"
                                 onClick={() => void runInference()}
                               >
                                 <Play size={16} />
@@ -2231,6 +2195,7 @@ function Studio() {
                               </StudioButton>
                               <FlowImagePicker
                                 label="批次檢測圖片"
+                                anchor="flow.test-images"
                                 images={inference.images}
                                 selected={inference.imageIds}
                                 disabled={locked}
@@ -2252,6 +2217,7 @@ function Studio() {
                                   !version?.valid ||
                                   !inference.imageIds.length
                                 }
+                                data-agent-anchor="flow.run-selected"
                                 onClick={() => void runInference('test')}
                               >
                                 檢測選取圖片
@@ -2268,6 +2234,7 @@ function Studio() {
                                 <StudioButton
                                   className="secondary"
                                   disabled={locked}
+                                  data-agent-anchor="flow.run-node"
                                   onClick={() => void runUntil(node.id)}
                                 >
                                   <Play size={15} />
@@ -2369,14 +2336,24 @@ function Studio() {
           )}
         </div>
         {project && (
-          <Dialog open={resultsOpen} onOpenChange={setResultsOpen}>
-            <DialogContent className="lifecycle-results-dialog">
+          <Dialog
+            open={resultsOpen}
+            onOpenChange={setResultsOpen}
+            modal={!resultsByAgent}
+            disablePointerDismissal={resultsByAgent}
+          >
+            <DialogContent
+              className="lifecycle-results-dialog"
+              overlay={!resultsByAgent}
+              data-agent-anchor="results.dialog"
+            >
               <DialogTitle>工作紀錄與檢測結果</DialogTitle>
               <label htmlFor="history-job">
                 歷史工作
                 <Choice
                   id="history-job"
                   label="歷史工作"
+                  anchor="results.history-job"
                   value={job?.id || ''}
                   disabled={running}
                   onChange={(id) =>
@@ -2412,6 +2389,7 @@ function Studio() {
                     <h2>逐張結果（{results.length}）</h2>
                     <Choice
                       label="結果篩選"
+                      anchor="results.filter"
                       value={effectiveResultFilter}
                       onChange={setResultFilter}
                       options={[
@@ -2433,6 +2411,7 @@ function Studio() {
                       <StudioButton
                         key={r.image_id}
                         className={`result-thumb ${result?.image_id === r.image_id ? 'active' : ''}`}
+                        data-agent-anchor={`results.thumb:${r.image_id}`}
                         onClick={() => setResultImage(r.image_id)}
                       >
                         <img
@@ -2458,6 +2437,7 @@ function Studio() {
                         <h3>{result.name}</h3>
                         <Choice
                           label="結果影像"
+                          anchor="results.view"
                           value={resultView}
                           onChange={setResultView}
                           options={[

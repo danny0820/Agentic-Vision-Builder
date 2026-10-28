@@ -196,7 +196,7 @@ export default function ClassificationDatasetInput({
         <>
           {dataset?.split_source !== 'folders' && (
             <>
-              <label>
+              <label data-agent-anchor="training.field.train_ratio">
                 訓練集比例（%）
                 <input
                   type="number"

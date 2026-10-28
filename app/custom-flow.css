@@ -1021,41 +1021,346 @@
   font-size: 12px;
 }
 
-/* Compact application chat under the builder. */
-.cf-application-chat.agent-workbench.agent-chat-shell {
+/* Agent operation feedback. A node the Agent touched glows in the tone of
+   the change (sage added, champagne changed, clay removed, signal inspected)
+   and carries a short diff badge; both fade on their own after ~6 s. Wires
+   the Agent adds draw themselves in. */
+.cf-node {
+  position: relative;
+}
+.cf-node[data-agent-state='added'] {
+  animation: cf-node-arrive 520ms var(--ease-spring) both;
+}
+.cf-node[data-agent-state='removed'] {
+  opacity: 0.5;
+  filter: saturate(0.4);
+  transition:
+    opacity var(--motion-standard) var(--ease-out),
+    filter var(--motion-standard) var(--ease-out);
+}
+.cf-agent-glow,
+.cf-agent-diff,
+.cf-agent-edge {
+  --agent-tone: var(--champagne);
+}
+:is(.cf-agent-glow, .cf-agent-diff, .cf-agent-edge)[data-kind='added'] {
+  --agent-tone: var(--sage);
+}
+:is(.cf-agent-glow, .cf-agent-diff, .cf-agent-edge)[data-kind='removed'] {
+  --agent-tone: var(--clay);
+}
+:is(.cf-agent-glow, .cf-agent-diff, .cf-agent-edge)[data-kind='targeted'] {
+  --agent-tone: var(--signal);
+}
+.cf-node > .cf-agent-glow {
+  position: absolute;
+  inset: -1px;
+  z-index: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 0 0 1px var(--agent-tone),
+    0 0 0 6px color-mix(in srgb, var(--agent-tone) 16%, transparent),
+    0 16px 36px -14px color-mix(in srgb, var(--agent-tone) 60%, transparent);
+  animation: cf-agent-glow 6s var(--ease-out) forwards;
+}
+.cf-node > .cf-agent-diff {
+  position: absolute;
+  top: -11px;
+  right: 10px;
+  z-index: 2;
   display: block;
-  height: auto;
-  min-height: 0;
-  margin: 14px 0 0;
-  padding: 14px;
-  overflow: visible;
-  border: 1px solid var(--agent-line);
-  border-radius: var(--radius-panel);
-  background: var(--surface-panel);
-  box-shadow: var(--shadow-hairline), var(--shadow-md);
+  max-width: calc(100% - 20px);
+  padding: 0 8px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--agent-tone) 45%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--agent-tone) 14%, var(--surface-raised));
+  box-shadow: var(--shadow-sm);
+  color: var(--agent-tone);
+  font-family: var(--font-code);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 19px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  animation: cf-agent-badge 6s var(--ease-out) forwards;
 }
-.cf-application-chat-log {
-  max-height: 360px;
-  margin: 0 0 10px;
-  padding: 4px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+.cf-canvas .cf-agent-edge {
+  fill: none;
+  stroke: var(--agent-tone);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  pointer-events: none;
+  filter: drop-shadow(
+    0 0 4px color-mix(in srgb, var(--agent-tone) 70%, transparent)
+  );
+  animation:
+    cf-agent-edge-draw 640ms var(--ease-out) forwards,
+    cf-agent-edge-fade 6s var(--ease-out) forwards;
 }
-.cf-application-chat > form:not(.agent-questions) {
+.cf-canvas .cf-agent-edge[data-kind='removed'] {
+  stroke-dasharray: 0.03 0.025;
+  stroke-dashoffset: 0;
+  animation: cf-agent-edge-fade 6s var(--ease-out) forwards;
+}
+/* While an Agent step edits the canvas: a framed pane and a sweeping beam. */
+.cf-canvas[data-agent-working='true']::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 6;
+  height: 2px;
+  pointer-events: none;
+  background: linear-gradient(
+      90deg,
+      transparent,
+      var(--amber-fill) 45%,
+      var(--amber-bright) 55%,
+      transparent
+    )
+    no-repeat;
+  background-size: 38% 100%;
+  animation: cf-canvas-scan 1.6s var(--ease-in-out) infinite;
+}
+.cf-canvas[data-agent-working='true']::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  box-shadow:
+    inset 0 0 0 1px var(--gold-line),
+    inset 0 0 48px -20px var(--glow);
+  animation: fade-in var(--motion-standard) var(--ease-out) both;
+}
+
+/* Toolbar chip: what Gemini is doing here, then a one-click undo. */
+.cf-agent-presence {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 3px 4px 3px 4px;
+  border: 1px solid var(--gold-line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--champagne) 8%, var(--surface-panel));
+  box-shadow: var(--shadow-hairline);
+  color: var(--champagne);
+  font-size: 12px;
+  animation: drop-in 320ms var(--ease-out) both;
+}
+.cf-agent-presence[data-state='done'] {
+  border-color: color-mix(in srgb, var(--sage) 34%, transparent);
+  background: color-mix(in srgb, var(--sage) 7%, var(--surface-panel));
+  color: var(--sage);
+}
+.cf-agent-presence-mark {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}
+.cf-agent-presence[data-state='working'] .cf-agent-presence-mark {
+  animation: led-pulse 1.6s ease-out infinite;
+}
+.cf-agent-presence output {
+  min-width: 0;
+  max-width: 52ch;
+  overflow: hidden;
+  color: var(--foreground);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cf-agent-presence[data-state='done'] output {
+  padding-right: 4px;
+}
+.cf-workbench .cf-agent-presence .cf-agent-undo {
+  flex: 0 0 auto;
+  min-height: 24px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+}
+
+/* Parameters an Agent step changed: a brief frame plus a lasting tint. */
+.cf-param,
+.application-node-summary > div {
+  position: relative;
+  isolation: isolate;
+}
+.cf-param-flash {
+  position: absolute;
+  inset: -4px -6px;
+  z-index: -1;
+  border: 1px solid var(--gold-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--champagne) 9%, transparent);
+  pointer-events: none;
+  animation: cf-param-flash 2.6s var(--ease-out) forwards;
+}
+.cf-param[data-agent-changed] > label,
+.application-node-summary > div[data-agent-changed] dd {
+  color: var(--champagne);
+}
+
+/* Current settings of dialog-based nodes, readable in the inspector. */
+.application-node-summary {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-card);
+  background: var(--surface-inset);
+  font-size: 12px;
+}
+.cf-fields > .application-node-summary {
+  grid-column: 1 / -1;
+}
+.application-node-summary > div {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
+  align-items: baseline;
   gap: 10px;
+  padding: 3px 2px;
 }
-.cf-application-chat .agent-composer-field textarea {
-  min-height: 54px;
+.application-node-summary dt {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
-.cf-application-chat.agent-chat-shell .agent-questions {
-  max-width: none;
-  margin: 0 0 12px;
+.application-node-summary dd {
+  margin: 0;
+  color: var(--foreground);
+  font-family: var(--font-code);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow-wrap: anywhere;
+  transition: color var(--motion-standard);
 }
-.cf-application-chat > button {
-  margin: 0 8px 10px 0;
+.application-node-dialog-synced {
+  display: block;
+  padding: 8px 12px;
+  border: 1px solid var(--gold-line);
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--champagne) 7%, transparent);
+  color: var(--champagne);
+  animation: drop-in 320ms var(--ease-out) both;
+}
+
+@keyframes cf-node-arrive {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.92);
+    filter: blur(2px);
+  }
+  60% {
+    opacity: 1;
+    filter: none;
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+@keyframes cf-agent-glow {
+  0% {
+    opacity: 0;
+    transform: scale(1.08);
+  }
+  8% {
+    opacity: 1;
+    transform: none;
+  }
+  78% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes cf-agent-badge {
+  0% {
+    opacity: 0;
+    transform: translateY(4px) scale(0.8);
+  }
+  6%,
+  85% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+@keyframes cf-agent-edge-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes cf-agent-edge-fade {
+  0%,
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes cf-canvas-scan {
+  from {
+    background-position: -60% 0;
+  }
+  to {
+    background-position: 160% 0;
+  }
+}
+@keyframes cf-param-flash {
+  0% {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+  12%,
+  70% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* Reduced motion: the same cues, shown statically. */
+@media (prefers-reduced-motion: reduce) {
+  .cf-node[data-agent-state='added'],
+  .cf-node > .cf-agent-glow,
+  .cf-node > .cf-agent-diff,
+  .cf-agent-presence,
+  .cf-agent-presence[data-state='working'] .cf-agent-presence-mark {
+    animation: none;
+  }
+  .cf-canvas .cf-agent-edge {
+    stroke-dashoffset: 0;
+    animation: none;
+  }
+  .cf-canvas[data-agent-working='true']::before,
+  .cf-param-flash {
+    display: none;
+  }
 }
 
 @media (max-width: 1250px) {

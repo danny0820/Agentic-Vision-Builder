@@ -1,0 +1,1581 @@
+/* Agent run timeline: plan, operations, reasoning, waits and the answer.
+   Amber means J.A.R.V.I.S. is acting, signal blue means it waits for you, sage
+   means done and clay means failed. Every colour is a theme token. */
+.agent-run {
+  --run-bg: var(--surface-app);
+  --tone: var(--muted-foreground);
+  position: relative;
+  container: agent-run / inline-size;
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  color: var(--foreground);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.agent-run[data-variant='compact'] {
+  --run-bg: var(--surface-panel);
+  gap: 10px;
+  font-size: 12px;
+}
+.agent-run [data-tone='working'] {
+  --tone: var(--champagne);
+}
+.agent-run [data-tone='attention'] {
+  --tone: var(--signal);
+}
+.agent-run [data-tone='success'] {
+  --tone: var(--sage);
+}
+.agent-run [data-tone='warning'] {
+  --tone: var(--warning);
+}
+.agent-run [data-tone='error'] {
+  --tone: var(--clay);
+}
+.agent-run [data-tone='idle'] {
+  --tone: var(--muted-foreground);
+}
+.agent-run p {
+  margin: 0;
+}
+
+/* Header: who is speaking, the run state and how long it has taken. */
+.agent-run-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.agent-run-speaker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted-foreground);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+}
+.agent-run-orb {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 35% 30%,
+    var(--amber-bright),
+    var(--amber-fill) 60%,
+    var(--amber-deep)
+  );
+  box-shadow: 0 0 10px var(--glow);
+}
+.agent-run-orb[data-tone='working']::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border: 1px solid var(--amber-fill);
+  border-radius: 50%;
+  animation: agent-run-ping 1.6s var(--ease-out) infinite;
+}
+.agent-run-orb:not([data-tone='working']) {
+  background: var(--tone);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--tone) 55%, transparent);
+}
+.agent-run-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--tone) 34%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--tone) 10%, transparent);
+  color: var(--tone);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    color var(--motion-standard),
+    border-color var(--motion-standard),
+    background-color var(--motion-standard);
+}
+.agent-run-clock {
+  margin-left: auto;
+  color: var(--faint-foreground);
+  font-family: var(--font-code);
+  font-size: 11px;
+}
+
+/* Plan checklist. */
+.agent-run-plan {
+  padding: 12px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 14px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--champagne) 5%, var(--surface-panel)),
+    color-mix(in srgb, var(--surface-panel) 86%, transparent)
+  );
+  box-shadow: var(--shadow-hairline);
+}
+.agent-run-plan > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--champagne);
+}
+.agent-run-plan-title {
+  color: var(--foreground);
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+.agent-run-plan-count {
+  color: var(--muted-foreground);
+  font-family: var(--font-code);
+  font-size: 11px;
+}
+.agent-run-plan-bar {
+  position: relative;
+  flex: 1;
+  height: 3px;
+  margin-left: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-inset);
+  box-shadow: var(--shadow-inset);
+}
+.agent-run-plan-bar > span {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--amber-fill), var(--amber-bright));
+  box-shadow: 0 0 8px var(--glow);
+  transform-origin: left center;
+  transition:
+    transform var(--motion-slow) var(--ease-out),
+    background var(--motion-slow);
+}
+.agent-run-plan[data-complete] .agent-run-plan-bar > span {
+  background: var(--sage);
+  box-shadow: none;
+}
+.agent-run-todos {
+  display: grid;
+  gap: 2px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.agent-run-todos > li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 4px 8px 4px 6px;
+  border-radius: 8px;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  transition:
+    color var(--motion-standard),
+    background-color var(--motion-standard);
+}
+.agent-run-todos > li[data-status='active'] {
+  background: color-mix(in srgb, var(--champagne) 8%, transparent);
+  color: var(--foreground);
+  font-weight: 600;
+}
+.agent-run-todos > li[data-status='done'] {
+  color: color-mix(in srgb, var(--foreground) 64%, var(--muted-foreground));
+}
+.agent-run-todo-mark {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 50%;
+  transition:
+    border-color var(--motion-standard),
+    background-color var(--motion-standard);
+}
+li[data-status='active'] > .agent-run-todo-mark {
+  border-color: var(--amber-fill);
+  color: var(--amber-fill);
+  animation: led-pulse 1.8s var(--ease-out) infinite;
+}
+li[data-status='active'] > .agent-run-todo-mark::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber-fill);
+}
+li[data-status='done'] > .agent-run-todo-mark {
+  border-color: var(--sage);
+  background: var(--sage);
+  color: var(--run-bg);
+}
+/* Paused: the item Gemini was on keeps its place but holds still. */
+.agent-run-todos > li[data-status='paused'] {
+  background: color-mix(in srgb, var(--warning) 7%, transparent);
+  color: var(--foreground);
+  font-weight: 600;
+}
+li[data-status='paused'] > .agent-run-todo-mark {
+  border-color: var(--warning);
+}
+li[data-status='paused'] > .agent-run-todo-mark::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warning);
+}
+/* The run ended before this item was finished: a still, hollow mark. */
+.agent-run-todos > li[data-status='stopped'] {
+  color: color-mix(in srgb, var(--foreground) 72%, var(--muted-foreground));
+}
+li[data-status='stopped'] > .agent-run-todo-mark {
+  border-style: dashed;
+  border-color: var(--muted-foreground);
+}
+.agent-run-todo-mark svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.agent-run[data-animate] li[data-status='done'] > .agent-run-todo-mark {
+  animation: agent-run-pop 460ms var(--ease-spring) both;
+}
+/* The hidden state lives in the keyframes, so the check is always drawn
+   when animations do not run. */
+.agent-run[data-animate] .agent-run-todo-mark path {
+  stroke-dasharray: 1;
+  animation: agent-run-draw 380ms 140ms var(--ease-out) both;
+}
+
+/* Operation rows on a rail. */
+.agent-run-steps {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.agent-run-step {
+  --icon: 30px;
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--icon) minmax(0, 1fr) auto;
+  column-gap: 12px;
+  align-items: start;
+  padding: 6px 8px 6px 6px;
+  border-radius: 12px;
+  transition: background-color var(--motion-fast);
+}
+.agent-run[data-animate] .agent-run-step {
+  animation: rise-in 420ms calc(var(--i, 0) * 80ms) var(--ease-out) both;
+}
+.agent-run-step:hover {
+  background: color-mix(in srgb, var(--foreground) 3%, transparent);
+}
+.agent-run-step::before {
+  content: '';
+  position: absolute;
+  top: calc(var(--icon) + 10px);
+  bottom: -4px;
+  left: calc(6px + var(--icon) / 2 - 0.75px);
+  width: 1.5px;
+  border-radius: 1px;
+  background: var(--line-soft);
+}
+.agent-run-step:last-child::before {
+  display: none;
+}
+.agent-run-step[data-status='done']::before {
+  background: color-mix(in srgb, var(--sage) 28%, var(--line-soft));
+}
+/* A failure followed by Gemini's own fix: the rail turns into a dashed
+   detour so the self-correction is visible at a glance. */
+.agent-run-step[data-status='failed']:has(+ [data-recovery])::before {
+  background: repeating-linear-gradient(
+    to bottom,
+    var(--warning) 0 3px,
+    transparent 3px 6px
+  );
+}
+.agent-run-step-icon {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: var(--icon);
+  height: var(--icon);
+  border: 1px solid color-mix(in srgb, var(--tone) 34%, var(--line-soft));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--tone) 11%, var(--run-bg));
+  color: var(--tone);
+  box-shadow: var(--shadow-hairline);
+  transition:
+    color var(--motion-standard),
+    border-color var(--motion-standard),
+    background-color var(--motion-standard);
+}
+.agent-run-step:is(
+    [data-status='done'],
+    [data-status='skipped'],
+    [data-status='stopped']
+  )
+  .agent-run-step-icon {
+  border-color: var(--line-soft);
+  background: var(--surface-control);
+  color: color-mix(in srgb, var(--foreground) 66%, var(--muted-foreground));
+}
+.agent-run-step:is([data-status='skipped'], [data-status='stopped']) {
+  opacity: 0.72;
+}
+/* Live ring around the operation Gemini is executing right now. */
+.agent-run-step:is([data-status='running'], [data-status='awaiting_client'])
+  .agent-run-step-icon::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  padding: 1.5px;
+  border-radius: 11px;
+  background: conic-gradient(
+    from var(--orbit-angle),
+    transparent 0deg,
+    var(--amber-fill) 70deg,
+    var(--amber-bright) 110deg,
+    transparent 160deg
+  );
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  animation: orbit 1.4s linear infinite;
+}
+.agent-run-step[data-status='awaiting_user'] .agent-run-step-icon {
+  animation: led-pulse 1.8s var(--ease-out) infinite;
+}
+.agent-run-step[data-status='waiting'] .agent-run-step-icon svg {
+  animation: agent-run-flip 2.8s var(--ease-in-out) infinite;
+}
+.agent-run-step-badge {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  display: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--tone);
+  box-shadow: 0 0 0 2px var(--run-bg);
+  color: var(--run-bg);
+}
+.agent-run-step:is(
+    [data-status='done'],
+    [data-status='failed'],
+    [data-status='skipped'],
+    [data-status='stopped']
+  )
+  .agent-run-step-badge {
+  display: grid;
+}
+.agent-run[data-animate]
+  .agent-run-step:is([data-status='done'], [data-status='failed'])
+  .agent-run-step-badge {
+  animation: agent-run-pop 420ms var(--ease-spring) both;
+}
+.agent-run-step-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.agent-run-step-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 8px;
+  min-width: 0;
+}
+.agent-run-step-describe {
+  min-width: 0;
+  color: var(--foreground);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.agent-run-step[data-status='done'] .agent-run-step-describe {
+  color: color-mix(in srgb, var(--foreground) 84%, var(--muted-foreground));
+  font-weight: 500;
+}
+.agent-run-step-reason {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-run-step-result {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+  color: color-mix(in srgb, var(--foreground) 70%, var(--muted-foreground));
+  font-size: 12px;
+  line-height: 1.5;
+}
+.agent-run-step-result > span {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.agent-run-step-result > svg {
+  margin-top: 2px;
+  color: var(--faint-foreground);
+}
+.agent-run-step-result[data-error],
+.agent-run-step-result[data-error] > svg {
+  color: var(--clay);
+}
+.agent-run-fix {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--warning) 42%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  color: var(--warning);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.agent-run[data-animate] .agent-run-fix {
+  animation: agent-run-pop 460ms 120ms var(--ease-spring) both;
+}
+.agent-run-step-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 5px;
+}
+.agent-run-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--tone) 32%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--tone) 9%, transparent);
+  color: var(--tone);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.agent-run-chip > i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: breathe 1.3s var(--ease-in-out) infinite;
+}
+/* Finished rows stay quiet so the live row leads. */
+.agent-run-step[data-status='done'] .agent-run-chip {
+  border-color: transparent;
+  background: transparent;
+  padding-inline: 2px;
+  font-weight: 500;
+}
+.agent-run-duration {
+  min-width: 46px;
+  color: var(--faint-foreground);
+  font-family: var(--font-code);
+  font-size: 11px;
+  text-align: right;
+  white-space: nowrap;
+}
+.agent-run-locate {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  white-space: nowrap;
+  transition:
+    color var(--motion-fast),
+    border-color var(--motion-fast),
+    background-color var(--motion-fast),
+    transform var(--motion-fast) var(--ease-out);
+}
+.agent-run-locate:not(:disabled):hover {
+  border-color: var(--gold-line);
+  background: var(--accent);
+  color: var(--champagne);
+}
+.agent-run-locate:not(:disabled):active {
+  transform: scale(0.95);
+}
+.agent-run-locate:not(:disabled):hover svg {
+  animation: agent-run-target 900ms var(--ease-out);
+}
+.agent-run-step-details {
+  grid-column: 2 / -1;
+  margin: 4px 0 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-inset) 82%, transparent);
+  animation: agent-run-reveal 240ms var(--ease-out) both;
+}
+.agent-run-step-details[hidden] {
+  display: none;
+}
+.agent-run-step-details dl {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+}
+.agent-run-step-details dl > div {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 10px;
+}
+.agent-run-step-details dt {
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+}
+.agent-run-step-details dd {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.agent-run-step-details [data-error] dd {
+  color: var(--clay);
+}
+.agent-run-step-tags,
+.agent-run-step-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+  white-space: normal;
+}
+.agent-run-step-tags > span,
+.agent-run-step-facts > span {
+  padding: 0 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+}
+.agent-run-step-facts {
+  margin-top: 0;
+}
+.agent-run-step-facts code {
+  color: var(--faint-foreground);
+  font-size: 10px;
+}
+
+/* Live progress of a job Gemini waits for. */
+.agent-run-wait {
+  grid-column: 2 / -1;
+  display: grid;
+  gap: 4px;
+  margin: 2px 0 4px;
+}
+.agent-run-wait-track {
+  position: relative;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-inset);
+  box-shadow: var(--shadow-inset);
+}
+.agent-run-wait-fill {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  background: linear-gradient(
+    90deg,
+    var(--amber-deep),
+    var(--amber-fill),
+    var(--amber-bright)
+  );
+  box-shadow: 0 0 10px var(--glow);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform var(--motion-slow) var(--ease-out);
+}
+.agent-run-wait-fill[data-indeterminate] {
+  width: 38%;
+  transform: none;
+  animation: scan-sweep 1.6s var(--ease-in-out) infinite;
+}
+.agent-run-wait-text {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-family: var(--font-code);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* My reasoning: Gemini's thought summaries. */
+.agent-run-thought {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--champagne) 18%, var(--line-soft));
+  border-radius: 14px;
+  background:
+    radial-gradient(
+      120% 140% at 0% 0%,
+      color-mix(in srgb, var(--champagne) 9%, transparent),
+      transparent 58%
+    ),
+    color-mix(in srgb, var(--surface-panel) 84%, transparent);
+  box-shadow: var(--shadow-hairline);
+}
+.agent-run[data-animate] .agent-run-thought {
+  animation: rise-in 420ms var(--ease-out) both;
+}
+/* While Gemini thinks, a light runs around the card border. */
+.agent-run-thought[data-thinking]::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: -1px;
+  padding: 1.5px;
+  border-radius: 15px;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--orbit-angle),
+    transparent 0deg,
+    var(--amber-fill) 60deg,
+    var(--amber-bright) 90deg,
+    transparent 130deg,
+    transparent 180deg,
+    var(--amber-fill) 240deg,
+    var(--amber-bright) 270deg,
+    transparent 310deg
+  );
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  animation: orbit 2.8s linear infinite;
+}
+.agent-run-thought > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.agent-run-thought-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--gold-line);
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--champagne);
+}
+.agent-run-thought[data-thinking] .agent-run-thought-icon svg {
+  animation: agent-run-twinkle 1.6s var(--ease-in-out) infinite;
+}
+.agent-run-thought-label {
+  flex: 0 0 auto;
+  color: var(--champagne);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+.agent-run-thought-count {
+  margin-left: auto;
+  color: var(--faint-foreground);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.agent-run-thinking {
+  min-width: 0;
+  overflow: hidden;
+  background: linear-gradient(
+      90deg,
+      var(--muted-foreground) 30%,
+      var(--foreground) 50%,
+      var(--muted-foreground) 70%
+    )
+    0 0 / 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  animation: agent-run-shimmer 2.2s linear infinite;
+}
+.agent-run-thought-body {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  min-width: 0;
+  padding-left: 30px;
+  transition: opacity var(--motion-standard);
+}
+.agent-run[data-animate] .agent-run-thought-body {
+  animation: fade-in 420ms var(--ease-out) both;
+}
+.agent-run-thought-body[data-stale] {
+  opacity: 0.55;
+}
+.agent-run-thought-title {
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.agent-run-thought-text {
+  width: 100%;
+  min-width: 0;
+  color: color-mix(in srgb, var(--foreground) 74%, var(--muted-foreground));
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+.agent-run-thought-text .agent-rich-text {
+  gap: 6px;
+}
+.agent-run-thought-body:not([data-expanded]) .agent-run-thought-text {
+  max-height: calc(1.7em * 4);
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 55%, transparent);
+}
+.agent-run-thought-body[data-stale]:not([data-expanded])
+  .agent-run-thought-text {
+  max-height: calc(1.7em * 2);
+}
+.agent-run-thought-toggle,
+.agent-run-thought-history > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  list-style: none;
+  transition: color var(--motion-fast);
+}
+.agent-run-thought-toggle:hover,
+.agent-run-thought-history > summary:hover {
+  color: var(--champagne);
+}
+.agent-run-thought-toggle svg,
+.agent-run-thought-history > summary svg {
+  transition: transform var(--motion-standard) var(--ease-out);
+}
+.agent-run-thought-toggle[aria-expanded='true'] svg,
+.agent-run-thought-history[open] > summary svg {
+  transform: rotate(180deg);
+}
+.agent-run-thought-history {
+  padding-left: 30px;
+}
+.agent-run-thought-history > summary::-webkit-details-marker {
+  display: none;
+}
+.agent-run-thought-history ol {
+  display: grid;
+  gap: 10px;
+  margin: 8px 0 2px;
+  padding: 0 0 0 12px;
+  border-left: 1px solid var(--line-soft);
+  list-style: none;
+  animation: agent-run-reveal 240ms var(--ease-out) both;
+}
+.agent-run-thought-history li {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.agent-run-thought-history li > strong {
+  color: color-mix(in srgb, var(--foreground) 85%, var(--muted-foreground));
+  font-weight: 600;
+}
+
+/* The model's own Traditional Chinese judgement from plan.set. */
+.agent-run-analysis {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding-left: 30px;
+  transition: opacity var(--motion-standard);
+}
+.agent-run-analysis[data-stale] {
+  opacity: 0.6;
+}
+/* Beats the chat message list styles (disc markers and indent). */
+.agent-run-thought ul.agent-run-analysis-observations {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.agent-run-thought .agent-run-analysis-observations li {
+  position: relative;
+  list-style: none;
+  padding-left: 14px;
+  color: color-mix(in srgb, var(--foreground) 82%, var(--muted-foreground));
+  font-size: 12.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.agent-run-analysis-observations li::before {
+  position: absolute;
+  top: 0.62em;
+  left: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--signal, var(--champagne));
+  content: '';
+}
+.agent-run[data-animate] .agent-run-analysis-observations li {
+  animation: rise-in 360ms var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 90ms);
+}
+.agent-run-analysis-decision {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin: 2px 0 0;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.6;
+}
+.agent-run-analysis-decision > span {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid var(--gold-line);
+  border-radius: 999px;
+  color: var(--champagne);
+  font-size: 11px;
+  font-weight: 600;
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-run[data-animate] .agent-run-analysis-observations li {
+    animation: none;
+  }
+}
+
+/* Cards that need you: a question or a handoff. */
+.agent-run-card {
+  --tone: var(--signal);
+  position: relative;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--tone) 38%, var(--line-soft));
+  border-radius: 16px;
+  background:
+    radial-gradient(
+      140% 120% at 0% 0%,
+      color-mix(in srgb, var(--tone) 12%, transparent),
+      transparent 60%
+    ),
+    var(--surface-panel);
+  box-shadow:
+    var(--shadow-hairline),
+    0 18px 40px -26px color-mix(in srgb, var(--tone) 70%, transparent);
+  animation: agent-run-card-in 520ms var(--ease-spring) both;
+}
+.agent-run-card > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.agent-run-card-icon {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid color-mix(in srgb, var(--tone) 42%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--tone) 14%, transparent);
+  color: var(--tone);
+  animation: led-pulse 2s var(--ease-out) infinite;
+}
+.agent-run-card-kicker {
+  color: var(--tone);
+  font-family: var(--font-display);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+}
+.agent-run-ask-question,
+.agent-run-handoff-title {
+  color: var(--foreground);
+  font-size: 14.5px;
+  font-weight: 650;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.agent-run-options,
+.agent-run-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.agent-run-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 6px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface-control);
+  color: var(--foreground);
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: left;
+  animation: rise-in 360ms calc(var(--i, 0) * 60ms + 160ms) var(--ease-out) both;
+  transition:
+    transform var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast),
+    background-color var(--motion-fast),
+    color var(--motion-fast),
+    box-shadow var(--motion-standard);
+}
+.agent-run-option:not(:disabled):hover {
+  border-color: color-mix(in srgb, var(--tone) 55%, var(--line-strong));
+  color: var(--tone);
+  transform: translateY(-1px);
+  box-shadow: 0 10px 22px -16px var(--tone);
+}
+.agent-run-option:not(:disabled):active {
+  transform: scale(0.97);
+}
+.agent-run-option[aria-pressed='true'] {
+  border-color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 14%, var(--surface-control));
+  color: var(--tone);
+  opacity: 1;
+}
+.agent-run-ask-other {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+}
+.agent-run-ask-other input {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  font-size: 13px;
+}
+.agent-run-send {
+  display: grid;
+  place-items: center;
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  border: 1px solid color-mix(in srgb, var(--tone) 40%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--tone) 12%, var(--surface-control));
+  color: var(--tone);
+  transition:
+    transform var(--motion-fast) var(--ease-out),
+    background-color var(--motion-fast);
+}
+.agent-run-send:not(:disabled):hover {
+  background: color-mix(in srgb, var(--tone) 20%, var(--surface-control));
+}
+.agent-run-send:not(:disabled):active {
+  transform: scale(0.94);
+}
+.agent-run-card-error {
+  color: var(--clay);
+  font-size: 12px;
+}
+/* The handoff edge glows: the next move is yours. */
+.agent-run-handoff::after {
+  content: '';
+  position: absolute;
+  top: 16px;
+  bottom: 16px;
+  left: -1px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--tone);
+  box-shadow: 0 0 12px var(--tone);
+  animation: breathe 1.8s var(--ease-in-out) infinite;
+}
+.agent-run-handoff-message {
+  color: color-mix(in srgb, var(--foreground) 88%, var(--muted-foreground));
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.agent-run-handoff-hint {
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+.agent-run-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.agent-run-card-actions button {
+  min-height: 32px;
+  padding: 5px 14px;
+  font-size: 12.5px;
+}
+.agent-run-handoff .primary {
+  border-color: color-mix(in srgb, var(--signal) 42%, transparent);
+  background: color-mix(in srgb, var(--signal) 13%, var(--surface-control));
+  color: var(--signal);
+}
+.agent-run-handoff .primary:not(:disabled):hover {
+  border-color: color-mix(in srgb, var(--signal) 64%, transparent);
+  background: color-mix(in srgb, var(--signal) 20%, var(--surface-control));
+}
+
+/* Paused by you or by a lost page connection. */
+.agent-run-paused {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--warning) 36%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--warning) 8%, transparent);
+  color: var(--warning);
+  animation: drop-in 320ms var(--ease-out) both;
+}
+.agent-run-paused > output {
+  flex: 1;
+  min-width: 160px;
+  color: var(--foreground);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.agent-run-paused-actions {
+  display: flex;
+  gap: 6px;
+}
+.agent-run-paused-actions button {
+  min-height: 30px;
+  padding: 4px 12px;
+  font-size: 12px;
+}
+
+/* The answer, its evidence chain and next steps. */
+.agent-run-final {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  animation: rise-in 460ms var(--ease-out) both;
+}
+.agent-run-final > .agent-rich-text {
+  color: var(--foreground);
+  font-size: 14.5px;
+  line-height: 1.85;
+}
+.agent-run[data-variant='compact'] .agent-run-final > .agent-rich-text {
+  font-size: 12.5px;
+  line-height: 1.75;
+}
+.agent-run-insight {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line-soft);
+  border-radius: 14px;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--signal) 5%, var(--surface-panel)),
+    color-mix(in srgb, var(--surface-panel) 92%, transparent) 45%,
+    color-mix(in srgb, var(--sage) 5%, var(--surface-panel))
+  );
+  box-shadow: var(--shadow-hairline), var(--shadow-sm);
+}
+.agent-run-insight > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 7px;
+  color: var(--champagne);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+.agent-run-insight > header > span {
+  margin-left: auto;
+  color: var(--faint-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+.agent-run-insight-chain {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 26px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.agent-run-insight-chain[data-count='2'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.agent-run-insight-chain[data-count='1'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.agent-run-insight-chain > li {
+  --tone: var(--signal);
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--tone) 24%, var(--line-soft));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-panel) 72%, transparent);
+}
+.agent-run[data-animate] .agent-run-insight-chain > li {
+  animation: rise-in 460ms calc(var(--i, 0) * 160ms + 160ms) var(--ease-out)
+    both;
+}
+.agent-run-insight-chain > li[data-stage='infer'] {
+  --tone: var(--champagne);
+}
+.agent-run-insight-chain > li[data-stage='decide'] {
+  --tone: var(--sage);
+}
+/* A chevron in the gap carries the reasoning from one stage to the next. */
+.agent-run-insight-chain > li + li::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: -18px;
+  width: 9px;
+  height: 9px;
+  border-top: 1.5px solid var(--faint-foreground);
+  border-right: 1.5px solid var(--faint-foreground);
+  transform: translateY(-50%) rotate(45deg);
+}
+.agent-run-insight-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--tone);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+.agent-run .agent-run-insight-chain p,
+.agent-run .agent-run-insight-chain ul {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.agent-run .agent-run-insight-chain ul {
+  display: grid;
+  gap: 4px;
+  padding-left: 16px;
+  list-style: disc;
+}
+.agent-run-insight-chain li li::marker {
+  color: var(--signal);
+}
+.agent-run-suggestion {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 5px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-panel) 78%, transparent);
+  color: var(--foreground);
+  font-size: 12.5px;
+  line-height: 1.35;
+  text-align: left;
+  animation: rise-in 420ms calc(var(--i, 0) * 80ms + 220ms) var(--ease-out) both;
+  transition:
+    transform var(--motion-standard) var(--ease-out),
+    border-color var(--motion-fast),
+    color var(--motion-fast),
+    box-shadow var(--motion-standard) var(--ease-out);
+}
+.agent-run-suggestion > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.agent-run-suggestion > svg:first-child {
+  color: var(--champagne);
+}
+.agent-run-suggestion > svg:last-child:not(:first-child) {
+  color: var(--faint-foreground);
+  transition:
+    transform var(--motion-standard) var(--ease-spring),
+    color var(--motion-fast);
+}
+.agent-run-suggestion:not(:disabled):hover {
+  border-color: var(--gold-line);
+  color: var(--champagne);
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px -16px var(--glow);
+}
+.agent-run-suggestion:not(:disabled):hover > svg:last-child:not(:first-child) {
+  color: var(--champagne);
+  transform: translateX(2px);
+}
+.agent-run-suggestion:not(:disabled):active {
+  transform: scale(0.97);
+}
+
+/* Failed, interrupted or stopped runs. */
+.agent-run-outcome {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--tone) 32%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--tone) 7%, transparent);
+  color: var(--tone);
+  animation: drop-in 320ms var(--ease-out) both;
+}
+.agent-run-outcome > svg {
+  margin-top: 2px;
+}
+.agent-run-outcome > div {
+  flex: 1;
+  min-width: 160px;
+}
+.agent-run-outcome strong {
+  display: block;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 650;
+}
+.agent-run-outcome p {
+  margin-top: 2px;
+  color: color-mix(in srgb, var(--foreground) 80%, var(--muted-foreground));
+  font-size: 12.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.agent-run-outcome .agent-run-outcome-note {
+  margin-top: 6px;
+  color: var(--warning);
+  font-size: 12px;
+}
+.agent-run-retry {
+  align-self: center;
+  animation: none;
+}
+
+/* Token usage of this run. */
+.agent-run-usage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  color: var(--faint-foreground);
+  font-family: var(--font-code);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+}
+/* Share of this run's token budget. */
+.agent-run-usage-meter {
+  position: relative;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+.agent-run-usage-meter > span {
+  position: absolute;
+  inset: 0;
+  background: var(--amber-fill);
+  transform-origin: left center;
+}
+.agent-run-usage-meter[data-level='mid'] > span {
+  background: var(--warning);
+}
+.agent-run-usage-meter[data-level='high'] > span {
+  background: var(--clay);
+}
+
+/* Narrow conversations (the floating window, phones). */
+@container agent-run (max-width: 520px) {
+  .agent-run-step {
+    --icon: 24px;
+    column-gap: 9px;
+    padding: 4px 4px 4px 2px;
+  }
+  .agent-run-step::before {
+    top: calc(var(--icon) + 8px);
+    left: calc(2px + var(--icon) / 2 - 0.75px);
+  }
+  .agent-run-step-icon {
+    border-radius: 7px;
+  }
+  .agent-run-step:is([data-status='running'], [data-status='awaiting_client'])
+    .agent-run-step-icon::after {
+    border-radius: 9px;
+  }
+  .agent-run-step-describe {
+    font-size: 12.5px;
+  }
+  .agent-run-step-reason {
+    display: none;
+  }
+  .agent-run-step-result {
+    font-size: 11.5px;
+  }
+  .agent-run-step-meta {
+    gap: 4px;
+    padding-top: 3px;
+  }
+  .agent-run-step[data-status='done'] .agent-run-chip {
+    display: none;
+  }
+  .agent-run-duration {
+    min-width: 0;
+    font-size: 10.5px;
+  }
+  .agent-run-locate {
+    width: 24px;
+    padding: 0;
+    justify-content: center;
+  }
+  .agent-run-locate > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .agent-run-plan,
+  .agent-run-thought,
+  .agent-run-insight {
+    padding: 10px 12px;
+  }
+  .agent-run-thought-body,
+  .agent-run-thought-history {
+    padding-left: 0;
+  }
+  .agent-run-card {
+    padding: 12px 13px;
+  }
+  .agent-run-ask-question,
+  .agent-run-handoff-title {
+    font-size: 13.5px;
+  }
+  .agent-run-insight-chain,
+  .agent-run-insight-chain[data-count] {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+  .agent-run-insight-chain > li + li::before {
+    top: -13px;
+    left: 22px;
+    transform: rotate(135deg);
+  }
+  .agent-run-step-details dl > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+}
+
+@keyframes agent-run-ping {
+  from {
+    opacity: 0.85;
+    transform: scale(0.9);
+  }
+  to {
+    opacity: 0;
+    transform: scale(2.1);
+  }
+}
+@keyframes agent-run-pop {
+  0% {
+    transform: scale(0.4);
+  }
+  60% {
+    transform: scale(1.18);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@keyframes agent-run-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes agent-run-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+@keyframes agent-run-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes agent-run-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes agent-run-twinkle {
+  0%,
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+  50% {
+    transform: scale(1.2) rotate(18deg);
+  }
+}
+@keyframes agent-run-flip {
+  0%,
+  42% {
+    transform: rotate(0deg);
+  }
+  50%,
+  92% {
+    transform: rotate(180deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+@keyframes agent-run-target {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(0.8) rotate(-12deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-run *,
+  .agent-run *::before,
+  .agent-run *::after {
+    animation-delay: 0s !important;
+  }
+  .agent-run-step-icon::after,
+  .agent-run-thought[data-thinking]::before {
+    animation: none;
+  }
+  .agent-run-orb::after {
+    display: none;
+  }
+  .agent-run-thought[data-thinking]::before {
+    background: var(--gold-line);
+  }
+  .agent-run-wait-fill[data-indeterminate] {
+    width: 100%;
+    opacity: 0.4;
+    animation: none;
+  }
+  .agent-run-thinking {
+    background: none;
+    color: var(--muted-foreground);
+  }
+}

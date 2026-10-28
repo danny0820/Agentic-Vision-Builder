@@ -476,3 +476,6 @@ from .agent_capabilities import register as register_agent_capabilities
 register_agent_context(app, sys.modules[__name__])
 register_agent_results(app, sys.modules[__name__])
 register_agent_capabilities(app, sys.modules[__name__])
+
+from .agent_runs import register as register_agent_runs
+register_agent_runs(app, sys.modules[__name__])
