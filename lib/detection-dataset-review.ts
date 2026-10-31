@@ -39,12 +39,13 @@ export function parseYoloLabel(text: string): {
     if (!fields.slice(1).every((value) => numeric.test(value)))
       return { classIds: [], error: `第 ${index + 1} 行座標必須是有效數字。` };
     const [cx, cy, w, h] = fields.slice(1).map(Number);
+    // Rounded centers may cross either edge by a hair; the server clamps them.
     if (
       ![cx, cy, w, h].every(Number.isFinite) ||
       w <= 0 ||
       h <= 0 ||
-      cx - w / 2 < 0 ||
-      cy - h / 2 < 0 ||
+      cx - w / 2 < -0.000001 ||
+      cy - h / 2 < -0.000001 ||
       cx + w / 2 > 1.000001 ||
       cy + h / 2 > 1.000001
     )

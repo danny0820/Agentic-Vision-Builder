@@ -326,19 +326,6 @@
   pointer-events: none;
   animation: pop-in 320ms var(--ease-out) both;
 }
-.training-agent-note {
-  display: block;
-  margin: 10px 0 0;
-  padding: 7px 10px;
-  border: 1px solid color-mix(in srgb, var(--champagne) 32%, transparent);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--champagne) 8%, transparent);
-  color: var(--champagne);
-  font-size: 12px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-  animation: rise-in 320ms var(--ease-out) both;
-}
 @keyframes agent-field-edit {
   0%,
   55% {
@@ -360,8 +347,7 @@
     background-color: color-mix(in srgb, var(--champagne) 8%, transparent);
     box-shadow: 0 0 0 4px color-mix(in srgb, var(--champagne) 8%, transparent);
   }
-  [data-agent-edit='changed'][data-agent-badge]::after,
-  .training-agent-note {
+  [data-agent-edit='changed'][data-agent-badge]::after {
     animation: none;
   }
 }

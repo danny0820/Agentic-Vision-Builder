@@ -19,21 +19,19 @@ import {
   ImagePlus,
   Plus,
   Save,
-  Sparkles,
   SquareDashed,
   Tag,
   Trash2,
   X,
 } from 'lucide-react';
 import { api } from '@/lib/inspection';
-import {
-  parseSuggestedBoxes,
-  type LabelBox,
-  type LabelDataset,
-  type LabelDatasetSummary,
-  type LabelImage,
-  type LabelMode,
-  type LabelUploadResult,
+import type {
+  LabelBox,
+  LabelDataset,
+  LabelDatasetSummary,
+  LabelImage,
+  LabelMode,
+  LabelUploadResult,
 } from '@/lib/labeling';
 import {
   notifyAgentHandoff,
@@ -41,11 +39,9 @@ import {
   registerAgentViewProvider,
   registerHandoffPreparer,
   resolveAgentAnchor,
-  type AgentCommandContext,
   type AgentCommandResult,
 } from '@/lib/agent-bridge';
 import type { RunView } from '@/lib/agent-run';
-import { useAgentUi } from '@/lib/agent-ui-store';
 import { Choice } from '@/components/inspection-controls';
 import Button from '@/components/label-button';
 import {
@@ -81,6 +77,17 @@ function annotation(image: LabelImage): Annotation {
   };
 }
 
+// Compares field values, not key sets: a draft from updateBoxes has no
+// class_id, so drawing and deleting a box must not count as unsaved.
+function annotationKey(value: Annotation) {
+  return JSON.stringify([
+    value.boxes.map((box) => [box.class_id, box.x, box.y, box.w, box.h]),
+    value.label,
+    value.class_id ?? null,
+    value.reviewed,
+  ]);
+}
+
 function imageStatus(
   image: Pick<LabelImage, 'reviewed' | 'label' | 'class_id' | 'boxes'>,
   classes: string[] = [],
@@ -92,27 +99,12 @@ function imageStatus(
 }
 
 // ---------------------------------------------------------------------------
-// Agent bridge. Agent commands only change the draft or the view; saving,
-// uploading and creating stay with your own clicks (handoffs).
+// Agent bridge. Agent commands only open datasets and move between images;
+// you annotate yourself, and saving, uploading and creating stay with your
+// own clicks (handoffs).
 
-// An unsaved Agent proposal for one image. Suggested boxes are tracked by
-// object identity, so editing or saving a box turns it into your own box.
-type Suggestion =
-  | {
-      imageId: string;
-      kind: 'boxes';
-      before: Annotation;
-      boxes: Map<LabelBox, string>;
-    }
-  | { imageId: string; kind: 'empty'; before: Annotation }
-  | { imageId: string; kind: 'class'; classId: number }
-  | { imageId: string; kind: 'label'; label: 'normal' | 'anomaly' };
-
-// Stable state setters the bridge may use (drafts and view state only).
+// Stable state setters the bridge may use (view state and dialog prefill).
 type LabelAgentSetters = {
-  setDraft: Dispatch<SetStateAction<Annotation>>;
-  setSuggestion: Dispatch<SetStateAction<Suggestion | null>>;
-  setSelectedBox: Dispatch<SetStateAction<number | null>>;
   setNotice: Dispatch<SetStateAction<string>>;
   setError: Dispatch<SetStateAction<string>>;
   setAgentFlash: Dispatch<SetStateAction<string>>;
@@ -130,7 +122,12 @@ type LabelAgentApi = LabelAgentSetters & {
   draft: Annotation;
   dirty: boolean;
   filter: boolean;
-  suggestion: Suggestion | null;
+  // An open workbench dialog; commands never switch the dataset or image
+  // underneath it.
+  dialog: 'create' | 'delete' | null;
+  // A class name typed in 新增類別 but not added yet (a dataset switch
+  // clears it).
+  typedClass: boolean;
   isBusy: () => boolean;
   lock: () => boolean;
   unlock: () => void;
@@ -141,6 +138,12 @@ type LabelAgentApi = LabelAgentSetters & {
 const DIRTY_REFUSAL =
   '目前圖片有尚未保存的標註，J.A.R.V.I.S. 不會代為保存或捨棄。請先用 ui.handoff(label.save) 請你保存，再切換圖片。';
 const BUSY_REFUSAL = '標註工作台正在處理其他操作，請稍候再試。';
+const DIALOG_REFUSAL =
+  '標註工作台有開啟中的對話框（新增資料集或刪除確認），J.A.R.V.I.S. 不會在對話框底下切換資料集或圖片；請先完成或關閉對話框後再繼續。';
+const CLASS_REFUSAL =
+  '你在「新增類別名稱」輸入的類別還沒新增，切換資料集會清除它；請先新增或清空類別名稱後再繼續。';
+// Paused or stopped while waiting: the page stays as it is.
+const ABORTED = '這一步已中止。';
 
 const wait = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -176,10 +179,6 @@ function textArg(value: unknown) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function sameBoxes(a: LabelBox[], b: LabelBox[]) {
-  return a.length === b.length && a.every((item, i) => item === b[i]);
-}
-
 function imageFacts(dataset: LabelDataset, image: LabelImage) {
   return {
     image_id: image.id,
@@ -190,31 +189,13 @@ function imageFacts(dataset: LabelDataset, image: LabelImage) {
   };
 }
 
-function suggestionFact(
-  suggestion: Suggestion | null,
-  draft: Annotation,
-  classes: string[],
-) {
-  if (!suggestion) return null;
-  if (suggestion.kind === 'boxes') {
-    const pending = draft.boxes.filter((item) => suggestion.boxes.has(item));
-    return pending.length ? `${pending.length} 個建議框未保存` : null;
-  }
-  if (suggestion.kind === 'empty')
-    return draft.boxes.length ? null : '建議無物件';
-  if (suggestion.kind === 'class')
-    return `建議類別 ${classes[suggestion.classId] ?? suggestion.classId}`;
-  return `建議${suggestion.label === 'normal' ? '正常' : '異常'}`;
-}
-
 function useLabelAgent(
   agent: RefObject<LabelAgentApi | null>,
   root: RefObject<HTMLElement | null>,
 ) {
-  // The image the Agent last opened or annotated; when you move on (for
-  // example with 保存並下一張), label.next continues from your image.
+  // The image the Agent last opened; when you move on (for example with
+  // 保存並下一張), label.next continues from your image.
   const agentImage = useRef('');
-  const round = useRef(0);
 
   useEffect(() => {
     const ready = () => until(() => agent.current?.loading === false, 8000);
@@ -242,25 +223,31 @@ function useLabelAgent(
 
     async function open(
       args: Record<string, unknown>,
+      signal: AbortSignal,
     ): Promise<AgentCommandResult> {
       const datasetId = textArg(args.dataset_id);
       const requested = textArg(args.image_id);
       if (!datasetId) return { ok: false, error: '缺少要開啟的標註資料集' };
       await ready();
+      if (signal.aborted) return { ok: false, error: ABORTED };
       const state = agent.current;
       if (!state) return { ok: false, error: '標註工作台尚未就緒' };
       if (state.isBusy()) return { ok: false, error: BUSY_REFUSAL };
+      if (state.dialog) return { ok: false, error: DIALOG_REFUSAL };
       const switching = state.dataset?.id !== datasetId;
       if (
         state.dirty &&
         (switching || (requested && requested !== state.imageId))
       )
         return { ok: false, error: DIRTY_REFUSAL };
+      if (switching && state.typedClass)
+        return { ok: false, error: CLASS_REFUSAL };
       let dataset = state.dataset;
       if (switching || !dataset) {
         if (!state.lock()) return { ok: false, error: BUSY_REFUSAL };
         try {
           dataset = await api<LabelDataset>(`/labels/datasets/${datasetId}`);
+          if (signal.aborted) return { ok: false, error: ABORTED };
           state.applyDataset(dataset);
           state.setNotice('');
         } catch (reason) {
@@ -310,9 +297,11 @@ function useLabelAgent(
 
     async function next(
       args: Record<string, unknown>,
+      signal: AbortSignal,
     ): Promise<AgentCommandResult> {
       const unreviewedOnly = args.unreviewed_only !== false;
       await ready();
+      if (signal.aborted) return { ok: false, error: ABORTED };
       const state = agent.current;
       if (!state?.dataset)
         return {
@@ -320,6 +309,7 @@ function useLabelAgent(
           error: '尚未開啟標註資料集；請先用 label.open 開啟',
         };
       if (state.isBusy()) return { ok: false, error: BUSY_REFUSAL };
+      if (state.dialog) return { ok: false, error: DIALOG_REFUSAL };
       if (state.dirty) return { ok: false, error: DIRTY_REFUSAL };
       const { dataset, current } = state;
       const wanted = (image: LabelImage) => !unreviewedOnly || !image.reviewed;
@@ -372,241 +362,6 @@ function useLabelAgent(
       };
     }
 
-    async function pointAt(
-      ctx: AgentCommandContext,
-      anchor: string,
-      label: string,
-    ) {
-      await revealAnchor(anchor);
-      await ctx.focus(anchor, label);
-    }
-
-    async function suggest(
-      args: Record<string, unknown>,
-      ctx: AgentCommandContext,
-    ): Promise<AgentCommandResult> {
-      await ready();
-      const state = agent.current;
-      if (!state?.dataset || !state.current)
-        return {
-          ok: false,
-          error: '目前沒有開啟要標註的圖片；請先用 label.open 開啟',
-        };
-      if (state.isBusy()) return { ok: false, error: BUSY_REFUSAL };
-      const { dataset, current } = state;
-      // Suggestions belong to the image the model looked at; you may have
-      // moved to another one while it was thinking.
-      const wanted = textArg(args.image_id);
-      if (wanted && wanted !== current.id)
-        return {
-          ok: false,
-          error:
-            '目前開啟的是另一張圖片；請先開啟該圖片（label.open）再建議標註。',
-        };
-      const imageId = current.id;
-      const classes = dataset.classes;
-      const hasBoxes = Array.isArray(args.boxes) && args.boxes.length > 0;
-      agentImage.current = imageId;
-
-      if (dataset.mode === 'classification') {
-        const classId = args.class_id;
-        if (hasBoxes || args.label != null)
-          return {
-            ok: false,
-            error: '這是影像分類資料集，請只提供 class_id',
-          };
-        if (
-          typeof classId !== 'number' ||
-          !Number.isInteger(classId) ||
-          classId < 0 ||
-          classId >= classes.length
-        )
-          return {
-            ok: false,
-            error: classes.length
-              ? `class_id 必須是 0 到 ${classes.length - 1} 的整數`
-              : '這個資料集還沒有類別；新增類別需要你操作',
-          };
-        state.setSuggestion({ imageId, kind: 'class', classId });
-        const anchor = `label.class-option:${classId}`;
-        await pointAt(ctx, anchor, `建議：${classes[classId]}`);
-        return {
-          ok: true,
-          summary: `建議「${current.name}」分類為「${classes[classId]}」`,
-          data: {
-            image_id: imageId,
-            class_id: classId,
-            class: classes[classId],
-          },
-          anchor,
-        };
-      }
-
-      if (dataset.mode === 'binary') {
-        const label = args.label;
-        if (hasBoxes || args.class_id != null)
-          return {
-            ok: false,
-            error: '這是正常／異常資料集，請只提供 label',
-          };
-        if (label !== 'normal' && label !== 'anomaly')
-          return { ok: false, error: 'label 必須是 normal 或 anomaly' };
-        const name = label === 'normal' ? '正常' : '異常';
-        state.setSuggestion({ imageId, kind: 'label', label });
-        const anchor = `label.binary-${label}`;
-        await pointAt(ctx, anchor, `建議：${name}`);
-        return {
-          ok: true,
-          summary: `建議「${current.name}」標為「${name}」`,
-          data: { image_id: imageId, label },
-          anchor,
-        };
-      }
-
-      if (args.label != null || args.class_id != null)
-        return {
-          ok: false,
-          error:
-            '這是物件偵測資料集，請用 boxes 建議框選（空陣列代表沒有物件）',
-        };
-      if (!classes.length)
-        return {
-          ok: false,
-          error: '這個資料集還沒有物件類別；新增類別需要你操作',
-        };
-      const parsed = parseSuggestedBoxes(args.boxes ?? [], classes.length);
-      if (!parsed.ok) return { ok: false, error: parsed.error };
-      const prior =
-        state.suggestion?.kind === 'boxes' || state.suggestion?.kind === 'empty'
-          ? state.suggestion
-          : null;
-      const before = prior ? prior.before : state.draft;
-      const previous = prior?.kind === 'boxes' ? prior.boxes : null;
-      // A new round replaces earlier untouched suggestions; your boxes stay.
-      const kept = state.draft.boxes.filter((item) => !previous?.has(item));
-      state.setSelectedBox(null);
-      state.setNotice('');
-
-      if (!parsed.boxes.length) {
-        state.setDraft(
-          sameBoxes(kept, before.boxes)
-            ? before
-            : {
-                boxes: kept,
-                label: null,
-                class_id: null,
-                reviewed: kept.length > 0,
-              },
-        );
-        state.setSuggestion(
-          kept.length ? null : { imageId, kind: 'empty', before },
-        );
-        if (kept.length)
-          return {
-            ok: true,
-            summary: `移除先前的建議框，保留你的 ${kept.length} 個框`,
-            data: { image_id: imageId, suggested: 0, kept: kept.length },
-            anchor: 'label.canvas',
-          };
-        await pointAt(ctx, 'label.mark-empty', '建議：沒有物件');
-        return {
-          ok: true,
-          summary: `建議「${current.name}」沒有物件`,
-          data: { image_id: imageId, suggested: 0, kept: 0 },
-          anchor: 'label.mark-empty',
-        };
-      }
-
-      // Reveal progressively: the first boxes are pointed out one by one, the
-      // rest arrive in small groups so long lists still finish quickly.
-      const roundId = (round.current += 1);
-      const reduced = prefersReducedMotion();
-      const boxes = parsed.boxes;
-      const pointed = reduced ? 0 : Math.min(4, boxes.length);
-      const group = reduced
-        ? boxes.length
-        : Math.max(1, Math.ceil((boxes.length - pointed) / 4));
-      const keys = new Map<LabelBox, string>();
-      let shown = 0;
-      state.setDraft((draft) => ({
-        boxes: draft.boxes.filter((item) => !previous?.has(item)),
-        label: null,
-        class_id: null,
-        reviewed: draft.boxes.some((item) => !previous?.has(item)),
-      }));
-      // Stop if you take over: another image, a save in progress or a pause.
-      const stillHere = () =>
-        !ctx.signal.aborted &&
-        agent.current?.imageId === imageId &&
-        !agent.current.isBusy();
-      while (shown < boxes.length && stillHere()) {
-        const chunk = boxes.slice(shown, shown + (shown < pointed ? 1 : group));
-        chunk.forEach((item, offset) =>
-          keys.set(item, `s${roundId}-${shown + offset}`),
-        );
-        shown += chunk.length;
-        state.setDraft((draft) => ({
-          boxes: [...draft.boxes, ...chunk],
-          label: null,
-          class_id: null,
-          reviewed: true,
-        }));
-        state.setSuggestion({
-          imageId,
-          kind: 'boxes',
-          before,
-          boxes: new Map(keys),
-        });
-        await until(
-          () => !!agent.current?.draft.boxes.includes(chunk[0]),
-          1000,
-        );
-        for (const item of chunk) {
-          const index = agent.current?.draft.boxes.indexOf(item) ?? -1;
-          if (index >= 0)
-            ctx.markChange({
-              scope: 'label',
-              id: `box:${index}`,
-              kind: 'added',
-              label: classes[item.class_id],
-            });
-        }
-        if (chunk.length === 1 && shown <= pointed) {
-          const index = agent.current?.draft.boxes.indexOf(chunk[0]) ?? -1;
-          const anchor = `label.suggestion:${index}`;
-          if (
-            index >= 0 &&
-            (await until(() => resolveAgentAnchor(anchor) !== null, 600))
-          )
-            await ctx.focus(anchor, `框選「${classes[chunk[0].class_id]}」`);
-        } else if (shown < boxes.length) await ctx.settle(140);
-      }
-      const counts = new Map<string, number>();
-      for (const item of boxes.slice(0, shown)) {
-        const name = classes[item.class_id];
-        counts.set(name, (counts.get(name) ?? 0) + 1);
-      }
-      const breakdown = [...counts]
-        .map(([name, count]) => `${name}×${count}`)
-        .join('、');
-      if (shown < boxes.length)
-        return {
-          ok: false,
-          error: `你已接手畫面，建議框選停在 ${shown}/${boxes.length} 個`,
-        };
-      return {
-        ok: true,
-        summary: `在「${current.name}」建議 ${shown} 個框（${breakdown}）`,
-        data: {
-          image_id: imageId,
-          suggested: shown,
-          kept: kept.length,
-          by_class: Object.fromEntries(counts),
-        },
-        anchor: 'label.canvas',
-      };
-    }
-
     function view(): Partial<RunView> {
       const state = agent.current;
       if (!state?.dataset) return {};
@@ -621,11 +376,6 @@ function useLabelAgent(
               `…共 ${dataset.classes.length} 類`,
             ]
           : dataset.classes;
-      const suggestion = suggestionFact(
-        state.suggestion,
-        state.draft,
-        dataset.classes,
-      );
       const facts = current ? imageFacts(dataset, current) : null;
       return {
         label: {
@@ -644,7 +394,6 @@ function useLabelAgent(
               }
             : {}),
           ...(state.dirty ? { dirty: true } : {}),
-          ...(suggestion ? { suggestion } : {}),
           ...(state.filter ? { unreviewed_only: true } : {}),
           ...(visible ? {} : { hidden: true }),
         },
@@ -655,20 +404,16 @@ function useLabelAgent(
       await ready();
       const state = agent.current;
       if (!state?.dataset || !state.current) return null;
-      const { dataset, draft, suggestion, current } = state;
+      const { dataset, draft, current } = state;
       let anchor: string;
       if (dataset.mode === 'classification') {
-        const classId =
-          suggestion?.kind === 'class'
-            ? suggestion.classId
-            : (current.class_id ?? null);
+        const classId = current.class_id ?? null;
         anchor =
           classId === null
             ? 'label.class-option'
             : `label.class-option:${classId}`;
       } else if (dataset.mode === 'binary') {
-        const value =
-          suggestion?.kind === 'label' ? suggestion.label : current.label;
+        const value = current.label;
         anchor = value ? `label.binary-${value}` : 'label.binary';
       } else
         anchor =
@@ -702,8 +447,10 @@ function useLabelAgent(
       )
         state.setNewMode(mode);
       // Opening the dialog saves nothing. With an unsaved draft, your own
-      // click on 新增資料集 saves it first, so spotlight that button instead.
-      if (state.dirty || state.isBusy()) return 'label.create-dataset';
+      // click on 新增資料集 saves it first, so spotlight that button instead;
+      // the same while your delete confirmation is open.
+      if (state.dirty || state.isBusy() || state.dialog === 'delete')
+        return 'label.create-dataset';
       state.setError('');
       state.setCreateOpen(true);
       const opened = await until(
@@ -715,9 +462,8 @@ function useLabelAgent(
 
     const disposers = [
       registerAgentCommands('label', {
-        'label.open': (args) => open(args),
-        'label.next': (args) => next(args),
-        'label.suggest': (args, ctx) => suggest(args, ctx),
+        'label.open': (args, ctx) => open(args, ctx.signal),
+        'label.next': (args, ctx) => next(args, ctx.signal),
       }),
       registerAgentViewProvider('label', view),
       registerHandoffPreparer('label.save', prepareSave),
@@ -752,7 +498,13 @@ export default function LabelWorkbench({
   const [newMode, setNewMode] = useState<LabelMode>('detection');
   const [newClasses, setNewClasses] = useState(['類別 1', '類別 2']);
   const [remove, setRemove] = useState<'dataset' | 'image' | null>(null);
-  const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
+  // What the delete confirmation was opened for: 確認刪除 removes exactly
+  // that dataset or image, even if the view changed while it was open.
+  const [removeTarget, setRemoveTarget] = useState({
+    datasetId: '',
+    imageId: '',
+    name: '',
+  });
   // Image the Agent just navigated to; its list item glows briefly.
   const [agentFlash, setAgentFlash] = useState('');
   const imageInput = useRef<HTMLInputElement>(null);
@@ -762,47 +514,13 @@ export default function LabelWorkbench({
   const agentRef = useRef<LabelAgentApi | null>(null);
   const current = dataset?.images.find((image) => image.id === imageId) ?? null;
   const dirty =
-    !!current && JSON.stringify(draft) !== JSON.stringify(annotation(current));
+    !!current && annotationKey(draft) !== annotationKey(annotation(current));
   const images =
     dataset?.images.filter(
       (image) => !filter || !image.reviewed || image.id === imageId,
     ) ?? [];
   const index = images.findIndex((image) => image.id === imageId);
   const box = selectedBox === null ? null : draft.boxes[selectedBox];
-  const activeSuggestion =
-    suggestion && suggestion.imageId === imageId ? suggestion : null;
-  const suggestedBoxes =
-    activeSuggestion?.kind === 'boxes' ? activeSuggestion.boxes : null;
-  const suggestionKeys = draft.boxes.map(
-    (item) => suggestedBoxes?.get(item) ?? null,
-  );
-  const pendingBoxes = suggestionKeys.filter((key) => key !== null).length;
-  const suggestedClass =
-    activeSuggestion?.kind === 'class' ? activeSuggestion.classId : null;
-  const suggestedLabel =
-    activeSuggestion?.kind === 'label' ? activeSuggestion.label : null;
-  const suggestedEmpty =
-    activeSuggestion?.kind === 'empty' && !draft.boxes.length;
-  // From label.view_image until Gemini's next step, show it examining.
-  const agentViewing = useAgentUi((state) => {
-    const run = state.activeRun;
-    const step = run?.steps[run.steps.length - 1];
-    return (
-      step?.tool === 'label.view_image' &&
-      (step.status === 'running' || !!run?.thinking)
-    );
-  });
-  const suggestionText = !dataset
-    ? ''
-    : pendingBoxes > 0
-      ? `J.A.R.V.I.S. 建議了 ${pendingBoxes} 個框（虛線）。調整位置後按「保存並下一張」確認。`
-      : suggestedEmpty
-        ? 'J.A.R.V.I.S. 判斷這張沒有物件，確認後按「標記無物件」。'
-        : suggestedClass !== null
-          ? `J.A.R.V.I.S. 建議分類為「${dataset.classes[suggestedClass] ?? suggestedClass}」，點選該類別即保存。`
-          : suggestedLabel
-            ? `J.A.R.V.I.S. 判斷為「${suggestedLabel === 'normal' ? '正常' : '異常'}」，點選該按鈕即保存。`
-            : '';
 
   useEffect(() => {
     const controller = new AbortController();
@@ -883,7 +601,6 @@ export default function LabelWorkbench({
     setImageId(image?.id ?? '');
     setDraft(image ? annotation(image) : emptyAnnotation);
     setSelectedBox(null);
-    setSuggestion(null);
   }
   function applyDataset(next: LabelDataset) {
     updateDataset(next);
@@ -909,7 +626,6 @@ export default function LabelWorkbench({
         labeled_count: nextImages.filter((image) => image.reviewed).length,
       });
       setDraft(annotation(saved));
-      setSuggestion(null);
       setNotice('標註已保存');
       let next: LabelImage | undefined;
       if (advance) {
@@ -1051,28 +767,8 @@ export default function LabelWorkbench({
     }
   }
   function updateBoxes(boxes: LabelBox[]) {
-    // Same key order as annotation(), so reverting an edit clears `dirty`.
-    setDraft({
-      boxes,
-      label: null,
-      class_id: null,
-      reviewed: boxes.length > 0,
-    });
+    setDraft({ boxes, label: null, reviewed: boxes.length > 0 });
     setNotice('');
-  }
-  // Removes the Agent's untouched proposals; your own edits stay.
-  function discardSuggestion() {
-    if (activeSuggestion?.kind === 'boxes') {
-      const remaining = draft.boxes.filter(
-        (item) => !activeSuggestion.boxes.has(item),
-      );
-      const { before } = activeSuggestion;
-      if (sameBoxes(remaining, before.boxes)) setDraft(before);
-      else updateBoxes(remaining);
-      setSelectedBox(null);
-    }
-    setSuggestion(null);
-    setNotice('已捨棄 J.A.R.V.I.S. 的建議');
   }
   function addBox(next: LabelBox) {
     setSelectedBox(draft.boxes.length);
@@ -1123,17 +819,22 @@ export default function LabelWorkbench({
   }
   async function deleteItem() {
     if (!dataset || !remove || !lock()) return;
+    const target = removeTarget;
     try {
-      const path = `/labels/datasets/${dataset.id}${remove === 'image' && current ? `/images/${current.id}` : ''}`;
+      const path = `/labels/datasets/${target.datasetId}${remove === 'image' ? `/images/${target.imageId}` : ''}`;
       await api<unknown>(path, 'DELETE');
       if (remove === 'image') {
-        const next = await api<LabelDataset>(`/labels/datasets/${dataset.id}`);
+        const next = await api<LabelDataset>(
+          `/labels/datasets/${target.datasetId}`,
+        );
         updateDataset(next);
         selectImage(
           next.images[Math.min(Math.max(0, index), next.images.length - 1)],
         );
       } else {
-        const remaining = datasets.filter((item) => item.id !== dataset.id);
+        const remaining = datasets.filter(
+          (item) => item.id !== target.datasetId,
+        );
         setDatasets(remaining);
         setDataset(null);
         selectImage(undefined);
@@ -1153,9 +854,6 @@ export default function LabelWorkbench({
 
   // State setters never change; capture them once for the bridge.
   const [setters] = useState<LabelAgentSetters>(() => ({
-    setDraft,
-    setSuggestion,
-    setSelectedBox,
     setNotice,
     setError,
     setAgentFlash,
@@ -1173,7 +871,8 @@ export default function LabelWorkbench({
       draft,
       dirty,
       filter,
-      suggestion: activeSuggestion,
+      dialog: createOpen ? 'create' : remove ? 'delete' : null,
+      typedClass: className.trim() !== '',
       isBusy: () => busyRef.current,
       lock,
       unlock,
@@ -1406,6 +1105,11 @@ export default function LabelWorkbench({
                 disabled={busy}
                 onClick={() => {
                   setError('');
+                  setRemoveTarget({
+                    datasetId: dataset.id,
+                    imageId: '',
+                    name: dataset.name,
+                  });
                   setRemove('dataset');
                 }}
               >
@@ -1419,22 +1123,18 @@ export default function LabelWorkbench({
               <>
                 <div className="label-current-heading">
                   <strong title={current.name}>{current.name}</strong>
-                  <output data-suggested={suggestionText ? 'true' : undefined}>
+                  <output>
                     {busy
                       ? '處理中…'
-                      : suggestionText
-                        ? 'J.A.R.V.I.S. 建議 · 尚未保存'
-                        : dirty
-                          ? '尚未保存'
-                          : imageStatus(current, dataset.classes)}
+                      : dirty
+                        ? '尚未保存'
+                        : imageStatus(current, dataset.classes)}
                   </output>
                 </div>
                 <LabelBoxEditor
                   key={current.id}
                   image={current}
                   boxes={draft.boxes}
-                  suggestions={suggestionKeys}
-                  scanning={agentViewing}
                   classes={dataset.classes}
                   activeClass={activeClass}
                   selected={selectedBox}
@@ -1485,20 +1185,6 @@ export default function LabelWorkbench({
             )}
           </main>
           <aside className="label-inspector" aria-label="標註操作">
-            {suggestionText && (
-              <div className="label-agent-suggestion">
-                <Sparkles size={16} aria-hidden="true" />
-                <output>{suggestionText}</output>
-                <Button
-                  variant="ghost"
-                  data-agent-anchor="label.discard-suggestion"
-                  disabled={busy}
-                  onClick={discardSuggestion}
-                >
-                  捨棄建議
-                </Button>
-              </div>
-            )}
             {dataset.mode === 'detection' ? (
               <>
                 <div className="label-control-section">
@@ -1563,20 +1249,17 @@ export default function LabelWorkbench({
                   <div className="label-box-list">
                     {draft.boxes.map((item, i) => (
                       <div
-                        key={suggestionKeys[i] ?? i}
+                        key={i}
                         data-agent-anchor={`label.box:${i}`}
                         className={`label-box-row${
                           selectedBox === i ? ' selected' : ''
-                        }${suggestionKeys[i] ? ' suggested' : ''}`}
+                        }`}
                       >
                         <button
                           disabled={busy}
                           onClick={() => setSelectedBox(i)}
                         >
                           {i + 1} · {dataset.classes[item.class_id]}
-                          {suggestionKeys[i] && (
-                            <span className="label-suggest-tag">建議</span>
-                          )}
                         </button>
                         <Button
                           variant="ghost"
@@ -1594,7 +1277,7 @@ export default function LabelWorkbench({
                   </div>
                   {!draft.boxes.length && (
                     <p className="label-muted">
-                      {current?.reviewed ? '這張圖片沒有物件' : '尚未框選物件'}
+                      {draft.reviewed ? '這張圖片沒有物件' : '尚未框選物件'}
                     </p>
                   )}
                   {box && (
@@ -1670,7 +1353,6 @@ export default function LabelWorkbench({
                   <Button
                     variant="outline"
                     data-agent-anchor="label.mark-empty"
-                    data-agent-suggested={suggestedEmpty ? 'true' : undefined}
                     disabled={busy || !current}
                     onClick={() =>
                       void save(
@@ -1681,9 +1363,6 @@ export default function LabelWorkbench({
                   >
                     <SquareDashed />
                     標記無物件
-                    {suggestedEmpty && (
-                      <span className="label-suggest-tag">建議</span>
-                    )}
                   </Button>
                 </div>
               </>
@@ -1704,9 +1383,6 @@ export default function LabelWorkbench({
                       aria-pressed={draft.class_id === classId}
                       data-agent-anchor={`label.class-option:${classId}`}
                       data-class-id={classId}
-                      data-agent-suggested={
-                        suggestedClass === classId ? 'true' : undefined
-                      }
                       disabled={busy || !current}
                       onClick={() =>
                         void save(
@@ -1722,9 +1398,6 @@ export default function LabelWorkbench({
                     >
                       <Tag />
                       <span>{name}</span>
-                      {suggestedClass === classId && (
-                        <span className="label-suggest-tag">建議</span>
-                      )}
                     </Button>
                   ))}
                 </fieldset>
@@ -1767,9 +1440,7 @@ export default function LabelWorkbench({
                 <Button
                   className="label-normal"
                   data-agent-anchor="label.binary-normal"
-                  data-agent-suggested={
-                    suggestedLabel === 'normal' ? 'true' : undefined
-                  }
+                  aria-pressed={draft.label === 'normal'}
                   disabled={busy || !current}
                   onClick={() =>
                     void save(
@@ -1780,17 +1451,12 @@ export default function LabelWorkbench({
                 >
                   <Check />
                   正常
-                  {suggestedLabel === 'normal' && (
-                    <span className="label-suggest-tag">建議</span>
-                  )}
                 </Button>
                 <Button
                   className="label-anomaly"
                   variant="outline"
                   data-agent-anchor="label.binary-anomaly"
-                  data-agent-suggested={
-                    suggestedLabel === 'anomaly' ? 'true' : undefined
-                  }
+                  aria-pressed={draft.label === 'anomaly'}
                   disabled={busy || !current}
                   onClick={() =>
                     void save(
@@ -1801,9 +1467,6 @@ export default function LabelWorkbench({
                 >
                   <AlertCircle />
                   異常
-                  {suggestedLabel === 'anomaly' && (
-                    <span className="label-suggest-tag">建議</span>
-                  )}
                 </Button>
                 {current?.label && (
                   <p className="label-current-status">
@@ -1826,6 +1489,11 @@ export default function LabelWorkbench({
                   disabled={busy}
                   onClick={() => {
                     setError('');
+                    setRemoveTarget({
+                      datasetId: dataset.id,
+                      imageId: current.id,
+                      name: current.name,
+                    });
                     setRemove('image');
                   }}
                 >
@@ -1971,8 +1639,8 @@ export default function LabelWorkbench({
             </DialogTitle>
             <DialogDescription>
               {remove === 'dataset'
-                ? `「${dataset?.name ?? ''}」的圖片與標註將永久刪除。`
-                : `「${current?.name ?? ''}」與其標註將永久刪除。`}
+                ? `「${removeTarget.name}」的圖片與標註將永久刪除。`
+                : `「${removeTarget.name}」與其標註將永久刪除。`}
             </DialogDescription>
           </DialogHeader>
           {error && (

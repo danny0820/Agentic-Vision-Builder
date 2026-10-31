@@ -100,7 +100,7 @@ def detection_roi(params):
     """Validate a rectangle in original-frame normalized coordinates."""
     roi = params.get('roi', {'x': 0., 'y': 0., 'w': 1., 'h': 1.})
     if not isinstance(roi, dict) or set(roi) != {'x', 'y', 'w', 'h'}:
-        raise ValueError('檢測 ROI 需要 x、y、w、h 四個範圍值')
+        raise ValueError('檢測 ROI 需要 x、y、w、h 四個 0–1 範圍值，例如 {"x": 0, "y": 0, "w": 1, "h": 1}')
     try:
         roi = {name: number(roi, name, None, 0, 1) for name in ('x', 'y', 'w', 'h')}
     except ValueError as error:
@@ -141,7 +141,8 @@ def validate_graph(flow):
         kind, params = data['kind'], data.get('params', {})
         unknown = set(params) - NATIVE_PARAMS[kind] if kind in NATIVE_PARAMS else set()
         if unknown:
-            raise ValueError(f'{kind} 含不支援的參數：{", ".join(sorted(unknown))}')
+            raise ValueError(f'{kind} 含不支援的參數：{", ".join(sorted(unknown))}'
+                             f'（可用參數：{", ".join(sorted(NATIVE_PARAMS[kind])) or "無"}）')
         for name in ('class_agnostic_nms', 'class_agnostic'):
             if name in params and not isinstance(params[name], bool):
                 raise ValueError(f'{name} 必須是 boolean')

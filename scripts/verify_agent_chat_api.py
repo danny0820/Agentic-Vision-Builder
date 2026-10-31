@@ -143,7 +143,7 @@ def main():
 
                 def result_followup(kind):
                     initial = post('幫我解讀結果', replies=[{'message': '請選擇結果。', 'questions': [
-                        {'id': 'source', 'question': '要解讀哪個结果？', 'options': ['圖片', '影片']}]}])
+                        {'id': 'source', 'question': '要解讀哪個結果？', 'options': ['圖片', '影片']}]}])
                     assert initial.status_code == 200, initial.text
                     body = initial.json()
                     assert body['questions'][0]['id'] == 'result_source', 'result question identity is not server-owned'

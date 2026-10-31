@@ -5,7 +5,7 @@ InspectFlow AI is a local defect-inspection workstation with a React/TypeScript 
 - `app/` contains pages, layout, and global styles; `components/` contains inspection controls and reusable `ui/` primitives.
 - `lib/inspection.ts` defines frontend inspection types; `hooks/` and `lib/utils.ts` provide shared helpers. Static assets live in `public/`.
 - `backend/main.py` implements APIs and persistence; `contracts.py` validates workflows; `vision.py` and `supervised.py` implement inference.
-- The agent (named J.A.R.V.I.S. in the UI, powered by Gemini) runtime is `backend/agent_runs.py` with tools in `backend/agent_tools/`; the browser side is `hooks/use-agent-run.ts` and the command bus `lib/agent-bridge.ts`. Agent tools only read, edit unsaved drafts or start non-persistent compute; persistent actions are handoffs. See `docs/agent-runtime.md`.
+- The agent (named J.A.R.V.I.S. in the UI, powered by Gemini) runtime is `backend/agent_runs.py` with tools in `backend/agent_tools/`; the browser side is `hooks/use-agent-run.ts` and the command bus `lib/agent-bridge.ts`. Agent tools only read, edit unsaved drafts, start non-persistent compute or switch a saved draft between train/inference view; persistent actions (including thresholds and labels) are handoffs. See `docs/agent-runtime.md`.
 - `scripts/launch.py` starts local services. `docs/` contains current guides and historical validation reports; use `README.md` and current code for implemented behavior.
 - Runtime images, SQLite records, and caches live in ignored `data/`.
 

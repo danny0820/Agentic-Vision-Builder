@@ -190,9 +190,11 @@
   color: var(--sage);
   animation: led-pulse 2.4s ease-out infinite;
 }
+/* Keeps its size in a crowded strip; only the J.A.R.V.I.S. launcher shrinks. */
 .theme-toggle {
   position: relative;
   display: grid;
+  flex: none;
   place-items: center;
   width: 34px;
   height: 34px;

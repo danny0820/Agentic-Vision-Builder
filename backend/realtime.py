@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from . import lifecycle, pipelines
+from .overlay_text import put_text
 from .pipeline_runtime import detection_roi_bounds, pixel_params
 
 router = APIRouter()
@@ -301,7 +302,7 @@ def _overlay(image, payload, flow):
         cv2.rectangle(canvas, (left, top), (right, bottom), color, 2)
         label = obj.get('decision_label') or obj.get('classification', {}).get('label') or obj.get('label', '')
         text = f'#{obj["track_id"]} {label}' if obj.get('track_id') else str(label)
-        cv2.putText(canvas, text, (left, max(16, top-5)), cv2.FONT_HERSHEY_SIMPLEX, .5, color, 1, cv2.LINE_AA)
+        put_text(canvas, text, (left, max(16, top-5)), color)
     height, width = image.shape[:2]
     # The region detections were actually kept in: the flow's ROI intersected with the version's.
     effective = next((output['roi_bbox'] for output in payload['outputs'].values()

@@ -108,6 +108,8 @@ previous_questions 與 answers 是前次追問及使用者回答；沿用已確�
 "code":"完整 Python 原始碼", "params_schema":{"type":"object","properties":{}},
 "output_schema":{"type":"object"}, "initial_state":{},
 "tests":[{"payload":{},"expected":{"outputs":{},"events":[],"metrics":{}}}]}]}。
+name 與 description 是給使用者看的繁體中文（例如「高寬比判定」），需求有指定名稱時沿用；不要用英文識別碼或 snake_case。
+比例依中文字面順序計算：高寬比＝高÷寬，寬高比＝寬÷高；description 寫出算式。
 每個測試案例都必須有非空 expected，預期值必須由案例的物件、座標、信心分數推導。
 generic 至少 1 筆，classification 至少 2 筆，crossing/count 至少 3 筆連續測試。
 required_checks 是呼叫端提供的驗收要求，必須有各個對應 purpose 的節點並通過獨立驗收，
@@ -189,7 +191,7 @@ requirements 必須是 {"requires":["tracking"],"provides":["count_metrics"]}，
 max_keys 容量限制及 total/by_class 指標；不要再接只讀 crossed 事件的舊去重節點重複計數。
 自備連續影格測試，包含初次碰線、持續碰線、離開後返回、有限線段外、斜線及 predicted-only。
 prerequisites 描述目前流程缺少的偵測、追蹤、分類模型或上游事件。缺少時仍可建立判斷程式，
-但 explanation 要明確說明怎麼接上既有節點、哪個模型尚未選取；不可宣稱整條应用已完成。
+但 explanation 要明確說明怎麼接上既有節點、哪個模型尚未選取；不可宣稱整條應用已完成。
 平台會跑獨立測試；失敗時依據 repair.errors/diagnostics 修改原始碼，不只修改預期答案。
 測試與實際執行使用同一份 ABI，測試 payload 的 frame 必須有 width/height/timestamp/
 frame_id/run_epoch，計數線 params 測試仍填正規化值，平台負責轉像素。例：有向線
@@ -313,7 +315,9 @@ def _parse_reply(text):
     value = text.strip()
     if value.startswith(('```json\n', '```JSON\n', '```\n')) and value.endswith('```'):
         value = value.split('\n', 1)[1][:-3].strip()
-    return GeneratedReply.model_validate(json.loads(value))
+    # Gemini sometimes appends a second object or a note after the reply; the first object is the reply.
+    reply, _ = json.JSONDecoder().raw_decode(value)
+    return GeneratedReply.model_validate(reply)
 
 
 def generate(api, pid, body):

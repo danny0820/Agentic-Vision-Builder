@@ -9,12 +9,13 @@ import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
+  Check,
   Hand,
   LoaderCircle,
   LocateFixed,
   SkipForward,
 } from 'lucide-react';
-import { HANDOFF_TARGETS } from '@/lib/agent-bridge';
+import { HANDOFF_TARGETS, notifyAgentHandoff } from '@/lib/agent-bridge';
 import { useAgentUi, type AgentSpotlight } from '@/lib/agent-ui-store';
 import {
   agentAnchorFrame,
@@ -409,6 +410,9 @@ function HandoffCallout({
   const action = target ? HANDOFF_TARGETS[target]?.label : undefined;
   const stepId = spotlight.stepId;
   const blocked = !!spotlight.blocked;
+  // Settings edited right in the panel have no save button: you say when
+  // they are set (applying 開啟節點操作 says so too).
+  const confirm = target === 'pipeline.configure' && !blocked;
 
   async function skip() {
     if (!controls || !stepId || skipping) return;
@@ -453,10 +457,23 @@ function HandoffCallout({
           {failure ||
             (blocked
               ? '切回後會再標示要按的按鈕'
-              : missing
-                ? `畫面上暫時找不到${action ? `「${action}」` : '這個按鈕'}，請手動完成，J.A.R.V.I.S. 會自動接著做`
-                : '你按下後，J.A.R.V.I.S. 會自動接著做')}
+              : confirm
+                ? '設定好後按「完成」，J.A.R.V.I.S. 會接著做'
+                : missing
+                  ? `畫面上暫時找不到${action ? `「${action}」` : '這個按鈕'}，請手動完成，J.A.R.V.I.S. 會自動接著做`
+                  : '你按下後，J.A.R.V.I.S. 會自動接著做')}
         </small>
+        {confirm && target && (
+          <button
+            type="button"
+            className="agent-op-skip"
+            onClick={() => notifyAgentHandoff(target)}
+            disabled={leaving}
+          >
+            <Check size={13} aria-hidden="true" />
+            完成
+          </button>
+        )}
         {spotlight.canSkip && stepId && (
           <button
             type="button"

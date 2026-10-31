@@ -4,7 +4,10 @@
 // the operating bar (what it is doing, progress, tokens, controls), the ghost
 // cursor, the spotlight with its handoff callout, and take-over detection.
 // Everything is portaled to <body> and only the bar, callout and toast take
-// pointer input; rings, dimming and the cursor are click-through.
+// pointer input; rings, dimming and the cursor are click-through. While the
+// run waits (paused, your turn, a job) or has ended, the page is yours: only
+// the bar's buttons take clicks and the bar moves off the page's controls,
+// into the top bar's status strip when the page leaves it no room.
 
 import {
   useEffect,
@@ -171,12 +174,17 @@ function describeRun(run: RunSnapshot, live: LiveFacts | null): BarView {
   if (live?.stopping)
     return view('paused', '正在停止…', '等 J.A.R.V.I.S. 這一步回來');
   if (live?.offline)
-    return view('warning', '連線中斷', '正在重新連線，J.A.R.V.I.S. 的進度不會遺失');
+    return view(
+      'warning',
+      '連線中斷',
+      '正在重新連線，J.A.R.V.I.S. 的進度不會遺失',
+    );
   if (run.status === 'paused')
     return run.pause?.reason === 'client_timeout'
       ? view('warning', '畫面連線中斷', '畫面連線中斷，按繼續重新執行此步')
       : view('paused', '已暫停', '按「繼續」讓 J.A.R.V.I.S. 從這一步接著做');
-  if (live?.pausing) return view('paused', '正在暫停…', '等 J.A.R.V.I.S. 這一步回來');
+  if (live?.pausing)
+    return view('paused', '正在暫停…', '等 J.A.R.V.I.S. 這一步回來');
   if (pending?.kind === 'handoff') {
     if (live?.blocked) return view('attention', '先切回原專案', live.blocked);
     const label = HANDOFF_TARGETS[pending.target]?.label;
@@ -204,7 +212,9 @@ function describeRun(run: RunSnapshot, live: LiveFacts | null): BarView {
   if (pending?.kind === 'client')
     return view(
       'working',
-      live?.remote ? 'J.A.R.V.I.S. 正在另一個分頁操作' : 'J.A.R.V.I.S. 正在操作',
+      live?.remote
+        ? 'J.A.R.V.I.S. 正在另一個分頁操作'
+        : 'J.A.R.V.I.S. 正在操作',
       pending.describe,
     );
   if (run.thinking) {
@@ -224,10 +234,15 @@ function describeRun(run: RunSnapshot, live: LiveFacts | null): BarView {
     );
   }
   const running = lastRunning(steps);
-  if (running) return view('working', 'J.A.R.V.I.S. 正在操作', running.describe);
+  if (running)
+    return view('working', 'J.A.R.V.I.S. 正在操作', running.describe);
   // Between steps: say what just happened, not what was asked.
   if (last?.status === 'failed')
-    return view('working', 'J.A.R.V.I.S. 正在修正', `「${last.describe}」沒有成功`);
+    return view(
+      'working',
+      'J.A.R.V.I.S. 正在修正',
+      `「${last.describe}」沒有成功`,
+    );
   if (last)
     return view(
       'working',
@@ -276,21 +291,194 @@ function formatTokens(value: number) {
 const DIALOGS =
   '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]';
 
+// Page controls a waiting bar keeps clear of. J.A.R.V.I.S.'s own floating
+// surfaces do not count: they make room for the bar themselves.
+const PAGE_CONTROLS = [
+  'button',
+  'a[href]',
+  'input',
+  'select',
+  'textarea',
+  'label',
+  'summary',
+  '[role="button"]',
+  '[role="tab"]',
+  '[role="combobox"]',
+  '[role="checkbox"]',
+  '[role="radio"]',
+  '[role="switch"]',
+  '[role="slider"]',
+  '[role="option"]',
+  '[role="menuitem"]',
+  '[contenteditable="true"]',
+  '.react-flow__node',
+  '.react-flow__handle',
+  '.react-flow__controls',
+  '.react-flow__minimap',
+].join(', ');
+const OWN_SURFACES =
+  '.agent-op-layer, .agent-op-bar, .agent-floating-window, .agent-launcher';
+// The waiting bar's home when no spot beside the page's controls is free:
+// the top bar's status strip, where the minimized launcher rests too (see
+// agent-floating-window.tsx). No page control sits there, so the bar joins
+// the strip's row instead of covering anything.
+const HOME_SLOT = '.topbar .top-status';
+const homeSlot = () => document.querySelector<HTMLElement>(HOME_SLOT);
+// A modal dialog's backdrop: the page under it, the top bar included, takes
+// no clicks, so only the dialog's own controls count.
+const MODAL_BACKDROPS =
+  '[data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"], [data-slot="sheet-overlay"]';
+// Room kept between a waiting bar and the controls beside it.
+const CONTROL_GAP = 8;
+// Distance from the window edges (agent-operator.css: top inset + 8px,
+// bottom 20px; 12px on phone widths, where the bar spans the window).
+const BAR_EDGE = 16;
+const BOTTOM_GAP = 20;
+const NARROW_BOTTOM_GAP = 12;
+const NARROW_BAR = '(max-width: 760px)';
+// Extra room a squeezed bar needs before it grows back, so it does not flip
+// between sizes at the edge.
+const REGROW = 48;
+
 const overlaps = (a: AgentBox, b: AgentBox) =>
   a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
-// The bar moves to the bottom edge while the spotlighted element sits
-// underneath its top position, so it never hides what Gemini points at. An
-// open dialog sends it down too, so it does not cover the dialog's title.
-function useBarDock(barRef: RefObject<HTMLElement | null>, top: number) {
-  const [dock, setDock] = useState<'top' | 'bottom'>('top');
+type Span = [start: number, end: number];
+
+// Horizontal spans of the page controls you can see inside a band of the
+// window (cut by scrolling lists, canvases and the top bar); only those
+// inside `scope` when it is set.
+function controlSpans(
+  top: number,
+  bottom: number,
+  inset: number,
+  scope: string | null,
+) {
+  const spans: Span[] = [];
+  for (const element of document.querySelectorAll<HTMLElement>(PAGE_CONTROLS)) {
+    const rect = element.getBoundingClientRect();
+    if (
+      !rect.width ||
+      !rect.height ||
+      rect.top >= bottom ||
+      rect.bottom <= top ||
+      element.closest(OWN_SURFACES) ||
+      (scope && !element.closest(scope)) ||
+      (typeof element.checkVisibility === 'function' &&
+        !element.checkVisibility({ checkVisibilityCSS: true }))
+    )
+      continue;
+    const box = agentVisibility(element, agentAnchorFrame(element), inset).box;
+    if (box && box.top < bottom && box.bottom > top)
+      spans.push([box.left - CONTROL_GAP, box.right + CONTROL_GAP]);
+  }
+  return spans;
+}
+
+// The left edge that keeps a bar of `width` off every span, nearest the
+// middle of the window; with no free room, the one covering the least.
+// `left` is null when that is the middle (the CSS default) or the bar spans
+// the window (phone widths).
+function clearLeft(spans: Span[], width: number, fixed: boolean) {
+  const covered = (left: number) =>
+    spans.reduce(
+      (sum, [start, end]) =>
+        sum + Math.max(0, Math.min(end, left + width) - Math.max(start, left)),
+      0,
+    );
+  if (fixed) return { left: null, covered: covered(8) };
+  const middle = (window.innerWidth - width) / 2;
+  const min = BAR_EDGE;
+  const max = Math.max(min, window.innerWidth - BAR_EDGE - width);
+  let best = { left: middle, covered: covered(middle) };
+  // A free stretch starts at a control's right edge (or the window edge)
+  // and ends at the next one's left edge.
+  const edges = spans.flatMap(([start, end]) => [end, start - width]);
+  for (const raw of [min, max, ...edges]) {
+    const left = Math.min(max, Math.max(min, raw));
+    const amount = covered(left);
+    if (
+      amount < best.covered ||
+      (amount === best.covered &&
+        Math.abs(left - middle) < Math.abs(best.left - middle))
+    )
+      best = { left, covered: amount };
+  }
+  return {
+    left: Math.abs(best.left - middle) < 1 ? null : Math.round(best.left),
+    covered: best.covered,
+  };
+}
+
+// Where the bar sits: docked to the top or bottom edge, centered unless
+// `left` slides it aside, and `squeezed` to its collapsed size when it waits
+// and nothing larger fits beside the page's controls; 'home' when it waits
+// and not even that fits, in the top bar's status strip.
+type BarPlace = {
+  dock: 'top' | 'bottom' | 'home';
+  left: number | null;
+  squeezed: boolean;
+};
+const START_PLACE: BarPlace = { dock: 'top', left: null, squeezed: false };
+const HOME_PLACE: BarPlace = { dock: 'home', left: null, squeezed: true };
+const samePlace = (a: BarPlace, b: BarPlace) =>
+  a.dock === b.dock && a.left === b.left && a.squeezed === b.squeezed;
+
+// While Gemini works ('active') the bar moves to the bottom edge when the
+// spotlighted element sits underneath its top position, so it never hides
+// what Gemini points at; an open dialog sends it down too, so it does not
+// cover the dialog's title. While the run waits for you or a job
+// ('waiting') the bar takes the first spot, top then bottom, where it covers
+// none of the page's controls, squeezed if it must; with none free it rests
+// in the top bar's status strip, so its buttons never sit on a control you
+// need. A finished run's outcome ('ended') stays where the run left the bar.
+function useBarPlace(
+  barRef: RefObject<HTMLElement | null>,
+  top: number,
+  runId: string | null,
+  mode: 'active' | 'waiting' | 'ended',
+) {
+  const [place, setPlace] = useState(START_PLACE);
+  // Every run starts centered at the top.
+  const [placedRun, setPlacedRun] = useState(runId);
+  if (runId !== placedRun) {
+    setPlacedRun(runId);
+    setPlace(START_PLACE);
+  }
+  // The bar's size on the page, with nothing hidden and squeezed; kept
+  // while it is squeezed or rests in the top bar.
+  const fullWidth = useRef(0);
+  const squeezedWidth = useRef(0);
+  const pageHeight = useRef(0);
   useEffect(() => {
+    if (mode === 'ended') return;
     let anchorHit = Number.NEGATIVE_INFINITY;
+    let frame = 0;
+    const settle = (next: BarPlace) => {
+      // Moving between the page and the top bar rebuilds the bar, which
+      // would drop the keyboard focus on its buttons: that waits until you
+      // move on.
+      const bar = barRef.current;
+      if (
+        bar &&
+        (bar.dataset.dock === 'home') !== (next.dock === 'home') &&
+        bar.querySelector(':focus-visible')
+      )
+        return;
+      setPlace((current) => (samePlace(current, next) ? current : next));
+    };
     const check = () => {
       const bar = barRef.current;
       if (!bar) return;
-      const width = bar.offsetWidth;
-      const height = bar.offsetHeight;
+      const homed = bar.dataset.dock === 'home';
+      const squeezed = bar.dataset.squeezed === 'true';
+      if (!homed) {
+        pageHeight.current = bar.offsetHeight;
+        if (squeezed) squeezedWidth.current = bar.offsetWidth;
+        else fullWidth.current = bar.offsetWidth;
+      }
+      const width = homed ? fullWidth.current : bar.offsetWidth;
+      const height = pageHeight.current || bar.offsetHeight;
       const left = (window.innerWidth - width) / 2 - 12;
       const right = left + width + 24;
       const upper = { left, right, top, bottom: top + height + 24 };
@@ -305,23 +493,120 @@ function useBarDock(barRef: RefObject<HTMLElement | null>, top: number) {
       const target = element
         ? agentVisibility(element, agentAnchorFrame(element), top).box
         : null;
+      const dialogs = [...document.querySelectorAll(DIALOGS)].map((item) =>
+        item.getBoundingClientRect(),
+      );
+      const dialogAbove = dialogs.some((box) => overlaps(box, upper));
+      const anchorBelow = !!target && overlaps(target, lower);
+      if (mode === 'waiting') {
+        // Never move away from under the pointer: you may be reaching for
+        // 繼續 or 停止 (only the buttons take the pointer while waiting).
+        if (bar.matches(':hover')) return;
+        const fixed = window.matchMedia(NARROW_BAR).matches;
+        const bottomGap = fixed ? NARROW_BOTTOM_GAP : BOTTOM_GAP;
+        const modal = !!document.querySelector(MODAL_BACKDROPS);
+        const bands: Record<'top' | 'bottom', Span> = {
+          top: [top + 8, top + 8 + height],
+          bottom: [
+            window.innerHeight - bottomGap - height,
+            window.innerHeight - bottomGap,
+          ],
+        };
+        const found: Partial<Record<'top' | 'bottom', Span[]>> = {};
+        const spansIn = (dock: 'top' | 'bottom') => {
+          const cached = found[dock];
+          if (cached) return cached;
+          const [from, to] = bands[dock];
+          const spans = controlSpans(from, to, top, modal ? DIALOGS : null);
+          // The handoff's target, even where it is not a plain control.
+          if (target && target.top < to && target.bottom > from)
+            spans.push([target.left - CONTROL_GAP, target.right + CONTROL_GAP]);
+          found[dock] = spans;
+          return spans;
+        };
+        // An open dialog takes the top first, so the bottom goes first.
+        const docks =
+          dialogAbove && !anchorBelow
+            ? (['bottom', 'top'] as const)
+            : (['top', 'bottom'] as const);
+        // The first spot where a bar of `size` covers no control; with
+        // none, the one covering the least.
+        const choose = (size: number) => {
+          const first = {
+            dock: docks[0],
+            ...clearLeft(spansIn(docks[0]), size, fixed),
+          };
+          if (first.covered === 0) return first;
+          const second = {
+            dock: docks[1],
+            ...clearLeft(spansIn(docks[1]), size, fixed),
+          };
+          return second.covered < first.covered ? second : first;
+        };
+        const settleAt = (size: number, small: boolean) => {
+          const spot = choose(size);
+          settle({ dock: spot.dock, left: spot.left, squeezed: small });
+        };
+        // The whole bar; once squeezed or home, it grows back only with
+        // room to spare.
+        const full = fullWidth.current;
+        if (choose(full + (squeezed ? REGROW : 0)).covered === 0) {
+          settleAt(full, false);
+          return;
+        }
+        // Squeezed to its collapsed size (phone widths have none: the bar
+        // spans the window). The first time, squeeze it where it is and
+        // place it at its new size right after.
+        const small = squeezedWidth.current;
+        if (!fixed && !squeezed && !small) {
+          setPlace((current) =>
+            current.squeezed ? current : { ...current, squeezed: true },
+          );
+          cancelAnimationFrame(frame);
+          frame = requestAnimationFrame(() => {
+            frame = requestAnimationFrame(check);
+          });
+          return;
+        }
+        if (
+          !fixed &&
+          small &&
+          choose(small + (homed ? REGROW : 0)).covered === 0
+        ) {
+          settleAt(small, true);
+          return;
+        }
+        // Nothing beside the page's controls is free: rest in the top bar's
+        // status strip, unless a dialog lies over it. Phone widths keep the
+        // spot covering the least: their top bar has no room for the bar.
+        const slotBox = fixed ? null : homeSlot()?.getBoundingClientRect();
+        if (
+          slotBox?.width &&
+          !modal &&
+          !dialogs.some((box) => overlaps(box, slotBox))
+        ) {
+          settle(HOME_PLACE);
+          return;
+        }
+        settleAt(fixed ? full : small, !fixed);
+        return;
+      }
       const now = performance.now();
       const anchorAbove = !!target && overlaps(target, upper);
       if (anchorAbove) anchorHit = now;
       // Linger briefly once the target is gone: the next step often
       // targets the same area.
       const lingering = !anchor && now - anchorHit < 1200;
-      const dialogAbove = [...document.querySelectorAll(DIALOGS)].some((item) =>
-        overlaps(item.getBoundingClientRect(), upper),
-      );
-      const anchorBelow = !!target && overlaps(target, lower);
-      setDock(
-        anchorAbove || lingering || (dialogAbove && !anchorBelow)
-          ? 'bottom'
-          : 'top',
-      );
+      settle({
+        dock:
+          anchorAbove || lingering || (dialogAbove && !anchorBelow)
+            ? 'bottom'
+            : 'top',
+        left: null,
+        squeezed: false,
+      });
     };
-    let frame = requestAnimationFrame(check);
+    frame = requestAnimationFrame(check);
     const timer = setInterval(check, 300);
     // React to a new target right away instead of on the next tick.
     const unsubscribe = useAgentUi.subscribe((state, previous) => {
@@ -334,8 +619,8 @@ function useBarDock(barRef: RefObject<HTMLElement | null>, top: number) {
       clearInterval(timer);
       unsubscribe();
     };
-  }, [top, barRef]);
-  return dock;
+  }, [top, barRef, mode]);
+  return place;
 }
 
 function OperatingBar() {
@@ -351,19 +636,34 @@ function OperatingBar() {
   const { offline, finished, stopping, pausing, remote } = useAgentRunSignals();
   const top = useAgentTopInset();
   const barRef = useRef<HTMLElement>(null);
-  const dock = useBarDock(barRef, top);
+  const shown = run ?? finished;
+  const live = run !== null;
+  // The run waits for you (paused, your turn) or for a job, or a pause or
+  // stop you asked for is on its way: the page is yours.
+  const waiting =
+    !!run &&
+    (pausing ||
+      stopping ||
+      run.status === 'paused' ||
+      run.status === 'awaiting_user' ||
+      run.status === 'waiting_job');
+  const place = useBarPlace(
+    barRef,
+    top,
+    shown?.id ?? null,
+    !live ? 'ended' : waiting ? 'waiting' : 'active',
+  );
   const collapsed = useSyncExternalStore(
     subscribeCollapsed,
     readCollapsed,
     () => false,
   );
+  const slot = useSyncExternalStore(subscribeNothing, homeSlot, () => null);
   // 暫停/停止 show their pending state from the engine until the run has
   // obeyed; resuming has nothing to wait for beyond its request.
   const [resuming, setResuming] = useState(false);
 
-  const shown = run ?? finished;
   if (!shown) return null;
-  const live = run !== null;
   const view = describeRun(
     shown,
     live ? { offline, stopping, pausing, remote, blocked } : null,
@@ -372,6 +672,9 @@ function OperatingBar() {
   const done = todos.filter((item) => item.status === 'done').length;
   const paused = shown.status === 'paused';
   const steps = shown.steps.length;
+  // Squeezed to make room for the page, the bar looks collapsed.
+  const compact = collapsed || place.squeezed;
+  const dock = place.dock === 'home' && !slot ? 'top' : place.dock;
 
   async function resume() {
     if (!controls || resuming) return;
@@ -383,15 +686,22 @@ function OperatingBar() {
     }
   }
 
-  return (
+  const bar = (
     <section
       ref={barRef}
       className="agent-op-bar"
       data-tone={view.tone}
       data-dock={dock}
       data-live={live ? 'true' : undefined}
-      data-collapsed={collapsed ? 'true' : undefined}
-      style={dock === 'top' ? { top: top + 8 } : undefined}
+      data-waiting={waiting ? 'true' : undefined}
+      data-collapsed={compact ? 'true' : undefined}
+      data-squeezed={place.squeezed ? 'true' : undefined}
+      style={{
+        ...(dock === 'top' ? { top: top + 8 } : null),
+        ...(dock !== 'home' && place.left !== null
+          ? { left: place.left, translate: 'none' }
+          : null),
+      }}
       aria-label="J.A.R.V.I.S. 操作狀態"
     >
       <span className="agent-op-bar-beam" aria-hidden="true">
@@ -415,7 +725,7 @@ function OperatingBar() {
           <span className="agent-op-bar-detail">{view.detail}</span>
         </div>
       </div>
-      {!collapsed && (
+      {!compact && (
         <div className="agent-op-bar-meters">
           {todos.length > 0 && (
             <span className="agent-op-meter" data-kind="todo">
@@ -434,7 +744,7 @@ function OperatingBar() {
       )}
       {live && (
         <div className="agent-op-bar-actions">
-          {!collapsed && (
+          {!compact && (
             <button
               type="button"
               className="agent-op-button"
@@ -516,20 +826,23 @@ function OperatingBar() {
             )}
             <span>停止</span>
           </button>
-          <button
-            type="button"
-            className="agent-op-button"
-            data-variant="icon"
-            aria-label={collapsed ? '展開操作列' : '收合操作列'}
-            aria-expanded={!collapsed}
-            onClick={() => writeCollapsed(!collapsed)}
-          >
-            {collapsed ? (
-              <ChevronDown size={15} aria-hidden="true" />
-            ) : (
-              <ChevronUp size={15} aria-hidden="true" />
-            )}
-          </button>
+          {/* A squeezed bar has nothing to expand into. */}
+          {!place.squeezed && (
+            <button
+              type="button"
+              className="agent-op-button"
+              data-variant="icon"
+              aria-label={collapsed ? '展開操作列' : '收合操作列'}
+              aria-expanded={!collapsed}
+              onClick={() => writeCollapsed(!collapsed)}
+            >
+              {collapsed ? (
+                <ChevronDown size={15} aria-hidden="true" />
+              ) : (
+                <ChevronUp size={15} aria-hidden="true" />
+              )}
+            </button>
+          )}
         </div>
       )}
       {/* The one announcer while a run is live (the timeline's stays quiet
@@ -548,6 +861,8 @@ function OperatingBar() {
       )}
     </section>
   );
+  // At home the bar joins the top bar's status strip as one of its chips.
+  return dock === 'home' && slot ? createPortal(bar, slot) : bar;
 }
 
 function TokenMeter({ usage }: { usage: RunUsage }) {
@@ -577,9 +892,10 @@ function TokenMeter({ usage }: { usage: RunUsage }) {
 // ---------------------------------------------------------------------------
 // Take-over: your own input during an Agent step pauses the run.
 
-// Agent surfaces where input is a conversation with the Agent, not a take-over.
+// Agent surfaces where input is a conversation with the Agent, not a take-over
+// (the bar also when it rests in the top bar, outside the layer).
 const AGENT_UI =
-  '.agent-op-layer, .agent-floating-window, .agent-launcher, .agent-workbench, .agent-workspace, [data-agent-ui]';
+  '.agent-op-layer, .agent-op-bar, .agent-floating-window, .agent-launcher, .agent-workbench, .agent-workspace, [data-agent-ui]';
 const PASSIVE_KEYS = new Set([
   'Shift',
   'Control',
@@ -602,6 +918,16 @@ const SCROLL_KEYS = new Set([
   'ArrowRight',
 ]);
 
+// Reloading is not a take-over: the reloaded page reports the reload itself
+// (reloadedRun in hooks/use-agent-run.ts), which a pause would hide.
+function isReloadKey(event: KeyboardEvent) {
+  return (
+    event.key === 'F5' ||
+    event.key === 'BrowserRefresh' ||
+    ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'r')
+  );
+}
+
 function TakeoverNotice() {
   const executing = useAgentUi((state) => state.executing);
   const controls = useAgentUi((state) => state.controls);
@@ -621,7 +947,8 @@ function TakeoverNotice() {
         target === document.body ||
         target === document.documentElement;
       if (event instanceof KeyboardEvent) {
-        if (PASSIVE_KEYS.has(event.key) || event.repeat) return;
+        if (PASSIVE_KEYS.has(event.key) || event.repeat || isReloadKey(event))
+          return;
         if (page && SCROLL_KEYS.has(event.key)) return;
       } else if (page) return;
       fired = true;
@@ -648,7 +975,9 @@ function TakeoverNotice() {
         <div key={notice} className="agent-op-toast">
           <Hand size={15} aria-hidden="true" />
           <span>
-            {paused ? '你已接手，J.A.R.V.I.S. 已暫停' : '你已接手，正在暫停 J.A.R.V.I.S.…'}
+            {paused
+              ? '你已接手，J.A.R.V.I.S. 已暫停'
+              : '你已接手，正在暫停 J.A.R.V.I.S.…'}
           </span>
           {paused && controls && (
             <button

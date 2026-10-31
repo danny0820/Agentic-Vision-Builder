@@ -51,12 +51,6 @@ import {
 } from '@/lib/inspection';
 import { notifyAgentHandoff, resolveAgentAnchor } from '@/lib/agent-bridge';
 
-// Draft rule values the Agent may adjust before you save the calibration.
-export type TrainingRules = Pick<
-  QualityRules,
-  'threshold' | 'pixel_threshold' | 'min_area' | 'confidence'
->;
-
 export type TrainingDraftChange = {
   key: string;
   label: string;
@@ -82,11 +76,17 @@ export type TrainingPanelState = {
   calibrated: boolean;
   canPublish: boolean;
   versionName: string;
+  // A version of this method already has that name; it cannot be saved.
+  versionNameTaken: boolean;
   trainingIssue: string | null;
   calibrationIssue: string | null;
   report: Report | null;
   // Sections rendered for the selected node.
   visibleSections: TrainingNodeAction[];
+  // Edits kept only in this panel, lost when it remounts (another workflow
+  // or project): rules moved but not saved with the calibration, or a version
+  // name you typed but did not publish.
+  unsaved: 'rules' | 'version' | null;
 };
 
 export type TrainingPanelHandle = {
@@ -95,7 +95,6 @@ export type TrainingPanelHandle = {
   // Agent-safe, draft-only methods. They never save and refuse while locked.
   reveal: (section: TrainingNodeAction) => void;
   setConfig: (patch: Partial<TrainingConfig>) => TrainingDraftResult;
-  setRules: (patch: Partial<TrainingRules>) => TrainingDraftResult;
   setVersionName: (name: string) => void;
   getState: () => TrainingPanelState;
 };
@@ -110,7 +109,7 @@ type FieldSpec = {
   multiple?: number;
 };
 
-// Ranges match backend contracts.TrainingConfig and lifecycle.Rules.
+// Ranges match backend contracts.TrainingConfig.
 const CONFIG_FIELDS = {
   epochs: { label: 'Epochs', min: 1, max: 1000, integer: true },
   batch: { label: 'Batch size', min: 1, max: 256, integer: true },
@@ -128,14 +127,6 @@ const CONFIG_FIELDS = {
   seed: { label: '隨機種子', min: 0, max: 2147483647, integer: true },
 } satisfies Record<string, FieldSpec>;
 type ConfigKey = keyof typeof CONFIG_FIELDS;
-
-const RULE_FIELDS = {
-  threshold: { label: '異常判定門檻', min: 0, max: Infinity },
-  pixel_threshold: { label: '像素門檻', min: 0, max: Infinity },
-  min_area: { label: '最小面積', min: 1, max: 10000000, integer: true },
-  confidence: { label: '最低信心', min: 0, max: 1 },
-} satisfies Record<keyof TrainingRules, FieldSpec>;
-type RuleKey = keyof TrainingRules;
 
 const LOCKED_REFUSAL = '目前有工作執行中或正在處理操作，暫時無法修改設定。';
 
@@ -167,12 +158,25 @@ function isConfigKey(name: string): name is ConfigKey {
   return Object.keys(CONFIG_FIELDS).includes(name);
 }
 
-function isRuleKey(name: string): name is RuleKey {
-  return Object.keys(RULE_FIELDS).includes(name);
-}
-
 // Fields the Agent just changed glow briefly with a from → to badge.
 type AgentEdits = { badges: Record<string, string>; note: string };
+
+// Replaces 「訓練已啟動。」／「校準已啟動。」 once that job has ended.
+function finishedNotice(job: Job) {
+  const name = job.kind === 'calibration' ? '校準' : '訓練';
+  if (job.status === 'cancelled') return `${name}已取消。`;
+  if (job.status !== 'completed') return `${name}失敗，請查看上方的錯誤訊息。`;
+  if (job.kind === 'calibration') {
+    // Failed images keep the result from being saved (completedCalibration).
+    const failed = job.results.filter((result) => result.error).length;
+    return failed
+      ? `校準完成，但有 ${failed} 張圖片執行失敗，請修正後重新執行校準集。`
+      : '校準完成，請確認結果並保存設定。';
+  }
+  // PatchCore says what comes next (記憶庫已建立，請進行校準).
+  const detail = job.message?.trim().replace(/。$/, '');
+  return detail ? `訓練完成：${detail}。` : '訓練完成。';
+}
 
 export type TrainingPanelProps = {
   guided?: boolean;
@@ -184,6 +188,8 @@ export type TrainingPanelProps = {
   onPreviewClose?: () => void;
   project: Project;
   artifacts: TrainingArtifact[];
+  // Saved versions of this method: a version name is published only once.
+  versions: InspectionVersion[];
   job: Job | null;
   disabled: boolean;
   prepare: () => Promise<Project>;
@@ -276,12 +282,16 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
   // Agent edits made before the next render (consecutive commands) merge
   // here instead of overwriting each other with stale props.
   const configDraft = useRef<TrainingConfig | null>(null);
-  const rulesDraft = useRef<TrainingRules | null>(null);
   const versionDraft = useRef<string | null>(null);
+  // A version name that is not yours to lose: the one just published or the
+  // one J.A.R.V.I.S. filled in.
+  const settledVersionName = useRef('');
   const [agentEdits, setAgentEdits] = useState<AgentEdits | null>(null);
   const completedTraining = useRef<string | null>(
     job?.kind === 'training' && job.status === 'completed' ? job.id : null,
   );
+  // The training or calibration job started here, until its end is shown.
+  const startedJob = useRef<string | null>(null);
   const maxSize = project.method === 'patchcore' ? 512 : 1024;
   const trainingIssue =
     !Number.isInteger(config.size) ||
@@ -321,6 +331,12 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
   };
   const rulesKey = JSON.stringify(rules);
   const loadedRuleSource = useRef({ artifactId: artifact?.id || '', rulesKey });
+  // A remount restores these saved (or default) rules.
+  const rulesUnsaved =
+    threshold !== initialDefaults.threshold ||
+    pixelThreshold !== initialDefaults.pixel_threshold ||
+    minArea !== initialDefaults.min_area ||
+    confidence !== initialDefaults.confidence;
   const recipeIssue =
     project.method === 'patchcore'
       ? trainingRecipeIssue(project, artifact)
@@ -346,6 +362,10 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
   const canPublish =
     artifact?.status === 'ready' &&
     (calibrated || (noQuality && !artifact.imported));
+  const nameTaken = (name: string) =>
+    !!name.trim() &&
+    props.versions.some((item) => item.name.trim() === name.trim());
+  const versionNameTaken = nameTaken(versionName);
   const scoreGroups = ['OK', 'NG'].map((quality) => {
     const values = (report?.results || activeCalibration?.results || [])
       .filter((r) => r.actual === quality && !r.error)
@@ -440,6 +460,7 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
       config: saved.training,
     });
     props.onJob(next);
+    startedJob.current = next.id;
     setNotice('訓練已啟動。');
     notifyAgentHandoff('training.start', { job_id: next.id });
   }
@@ -460,6 +481,7 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
     setCalibrationJobId(next.id);
     setReport(null);
     props.onJob(next);
+    startedJob.current = next.id;
     setNotice('校準已啟動。');
     notifyAgentHandoff('calibration.run', { job_id: next.id });
   }
@@ -478,6 +500,11 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
       versionNameRef.current?.focus();
       return;
     }
+    if (nameTaken(versionName)) {
+      reveal(publishSection.current);
+      versionNameRef.current?.focus();
+      throw Error('已有同名的檢測版本，請換一個名稱。');
+    }
     const version = await api<InspectionVersion>(
       `/projects/${project.id}/versions`,
       'POST',
@@ -489,6 +516,7 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
         rules,
       },
     );
+    settledVersionName.current = versionName.trim();
     await props.onRefresh();
     setNotice(
       `版本「${version.name}」已保存，可前往圖片測試或請 J.A.R.V.I.S. 建立應用。`,
@@ -517,6 +545,13 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
     }));
   }
 
+  // Read by getState only (it reads the draft refs).
+  function unsavedEdits() {
+    const name = (versionDraft.current ?? versionName).trim();
+    if (rulesUnsaved) return 'rules';
+    return name && name !== settledVersionName.current ? 'version' : null;
+  }
+
   function describeChanges(changes: TrainingDraftChange[]) {
     return changes
       .map(
@@ -529,7 +564,6 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
   useLayoutEffect(() => {
     // Props and state now include every Agent edit made before this render.
     configDraft.current = null;
-    rulesDraft.current = null;
     versionDraft.current = null;
     const element = pendingReveal.current
       ? sectionElement(pendingReveal.current)
@@ -605,6 +639,17 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
       setReport(null);
     }
   }, [job, project.method]);
+
+  useEffect(() => {
+    if (
+      job?.id === startedJob.current &&
+      job.status !== 'queued' &&
+      job.status !== 'running'
+    ) {
+      startedJob.current = null;
+      setNotice(finishedNotice(job));
+    }
+  }, [job]);
 
   const completedCalibration =
     activeCalibration?.status === 'completed' &&
@@ -706,67 +751,13 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
       });
       return { ok: true, changes };
     },
-    setRules: (patch) => {
-      if (locked) return { ok: false, error: LOCKED_REFUSAL };
-      const patchcore = project.method === 'patchcore';
-      const base: TrainingRules = rulesDraft.current ?? {
-        threshold,
-        pixel_threshold: pixelThreshold,
-        min_area: minArea,
-        confidence,
-      };
-      const next: TrainingRules = { ...base };
-      const changes: TrainingDraftChange[] = [];
-      for (const [name, value] of Object.entries(patch)) {
-        if (value === undefined) continue;
-        if (!isRuleKey(name))
-          return {
-            ok: false,
-            error: `J.A.R.V.I.S. 不能修改「${name}」這項品質規則`,
-          };
-        // Same controls as the UI: PatchCore uses thresholds, the supervised
-        // methods only a minimum confidence.
-        if (patchcore === (name === 'confidence'))
-          return {
-            ok: false,
-            error: patchcore
-              ? 'PatchCore 以異常門檻判定，沒有最低信心可調整'
-              : '這個方法只能調整最低信心（confidence）',
-          };
-        const spec: FieldSpec = RULE_FIELDS[name];
-        const issue = fieldIssue(spec, value);
-        if (issue) return { ok: false, error: issue };
-        if (base[name] !== value)
-          changes.push({
-            key: name,
-            label: spec.label,
-            from: base[name],
-            to: value,
-          });
-        next[name] = value;
-      }
-      if (!changes.length) return { ok: true, changes };
-      rulesDraft.current = next;
-      setThreshold(next.threshold);
-      setPixelThreshold(next.pixel_threshold);
-      setMinArea(next.min_area);
-      setConfidence(next.confidence);
-      markAgentEdits(
-        changes.map(({ key, from, to }) => ({
-          key,
-          badge: `${formatValue(from)} → ${formatValue(to)}`,
-        })),
-        `J.A.R.V.I.S. 已調整：${describeChanges(changes)}，保存校準前不會生效`,
-      );
-      if (calibrationSection.current) calibrationSection.current.open = true;
-      return { ok: true, changes };
-    },
     setVersionName: (name) => {
       if (locked) return;
       const next = name.trim().slice(0, 100);
       const previous = versionDraft.current ?? versionName;
       if (next === previous) return;
       versionDraft.current = next;
+      settledVersionName.current = next;
       setVersionName(next);
       markAgentEdits(
         [{ key: 'version_name', badge: 'J.A.R.V.I.S. 填入' }],
@@ -778,7 +769,7 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
       locked,
       method: project.method,
       config: configDraft.current ?? config,
-      rules: { ...rules, ...rulesDraft.current },
+      rules,
       artifactId: artifact?.id,
       artifactReady: artifact?.status === 'ready',
       calibrationJobId,
@@ -786,6 +777,7 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
       calibrated,
       canPublish,
       versionName: versionDraft.current ?? versionName,
+      versionNameTaken: nameTaken(versionDraft.current ?? versionName),
       trainingIssue,
       calibrationIssue,
       report,
@@ -797,6 +789,7 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
               ? selectedKind === 'validation'
               : selectedKind === 'publish',
       ),
+      unsaved: unsavedEdits(),
     }),
   }));
 
@@ -817,14 +810,6 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
       ? { 'data-agent-edit': 'changed', 'data-agent-badge': badge }
       : {};
   };
-  const ruleNote = (['threshold', 'pixel_threshold', 'min_area'] as const)
-    .filter((key) => agentEdits?.badges[key])
-    .map((key) => `${RULE_FIELDS[key].label} ${agentEdits?.badges[key]}`)
-    .join('、');
-  const agentBadges = {
-    threshold: agentEdits?.badges.threshold,
-    confidence: agentEdits?.badges.confidence,
-  };
   const calibrationPreview = (
     <CalibrationPreview
       initialExpanded
@@ -840,7 +825,6 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
       pixelThreshold={pixelThreshold}
       minArea={minArea}
       confidence={confidence}
-      agentBadges={agentBadges}
       onConfidence={setConfidence}
       onThreshold={setThreshold}
       onClose={() => props.onPreviewClose?.()}
@@ -875,7 +859,6 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
               pixelThreshold={pixelThreshold}
               minArea={minArea}
               confidence={confidence}
-              agentBadges={agentBadges}
               onConfidence={setConfidence}
               onThreshold={setThreshold}
               onClose={() => props.onPreviewClose?.()}
@@ -987,7 +970,7 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
             defaultOpen={!props.guided}
           >
             {showFeatureSettings && (
-              <label>
+              <label data-agent-anchor="training.field.model_path">
                 本機初始權重路徑
                 <input
                   value={config.model_path}
@@ -1258,9 +1241,6 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
                 ? 'calibration.threshold'
                 : 'calibration.preview'
             }
-            {...(project.method === 'patchcore' && !props.previewOpen
-              ? agentMark('threshold')
-              : {})}
             disabled={!previewImages.length}
             onClick={props.onPreviewOpen}
           >
@@ -1278,15 +1258,9 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
                     ? 'calibration.confidence.inline'
                     : 'calibration.confidence'
                 }
-                agentBadge={agentBadges.confidence}
                 onChange={setConfidence}
               />
             </>
-          )}
-          {ruleNote && (
-            <output className="training-agent-note">
-              J.A.R.V.I.S. 已調整：{ruleNote}（尚未保存）
-            </output>
           )}
           <StudioButton
             className="secondary full"
@@ -1357,9 +1331,11 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
                 );
                 if (savedJob) props.onJob(savedJob);
                 setNotice('校準設定已保存，可建立檢測版本。');
-                notifyAgentHandoff('calibration.save', {
-                  job_id: calibrationJobId,
-                });
+                // Also completes a calibration.adjust handoff: the rules you
+                // adjusted only take effect once the calibration is saved.
+                const data = { job_id: calibrationJobId };
+                notifyAgentHandoff('calibration.save', data);
+                notifyAgentHandoff('calibration.adjust', data);
               })
             }
           >
@@ -1392,10 +1368,17 @@ export default function TrainingPanel({ ref, ...props }: TrainingPanelProps) {
           {artifact?.imported && !calibrated && (
             <p className="muted">需先保存校準規則</p>
           )}
+          {versionNameTaken && (
+            <p className="muted">
+              已有同名的檢測版本；要另存新版本請換一個名稱。
+            </p>
+          )}
           <StudioButton
             className="primary full"
             data-agent-anchor="publish.save"
-            disabled={locked || !canPublish || !versionName.trim()}
+            disabled={
+              locked || !canPublish || !versionName.trim() || versionNameTaken
+            }
             onClick={() => void action(publishVersion)}
           >
             <Save size={16} />

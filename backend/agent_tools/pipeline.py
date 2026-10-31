@@ -16,8 +16,7 @@ from pydantic import Field, model_validator
 from .. import application_agent
 from ..application_nodes import standard_definitions
 from ..custom_nodes import list_definitions
-from ..custom_runner import params_with_defaults, pixel_params
-from ..pipeline_runtime import NATIVE_PARAMS, detection_roi, number
+from ..pipeline_runtime import NATIVE_PARAMS, number
 from .digest import clean_error, quote, ref, short
 from .flow import strip_lengths
 from .registry import Args, ToolContext, ToolError, ToolResult, tool
@@ -32,7 +31,7 @@ KIND_NAMES = {'input': '影像輸入', 'detection_roi': '檢測 ROI', 'detector'
               'custom_logic': '自訂節點', 'result': '結果輸出'}
 NODE_REF = re.compile(r'^[A-Za-z0-9_-]{1,128}(#[1-9]\d{0,2})?$')
 CUSTOM_REF = re.compile(r'^(cn\d{1,4}|[A-Za-z0-9_-]{1,128})(@[1-9]\d{0,4})?$')
-PARAMS_HELP = '只填要改的鍵，null＝恢復預設；內建參數見應用流程規則，自訂節點依 pipeline.catalog 的 params'
+PARAMS_HELP = '只填要改的技術參數，null＝恢復預設；檢測區域、計數線、門檻、信心與自訂節點參數由對方設定'
 CATALOG_NODES = 12
 _CATALOG: dict[tuple, tuple[float, dict]] = {}
 _CATALOG_LOCK = threading.Lock()
@@ -152,45 +151,46 @@ def node_kind(ctx: ToolContext, node: str) -> str | None:
     return None
 
 
-def _line(value) -> bool:
-    return isinstance(value, dict) and {'x1', 'y1', 'x2', 'y2'} <= set(value)
+# Where to look, where to count and what passes depend on the scene and the
+# quality standard: the person sets them (ui.handoff pipeline.configure).
+USER_SET = {'detection_roi': NATIVE_PARAMS['detection_roi'], 'detector': {'confidence'}}
+TECHNICAL = set().union(*NATIVE_PARAMS.values()) - set().union(*USER_SET.values()) | {'line_id'}
+USER_SET_HINT = ('沿用預設，保存應用前用 ui.handoff（pipeline.configure，prefill.node）請對方在節點設定親手調整；'
+                 '不要自己猜數值。')
 
 
-def check_params(kind: str | None, params: dict | None, definition: dict | None = None) -> dict:
+def check_params(kind: str | None, params: dict | None) -> dict:
     """Validate the provided parameters; null values are forwarded so the browser resets them to defaults."""
     params = dict(params or {})
+    if kind == 'detection_roi':
+        # Any key there, also a misspelled one, is the person's to set.
+        user = sorted(params)
+    elif kind == 'custom_logic':
+        # Only a count line's name tells two lines of one flow apart.
+        user = sorted(set(params) - {'line_id'})
+    elif kind is None:
+        # A node only the browser draft knows: only technical keys pass.
+        user = sorted(set(params) - TECHNICAL)
+    else:
+        user = sorted(set(params) & USER_SET.get(kind, set()))
+    if user:
+        raise ToolError(f'{KIND_NAMES.get(kind, "這個節點")}的 {"、".join(user)} 要由對方依現場畫面與品質標準設定，'
+                        '你不能代填。', hint=USER_SET_HINT)
     values = {name: value for name, value in params.items() if value is not None}
     try:
-        if definition is not None:
-            schema = definition.get('params_schema') or {}
-            pixel_params(params_with_defaults(values, schema), schema, {'width': 1, 'height': 1})
-        elif kind in NATIVE_PARAMS:
+        if kind in NATIVE_PARAMS:
             unknown = sorted(set(params) - NATIVE_PARAMS[kind])
             if unknown:
-                allowed = '、'.join(sorted(NATIVE_PARAMS[kind])) or '無'
+                allowed = '、'.join(sorted(NATIVE_PARAMS[kind] - USER_SET.get(kind, set()))) or '無'
                 raise ToolError(f'{KIND_NAMES.get(kind, kind)}節點沒有參數 {"、".join(unknown)}。', hint=f'可用：{allowed}。')
             for name in ('class_agnostic_nms', 'class_agnostic'):
                 if name in values and not isinstance(values[name], bool):
                     raise ToolError(f'{name} 必須是 true 或 false。')
-            ranges = {'confidence': (.25, 0, 1, False), 'iou': (.7, 0, 1, False), 'max_missed': (8, 0, 300, True),
-                      'iou_threshold': (.1, 0, 1, False), 'max_distance': (.15, 0, 1, False),
-                      'padding': (0, 0, 1, False), 'size': (224, 16, 2048, True)}
+            ranges = {'iou': (.7, 0, 1, False), 'max_missed': (8, 0, 300, True), 'iou_threshold': (.1, 0, 1, False),
+                      'max_distance': (.15, 0, 1, False), 'padding': (0, 0, 1, False), 'size': (224, 16, 2048, True)}
             for name, (default, low, high, integer) in ranges.items():
                 if name in values:
                     number(values, name, default, low, high, integer=integer)
-            if 'roi' in values:
-                detection_roi(values)
-        else:
-            if 'roi' in values:
-                detection_roi(values)
-            for name, value in values.items():
-                if _line(value):
-                    coordinates = [value[axis] for axis in ('x1', 'y1', 'x2', 'y2')]
-                    if any(isinstance(item, bool) or not isinstance(item, (int, float)) or not 0 <= item <= 1
-                           for item in coordinates):
-                        raise ToolError(f'{name} 的端點必須是 0–1 的正規化座標。')
-                    if coordinates[:2] == coordinates[2:]:
-                        raise ToolError(f'{name} 的線段不能為零長度。')
     except ValueError as exc:
         raise ToolError(f'參數不正確：{clean_error(exc, 120)}') from exc
     json.dumps(params, allow_nan=False)
@@ -254,7 +254,8 @@ def _recipe_schema(schema: dict) -> dict:
         node['properties'].pop(name, None)
     node['required'] = [name for name in node.get('required', []) if name in node['properties']]
     data = node['properties']['data']['properties']
-    notes = {'version_id': 'v#（優先）', 'artifact_id': 'a#', 'definition_id': '自訂節點 id'}
+    notes = {'version_id': 'v#（優先）', 'artifact_id': 'a#', 'definition_id': '自訂節點 id',
+             'params': '通常省略；檢測區域、計數線、門檻、信心與自訂節點參數都不填，交給對方設定'}
     for name, note in notes.items():
         if name in data:
             data[name]['description'] = note
@@ -275,6 +276,7 @@ def apply_recipe(ctx: ToolContext, args: PipelineRecipeArgs):
     recipe = args.recipe.model_copy(deep=True)
     for node in recipe.nodes:
         data = node.data
+        check_params(data.kind, data.params)
         if data.version_id:
             data.version_id = ctx.resolve('version', data.version_id)
         if data.artifact_id:
@@ -319,7 +321,7 @@ def add_node(ctx: ToolContext, args: AddNodeArgs):
         # `definition` carries the resolved real id (cn# aliases exist only here).
         command.update(definition=definition['id'], definition_id=definition['id'],
                        definition_version=definition['version'], label=definition.get('name'),
-                       params=check_params(None, args.params, definition))
+                       params=check_params('custom_logic', args.params))
     else:
         if args.definition:
             raise ToolError('只有自訂節點可以指定節點定義。', hint='只有 kind=custom_logic 可以填 definition。')
@@ -388,16 +390,14 @@ def _params_text(params: dict) -> str:
 
 
 @tool('pipeline.set_params', title='調整應用參數', domain='pipeline', risk='R1', executor='client', args=ParamsArgs,
-      page='flow.application', description='修改應用節點參數（ROI、計數線、門檻等）。',
+      page='flow.application',
+      description='修改應用節點的技術參數（追蹤、裁切邊距等）；檢測區域、計數線、門檻與信心交棒 pipeline.configure。',
       describe=lambda args: f'調整 {args.node}：{_params_text(args.params)}')
 def set_params(ctx: ToolContext, args: ParamsArgs):
     node = check_node(args.node)
     if not args.params:
         raise ToolError('沒有提供要修改的參數。', hint='在 params 提供至少一個要修改的鍵（null＝恢復預設）。')
-    kind = node_kind(ctx, node)
-    # Custom node schemas live in the browser draft; generic ROI/line checks still apply.
-    params = check_params(kind if kind != 'custom_logic' else None, args.params)
-    return {'node': node, 'params': params}
+    return {'node': node, 'params': check_params(node_kind(ctx, node), args.params)}
 
 
 class ModelArgs(Args):
@@ -462,7 +462,7 @@ class DraftArgs(Args):
 
 
 @tool('custom_node.draft', title='自訂節點助手', domain='pipeline', risk='R2', executor='client', args=DraftArgs,
-      page='flow.application', anchor=lambda args: 'pipeline.create-custom',
+      page='flow.application', anchor=lambda args: 'pipeline.create-custom', timeout=180,
       description='開啟自訂節點編輯器，依需求產生新節點並在沙箱執行產生的程式測試（另一次 Gemini 呼叫，token 計入本次任務；不保存）。',
       describe=lambda args: f'請自訂節點助手建立：{short(args.request, 28)}（另一次 Gemini 呼叫）')
 def draft(ctx: ToolContext, args: DraftArgs):

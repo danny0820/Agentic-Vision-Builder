@@ -19,6 +19,7 @@ import {
   type Connection,
   type Edge,
   type EdgeProps,
+  type FitViewOptions,
   type NodeProps,
 } from '@xyflow/react';
 import {
@@ -142,6 +143,9 @@ type LiveCanvas = {
   editorKey: number;
   editorAgentPrompt: string;
   editingDefinition: CustomDefinition | undefined;
+  // You have 開啟節點操作 open (J.A.R.V.I.S. never opens it): its unapplied
+  // edits live in the dialog, which unmounts when the selection changes.
+  nodeDialog: boolean;
 };
 
 const PIPELINE_COMMANDS = [
@@ -173,6 +177,7 @@ type PipelineActions = {
   ) => Promise<AgentCommandResult>;
   loadRequested: (id: string) => void;
   prepareSave: (prefill: Record<string, string>) => Promise<string>;
+  prepareConfigure: (prefill: Record<string, string>) => Promise<string | null>;
   prepareCustom: (anchor: 'custom.test' | 'custom.save') => Promise<string>;
   view: () => Record<string, unknown> | null;
 };
@@ -194,14 +199,27 @@ type AppliedPlan = {
 const REVEAL_STEP_MS = 190;
 const REMOVE_FADE_MS = 420;
 const CAMERA_MS = 380;
-// Client commands must answer within the run's 45 s window.
-const DRAFT_WAIT_MS = 25000;
+// custom_node.draft must answer within its 180 s tool timeout (175 s on the
+// page); a longer generation is awaited by sending the same request again.
+const DRAFT_WAIT_MS = 165000;
 const NOT_READY: AgentCommandResult = {
   ok: false,
   error: '應用畫布尚未就緒，請稍候再試。',
 };
 const DIRTY_BLOCK =
   '應用畫布有未保存的修改，這個操作會覆蓋它們；請先交接「保存應用版本」（pipeline.save），保存後再操作。';
+// Same wording as the model flow's node dialog.
+const EDITING_DIALOG = '你正在編輯節點設定，請先套用或關閉視窗後再繼續。';
+const INTERRUPTED = '步驟已中斷，應用畫布沒有修改。';
+// Framing after content replaces the draft: Agent steps cap the zoom so a
+// small graph stays readable; 復原 frames as before J.A.R.V.I.S.
+const AGENT_FIT: FitViewOptions = { padding: 0.2, maxZoom: 1.2 };
+const UNDO_FIT: FitViewOptions = { padding: 0.2 };
+// The first node you add to an empty canvas is shown at natural size, so the
+// palette's next nodes (a three-column grid beside it) still land on screen.
+const FIRST_NODE_FIT: FitViewOptions = { maxZoom: 1 };
+// A parameter highlight lasts as long as the node's diff badge.
+const PARAM_FLASH_MS = 6000;
 const AGENT_BADGES: Record<AgentChange['kind'], string> = {
   added: '新增',
   changed: '已修改',
@@ -314,11 +332,26 @@ const texts = (value: unknown) =>
         .slice(0, 8)
     : [];
 
+function dialogBlocked(state: LiveCanvas) {
+  return state.nodeDialog ? EDITING_DIALOG : null;
+}
+
 function editBlocked(state: LiveCanvas) {
   if (state.disabled)
     return '目前有工作執行中，應用畫布暫時鎖定；等工作結束後再修改。';
   if (state.busy) return '應用畫布正在保存、載入或試跑，請稍候再試。';
-  return null;
+  return dialogBlocked(state);
+}
+
+// Checked again right before a step changes the canvas or the selection:
+// while the cursor travelled you may have paused the run or opened a node
+// dialog.
+function lateBlocked(
+  state: LiveCanvas,
+  ctx: AgentCommandContext,
+  check: (state: LiveCanvas) => string | null = editBlocked,
+) {
+  return ctx.signal.aborted ? INTERRUPTED : check(state);
 }
 
 function graphFacts(state: LiveCanvas) {
@@ -668,6 +701,8 @@ function PipelineCanvas({
   const [agentFlash, setAgentFlash] = useState<
     (ParameterFlash & { nodeId: string }) | null
   >(null);
+  // The node whose 開啟節點操作 dialog you have open.
+  const [dialogNodeId, setDialogNodeId] = useState<string | null>(null);
   const [showValidation, setShowValidation] = useState(false);
   const selected = nodes.find((node) => node.id === selectedId);
   const definition = definitions.find(
@@ -683,30 +718,45 @@ function PipelineCanvas({
     agentUndo.applied ===
       applicationContext({ project_id: project.id, name, nodes, edges });
   const handledEditRequest = useRef<number | null>(null);
-  const pendingFit = useRef(false);
+  const pendingFit = useRef<FitViewOptions | null>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const inspectorRef = useRef<HTMLElement>(null);
   const editorHandle = useRef<CustomNodeEditorHandle>(null);
   const live = useRef<LiveCanvas | null>(null);
   const actions = useRef<PipelineActions | null>(null);
+  // The Agent's latest generation; its outcome stays for a repeated request.
   const draftRun = useRef<{
     request: string;
+    session: number;
     promise: Promise<CustomNodeDraftOutcome>;
+    outcome?: CustomNodeDraftOutcome;
+    metered?: boolean;
   } | null>(null);
-  const { fitView, fitBounds, getViewport } = useReactFlow();
+  const { fitView, fitBounds, getViewport, getInternalNode, setViewport } =
+    useReactFlow();
   const store = useStoreApi<PipelineNode>();
   const nodesInitialized = useNodesInitialized();
 
-  // Content that replaces the draft (load, Agent plan, undo) asks for a fit;
-  // the canvas has no fit-on-init, which would zoom onto a first lone node.
+  // Content that replaces the draft (Agent steps, 復原) asks for a fit. The
+  // first content after a page load is framed by React Flow (fitView), like
+  // the first node you add to an empty canvas (addNode); your own loads keep
+  // the camera, as before J.A.R.V.I.S.
   useEffect(() => {
     if (!active || !nodesInitialized || !pendingFit.current) return;
     const frame = requestAnimationFrame(() => {
-      pendingFit.current = false;
-      void fitView({ padding: 0.2, maxZoom: 1.2 });
+      const options = pendingFit.current;
+      pendingFit.current = null;
+      if (options) void fitView(options);
     });
     return () => cancelAnimationFrame(frame);
   }, [active, nodesInitialized, nodes, fitView]);
+
+  // An Agent parameter highlight fades with the node's diff badge.
+  useEffect(() => {
+    if (!agentFlash) return;
+    const timer = setTimeout(() => setAgentFlash(null), PARAM_FLASH_MS);
+    return () => clearTimeout(timer);
+  }, [agentFlash]);
 
   useEffect(() => {
     if (!active) return;
@@ -916,11 +966,12 @@ function PipelineCanvas({
   }
 
   function addNode(kind: PipelineKind, custom?: CustomDefinition) {
+    const existing = live.current?.nodes ?? nodes;
     const node = buildNode(
       kind,
       custom,
       crypto.randomUUID(),
-      freePipelinePosition(live.current?.nodes ?? nodes),
+      freePipelinePosition(existing),
     );
     commitGraph({
       nodes: (current) => [
@@ -930,7 +981,65 @@ function PipelineCanvas({
     });
     setSelectedId(node.id);
     if (live.current) live.current.selectedId = node.id;
+    // The first node of an empty canvas is framed as after a page load (React
+    // Flow's queued fit, run once it is measured); later ones move the camera
+    // only when they land off-screen.
+    if (existing.length) void revealNode(node.id);
+    else
+      store.setState({ fitViewQueued: true, fitViewOptions: FIRST_NODE_FIT });
     return node;
+  }
+
+  // Pans just far enough to show a node you added by hand, zooming out only
+  // when it is larger than the canvas; a node you can see keeps the camera.
+  async function revealNode(id: string) {
+    const node = await waitUntil(() => {
+      const internal = getInternalNode(id);
+      return internal?.measured.width && internal.measured.height
+        ? internal
+        : null;
+    }, 600);
+    if (!node || !canvasVisible()) return;
+    const { width, height, minZoom } = store.getState();
+    const { x, y, zoom } = getViewport();
+    const { x: left, y: top } = node.internals.positionAbsolute;
+    const nodeWidth = node.measured.width ?? 0;
+    const nodeHeight = node.measured.height ?? 0;
+    if (
+      left * zoom + x >= 0 &&
+      top * zoom + y >= 0 &&
+      (left + nodeWidth) * zoom + x <= width &&
+      (top + nodeHeight) * zoom + y <= height
+    )
+      return;
+    const margin = 16;
+    const scale = Math.max(
+      minZoom,
+      Math.min(
+        zoom,
+        (width - 2 * margin) / nodeWidth,
+        (height - 2 * margin) / nodeHeight,
+      ),
+    );
+    // Zoom around the canvas centre, then take the shortest pan.
+    const shift = (start: number, size: number, extent: number) =>
+      start < margin
+        ? margin - start
+        : start + size > extent - margin
+          ? extent - margin - start - size
+          : 0;
+    let nextX = width / 2 - ((width / 2 - x) / zoom) * scale;
+    let nextY = height / 2 - ((height / 2 - y) / zoom) * scale;
+    nextX += shift(left * scale + nextX, nodeWidth * scale, width);
+    nextY += shift(top * scale + nextY, nodeHeight * scale, height);
+    // Linear, so a pan never dips the zoom mid-way (d3's default does).
+    void setViewport(
+      { x: nextX, y: nextY, zoom: scale },
+      {
+        duration: prefersReducedMotion() ? 0 : CAMERA_MS,
+        interpolate: 'linear',
+      },
+    );
   }
 
   function patchSelected(patch: Partial<PipelineNode['data']>) {
@@ -980,9 +1089,11 @@ function PipelineCanvas({
   }
 
   // Loads a saved pipeline into the canvas. Callers decide whether unsaved
-  // changes may be replaced (the person confirms; Agent steps refuse).
+  // changes may be replaced (the person confirms; Agent steps refuse). Only
+  // an Agent load frames the graph (`frame`); yours keeps the camera.
   async function loadPipeline(
     id: string,
+    frame = false,
   ): Promise<{ pipeline: Pipeline } | { error: string }> {
     setBusy('load');
     setError('');
@@ -1013,7 +1124,10 @@ function PipelineCanvas({
           dirty: false,
           selectedId: null,
         });
-      pendingFit.current = true;
+      // Loaded nodes keep their saved ids: marks of the replaced draft would
+      // land on them (a node J.A.R.V.I.S. removed would come back faded).
+      useAgentUi.getState().clearChanges('pipeline');
+      if (frame) pendingFit.current = AGENT_FIT;
       setNotice(
         `已載入「${saved.name}」v${saved.version}。修改後可另存新版本。`,
       );
@@ -1118,7 +1232,7 @@ function PipelineCanvas({
       setSelectedPipelineId(saved.id);
       setDirty(false);
       setNotice(
-        `已保存「${saved.name}」v${saved.version}，可到 Real-time 載入。`,
+        `已保存「${saved.name}」v${saved.version}，可到「影片與即時檢測」載入。`,
       );
       // The person saved: an Agent step waiting for this handoff continues.
       notifyAgentHandoff('pipeline.save', {
@@ -1202,8 +1316,9 @@ function PipelineCanvas({
         '目前應用畫布有未保存的修改。要建立空白流程並取代草稿嗎？',
       )
     )
-      return;
+      return false;
     resetCanvas('我的檢測流程');
+    return true;
   }
 
   function undoAgentEdits() {
@@ -1216,7 +1331,7 @@ function PipelineCanvas({
     setDirty(true);
     setPreview(null);
     setAgentFlash(null);
-    pendingFit.current = true;
+    pendingFit.current = UNDO_FIT;
     setAgentUndo(null);
     useAgentUi.getState().clearChanges('pipeline');
     setNotice('已復原 J.A.R.V.I.S. 的修改，請檢查後再保存流程版本。');
@@ -1256,6 +1371,16 @@ function PipelineCanvas({
     );
   }
 
+  // React Flow frames the first nodes of the empty canvas once (fitView, as
+  // before J.A.R.V.I.S.; addNode queues the same fit for your first node). A
+  // step that puts nodes on the canvas frames them itself, so it cancels that
+  // pending first fit (never a fit it asked for).
+  function takeCamera() {
+    const { fitViewQueued, fitViewResolver } = store.getState();
+    if (fitViewQueued && !fitViewResolver)
+      store.setState({ fitViewQueued: false });
+  }
+
   async function moveCamera(bounds: {
     x: number;
     y: number;
@@ -1276,7 +1401,7 @@ function PipelineCanvas({
     const element = canvasRef.current;
     if (!state || !element) return;
     if (!canvasVisible()) {
-      pendingFit.current = true;
+      pendingFit.current = AGENT_FIT;
       return;
     }
     const targets = pipelineBounds(
@@ -1512,6 +1637,9 @@ function PipelineCanvas({
       };
     // Right after navigation React Flow may still be measuring its pane.
     if (state.active) await waitUntil(() => canvasVisible(), 600);
+    const late = lateBlocked(state, ctx);
+    if (late) return { ok: false, error: late };
+    takeCamera();
     const animate = canvasVisible() && !prefersReducedMotion();
     const before = draftOf(state);
     const replaced = state.nodes.length;
@@ -1576,7 +1704,7 @@ function PipelineCanvas({
     // Always leave the complete plan, with its undo point, even when the step
     // was interrupted: half a graph is harder to understand than a draft.
     reveal(plan.nodes);
-    if (!animate) pendingFit.current = true;
+    if (!animate) pendingFit.current = AGENT_FIT;
     rememberAgentEdit(before);
     const found = validatePipeline(state.nodes, state.edges);
     setShowValidation(!plan.ready || found.length > 0);
@@ -1677,6 +1805,9 @@ function PipelineCanvas({
         : `pipeline.palette.${kind}`,
       owner,
     );
+    const late = lateBlocked(state, ctx);
+    if (late) return { ok: false, error: late };
+    takeCamera();
     const id = crypto.randomUUID();
     const next = downstream
       ? state.nodes.find((node) => node.id === downstream.target)
@@ -1778,6 +1909,11 @@ function PipelineCanvas({
       // Interrupted before anything changed: undo the "leaving" look.
       mark(ctx, target.id, 'targeted', '未移除');
       return { ok: false, error: '步驟已中斷，節點沒有移除。' };
+    }
+    const late = lateBlocked(state, ctx);
+    if (late) {
+      mark(ctx, target.id, 'targeted', '未移除');
+      return { ok: false, error: late };
     }
     // Keep the chain intact when a middle node goes (A → X → B ⇒ A → B).
     const bridge =
@@ -1891,6 +2027,8 @@ function PipelineCanvas({
     });
     await ensureInView([source.id, target.id]);
     await focusOn(ctx, `pnode:${source.id}`, pipelineNodeTitle(source));
+    const late = lateBlocked(state, ctx);
+    if (late) return { ok: false, error: late };
     const edge: Edge = {
       id: crypto.randomUUID(),
       source: source.id,
@@ -1942,6 +2080,8 @@ function PipelineCanvas({
     mark(ctx, `edge:${edge.id}`, 'removed');
     if (!(await beat(ctx, REMOVE_FADE_MS)))
       return { ok: false, error: '步驟已中斷，連線沒有中斷。' };
+    const late = lateBlocked(state, ctx);
+    if (late) return { ok: false, error: late };
     const before = draftOf(state);
     commitGraph({
       edges: (list) => list.filter((item) => item.id !== edge.id),
@@ -1984,6 +2124,8 @@ function PipelineCanvas({
     // Show where the change happens: select the node so its settings open.
     await ensureInView([target.id]);
     await focusOn(ctx, `pnode:${target.id}`, title);
+    const late = lateBlocked(state, ctx);
+    if (late) return { ok: false, error: late };
     selectNode(target.id);
     const merge = (params: JsonObject) => {
       const merged = { ...params };
@@ -2076,9 +2218,13 @@ function PipelineCanvas({
     const { binding } = found;
     await ensureInView([target.id]);
     await focusOn(ctx, `pnode:${target.id}`, title);
+    const late = lateBlocked(state, ctx);
+    if (late) return { ok: false, error: late };
     selectNode(target.id);
     await inspectorShows(target.id);
     await focusOn(ctx, 'pipeline.model-select', binding.name);
+    const later = lateBlocked(state, ctx);
+    if (later) return { ok: false, error: later };
     const current = state.nodes.find((node) => node.id === target.id);
     const droppedThresholds =
       Boolean(binding.versionId) &&
@@ -2140,7 +2286,10 @@ function PipelineCanvas({
     if (!(await beat(ctx, 260)))
       return { ok: false, error: '步驟已中斷，沒有載入流程。' };
     await focusOn(ctx, 'pipeline.load', `載入「${target.name}」`);
-    const outcome = await loadPipeline(target.id);
+    const late = lateBlocked(state, ctx);
+    if (late) return { ok: false, error: late };
+    takeCamera();
+    const outcome = await loadPipeline(target.id, true);
     if ('error' in outcome) return { ok: false, error: outcome.error };
     return {
       ok: true,
@@ -2165,6 +2314,8 @@ function PipelineCanvas({
     if (state.dirty) return { ok: false, error: DIRTY_BLOCK };
     const nextName = text(args.name, 160) || '我的檢測流程';
     await focusOn(ctx, 'pipeline.new', '新增空白流程');
+    const late = lateBlocked(state, ctx);
+    if (late) return { ok: false, error: late };
     resetCanvas(nextName);
     return {
       ok: true,
@@ -2191,6 +2342,15 @@ function PipelineCanvas({
       mark(ctx, node.id, 'targeted', problem);
     if (!found.length)
       setNotice('J.A.R.V.I.S. 檢查完成：流程已連接完整，可以保存流程版本。');
+    // Where to look, where to count and what passes are yours to set: each
+    // of these nodes is handed to you before the save.
+    const yours: PipelineNode[] = [];
+    for (const node of state.nodes) {
+      const kind = node.data.kind;
+      if (kind !== 'detection_roi' && kind !== 'custom_logic') continue;
+      const keys = Object.keys(await fieldsFor(node));
+      if (keys.some((key) => key !== 'line_id')) yours.push(node);
+    }
     // The run points at the issue list (or the canvas) after this returns.
     const anchor = await awaitAnchor(
       found.length ? 'pipeline.validate-issues' : 'pipeline.canvas',
@@ -2199,11 +2359,21 @@ function PipelineCanvas({
       ok: true,
       summary: found.length
         ? `檢查發現 ${found.length} 個待修正問題`
-        : '流程檢查通過，可以保存',
+        : yours.length
+          ? `流程檢查通過，保存前請你設定 ${yours.length} 個節點`
+          : '流程檢查通過，可以保存',
       data: {
         ready: found.length === 0,
         chain: pipelineChainText(state.nodes, state.edges),
         ...(found.length ? { issues: found.slice(0, 8) } : {}),
+        ...(!found.length && yours.length
+          ? {
+              set_by_you: yours.map((node) =>
+                pipelineNodeRef(state.nodes, node),
+              ),
+              next: '每個 set_by_you 節點各交棒一次 pipeline.configure（prefill.node），可同一回合依序送出；之後交棒 pipeline.save',
+            }
+          : {}),
         ...(flagged.length
           ? {
               nodes: Object.fromEntries(
@@ -2227,11 +2397,16 @@ function PipelineCanvas({
   ): Promise<AgentCommandResult> {
     const state = live.current;
     if (!state) return NOT_READY;
+    // Selecting another node would unmount your open dialog.
+    const blocked = dialogBlocked(state);
+    if (blocked) return { ok: false, error: blocked };
     const resolved = resolvePipelineNode(state.nodes, args.node);
     if ('error' in resolved) return { ok: false, error: resolved.error };
     const target = resolved.node;
     const title = pipelineNodeTitle(target);
     await ensureInView([target.id]);
+    const late = lateBlocked(state, ctx, dialogBlocked);
+    if (late) return { ok: false, error: late };
     selectNode(target.id);
     mark(ctx, target.id, 'targeted', '檢視');
     const fields = await fieldsFor(target);
@@ -2273,14 +2448,21 @@ function PipelineCanvas({
     const editor = state.showEditor ? editorHandle.current : null;
     const editorState = editor?.getState();
     let pending: Promise<CustomNodeDraftOutcome>;
-    // A re-sent step waits for the generation it already started.
-    const inflight = draftRun.current;
+    // The same request again waits for the generation it already started, or
+    // gets the result it reached meanwhile while that draft is still shown.
+    const previous = draftRun.current;
+    const same =
+      !!previous &&
+      previous.request === request &&
+      editor?.session === previous.session;
+    let current = previous;
     if (
-      inflight &&
-      inflight.request === request &&
-      editorState?.busy === 'agent'
+      same &&
+      (editorState?.busy === 'agent' ||
+        (!editorState?.busy &&
+          previous.outcome?.status === editorState?.status))
     )
-      pending = inflight.promise;
+      pending = previous.promise;
     else {
       if (editorState?.busy)
         return {
@@ -2302,6 +2484,8 @@ function PipelineCanvas({
       let handle = reuse ? editor : null;
       if (!handle) {
         await focusOn(ctx, 'pipeline.create-custom', '新增自訂節點');
+        const late = lateBlocked(state, ctx);
+        if (late) return { ok: false, error: late };
         const session = state.editorKey + 1;
         openEditor(undefined, undefined, request);
         handle = await waitUntil(() => {
@@ -2314,10 +2498,20 @@ function PipelineCanvas({
       await nextFrame();
       await focusOn(ctx, 'custom.generate', '產生並測試節點');
       const started = handle.generate(request);
-      draftRun.current = { request, promise: started };
-      void started.finally(() => {
-        if (draftRun.current?.promise === started) draftRun.current = null;
-      });
+      const run: NonNullable<typeof draftRun.current> = {
+        request,
+        session: handle.session,
+        promise: started,
+      };
+      draftRun.current = current = run;
+      void started.then(
+        (outcome) => {
+          run.outcome = outcome;
+        },
+        () => {
+          if (draftRun.current === run) draftRun.current = null;
+        },
+      );
       pending = started;
     }
     const outcome = await raceStep(pending, DRAFT_WAIT_MS, ctx.signal);
@@ -2329,11 +2523,16 @@ function PipelineCanvas({
     if (outcome === 'timeout')
       return {
         ok: true,
-        summary: '自訂節點仍在產生與測試，完成後請你檢查並保存',
-        data: { status: 'generating' },
+        summary: '自訂節點仍在產生與測試，J.A.R.V.I.S. 會等它完成',
+        data: {
+          status: 'generating',
+          next: '用相同 request 再呼叫 custom_node.draft 等待結果；passed 之前不要交棒 custom_node.test／custom_node.save',
+        },
         anchor: 'custom.generate',
       };
-    const usage = generatorUsage(outcome);
+    // Generator tokens are metered once, by the first result that carries them.
+    const usage = current?.metered ? {} : generatorUsage(outcome);
+    if (current) current.metered = true;
     if (outcome.status === 'failed')
       return {
         ok: false,
@@ -2392,16 +2591,48 @@ function PipelineCanvas({
     const state = live.current;
     const proposed = text(prefill.name, 160);
     if (state && proposed && proposed !== state.name) {
+      // The suggested name is J.A.R.V.I.S.'s edit too: 復原 keeps covering
+      // the draft (and restores its name) after the rename.
+      const before = draftOf(state);
       setName(proposed);
       setDirty(true);
       state.name = proposed;
       state.dirty = true;
+      rememberAgentEdit(before);
     }
     // Problems show up front, before the person presses save.
     setShowValidation(true);
     await nextFrame();
     revealAnchor('pipeline.save');
     return 'pipeline.save';
+  }
+
+  // You set the node's region, line or thresholds yourself: its settings are
+  // shown and the first one is pointed at.
+  async function prepareConfigure(prefill: Record<string, string>) {
+    const state = live.current;
+    const resolved = state
+      ? resolvePipelineNode(state.nodes, prefill.node)
+      : null;
+    if (!resolved || 'error' in resolved) return null;
+    await ensureInView([resolved.node.id]);
+    selectNode(resolved.node.id);
+    await nextFrame();
+    // Pictures and many fields open in 開啟節點操作; the rest sit in the panel.
+    const anchor = await waitUntil(
+      () =>
+        document.querySelector(
+          '[data-agent-anchor="pipeline.node-dialog.open"]',
+        )
+          ? 'pipeline.node-dialog.open'
+          : document
+              .querySelector('[data-agent-anchor^="pipeline.param."]')
+              ?.getAttribute('data-agent-anchor'),
+      1500,
+    );
+    const target = anchor ?? `pnode:${resolved.node.id}`;
+    revealAnchor(target);
+    return target;
   }
 
   async function prepareCustom(anchor: 'custom.test' | 'custom.save') {
@@ -2431,12 +2662,19 @@ function PipelineCanvas({
     const editor = state.showEditor
       ? editorHandle.current?.getState()
       : undefined;
+    // The node you are editing in 開啟節點操作 (its dialog's node is selected).
+    const editing = state.nodeDialog
+      ? state.nodes.find((node) => node.id === state.selectedId)
+      : undefined;
     return {
       name: state.name,
       dirty: state.dirty,
       saved: Boolean(state.loadedId),
       nodes: state.nodes.map((node) => describeNode(state, node)),
       ...graphFacts(state),
+      ...(editing
+        ? { editing_node: pipelineNodeRef(state.nodes, editing) }
+        : {}),
       ...(editor
         ? {
             custom_editor: {
@@ -2469,6 +2707,7 @@ function PipelineCanvas({
       editorKey,
       editorAgentPrompt,
       editingDefinition,
+      nodeDialog: dialogNodeId !== null,
     };
     if (live.current) Object.assign(live.current, snapshot);
     else live.current = snapshot;
@@ -2476,6 +2715,7 @@ function PipelineCanvas({
       run: runCommand,
       loadRequested: (id) => void load(id),
       prepareSave,
+      prepareConfigure,
       prepareCustom,
       view: viewFacts,
     };
@@ -2496,6 +2736,9 @@ function PipelineCanvas({
       registerHandoffPreparer('pipeline.save', (prefill) =>
         actions.current ? actions.current.prepareSave(prefill) : null,
       ),
+      registerHandoffPreparer('pipeline.configure', (prefill) =>
+        actions.current ? actions.current.prepareConfigure(prefill) : null,
+      ),
       registerHandoffPreparer('custom_node.test', () =>
         actions.current ? actions.current.prepareCustom('custom.test') : null,
       ),
@@ -2506,10 +2749,26 @@ function PipelineCanvas({
     return () => unregister.forEach((off) => off());
   }, []);
 
-  const fields =
+  const schemaFields =
     definition?.params_schema.properties ??
     pipelineBuiltinSchemas[selected?.data.kind ?? 'input'] ??
     {};
+  // Unset, a bound version's own calibrated confidence applies (the node may
+  // only tighten it): show that value instead of the generic default.
+  const versionConfidence = selected?.data.version_id
+    ? versions.find((item) => item.id === selected.data.version_id)?.rules
+        ?.confidence
+    : undefined;
+  const fields =
+    schemaFields.confidence && typeof versionConfidence === 'number'
+      ? {
+          ...schemaFields,
+          confidence: {
+            ...schemaFields.confidence,
+            default: versionConfidence,
+          },
+        }
+      : schemaFields;
   const classificationRules =
     selected?.data.kind === 'custom_logic' &&
     fields.routes?.type === 'object' &&
@@ -2539,6 +2798,12 @@ function PipelineCanvas({
   const upstreamRoi = selected
     ? upstreamDetectionRoi(nodes, edges, selected.id)
     : undefined;
+  // The dialog unmounts with its node (another selection, a new draft).
+  const dialogNode = selected && complexSettings ? selected.id : null;
+  if (dialogNodeId !== null && dialogNodeId !== dialogNode)
+    setDialogNodeId(null);
+  // Leaving the node ends its highlight, so coming back never replays it.
+  if (agentFlash && agentFlash.nodeId !== selected?.id) setAgentFlash(null);
   const selectedFlash =
     agentFlash && agentFlash.nodeId === selected?.id ? agentFlash : null;
 
@@ -2579,10 +2844,16 @@ function PipelineCanvas({
             <select
               value={selectedPipelineId}
               disabled={locked}
-              onChange={(event) => setSelectedPipelineId(event.target.value)}
+              onChange={(event) => {
+                if (event.target.value === '__new__') {
+                  if (!newBlankPipeline())
+                    event.currentTarget.value = selectedPipelineId;
+                } else setSelectedPipelineId(event.target.value);
+              }}
               data-agent-anchor="pipeline.select"
             >
               <option value="">選擇流程版本</option>
+              <option value="__new__">新增空白流程</option>
               {pipelines.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.name} · v{item.version}
@@ -2655,7 +2926,6 @@ function PipelineCanvas({
           {error}
         </p>
       )}
-      {notice && <output className="cf-success">{notice}</output>}
       {showValidation && issues.length > 0 && (
         <div
           className="cf-error"
@@ -2782,6 +3052,7 @@ function PipelineCanvas({
             nodesConnectable={!locked}
             edgesReconnectable={false}
             deleteKeyCode={locked ? null : ['Backspace', 'Delete']}
+            fitView
             minZoom={0.2}
             maxZoom={1.6}
             defaultEdgeOptions={defaultEdgeOptions}
@@ -2795,6 +3066,15 @@ function PipelineCanvas({
               <strong>開始建立你的流程</strong>
             </div>
           )}
+          {/* Floats over the canvas so the graph never shifts when a notice
+              comes or goes; the live region stays mounted to announce each. */}
+          <output className="cf-canvas-notice" aria-live="polite">
+            {notice && (
+              <span key={notice} className="cf-success">
+                {notice}
+              </span>
+            )}
+          </output>
         </div>
         <aside
           ref={inspectorRef}
@@ -2860,13 +3140,22 @@ function PipelineCanvas({
                         <optgroup label="已保存版本（建議）">
                           {versions
                             .filter((v) => v.method === selected.data.kind)
-                            .map((v) => (
+                            // Names published twice before they had to be
+                            // unique add the id prefix 管理版本 shows.
+                            .map((v, _index, same) => (
                               <option
                                 key={v.id}
                                 value={`version:${v.id}`}
                                 disabled={!v.valid}
                               >
                                 {v.name}
+                                {same.some(
+                                  (other) =>
+                                    other.id !== v.id &&
+                                    other.name.trim() === v.name.trim(),
+                                )
+                                  ? ` · ${v.id.slice(0, 8)}`
+                                  : ''}
                                 {!v.valid ? '（不可用）' : ''}
                               </option>
                             ))}
@@ -2919,6 +3208,13 @@ function PipelineCanvas({
                       onApply={(params, selectedImageId) => {
                         patchSelected({ params });
                         setImageId(selectedImageId);
+                        notifyAgentHandoff('pipeline.configure', {
+                          node: selected.id,
+                        });
+                      }}
+                      onOpenChange={(open) => {
+                        setDialogNodeId(open ? selected.id : null);
+                        if (live.current) live.current.nodeDialog = open;
                       }}
                     />
                   ) : (

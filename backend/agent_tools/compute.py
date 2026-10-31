@@ -135,7 +135,9 @@ def inference_run(ctx: ToolContext, args: InferenceArgs):
         data['skipped'] = skipped
     if missing:
         data['missing_files'] = missing
-    return ToolResult(summary=f'開始用 {args.version} 檢測 {len(ids)} 張圖片', data=data)
+    # The page follows the job on the inspection flow; nested ui values are never chips or model input.
+    return ToolResult(summary=f'開始用 {args.version} 檢測 {len(ids)} 張圖片', data=data,
+                      ui={'follow': {'kind': 'job', 'id': job['id']}})
 
 
 # ---------------------------------------------------------------------------
@@ -160,8 +162,10 @@ def test_video(ctx: ToolContext, args: VideoArgs):
     except HTTPException as exc:
         raise _start_failed(ctx, exc) from exc
     ctx.work().append({'kind': 'session', 'id': session['id']})
+    # Like a job: the page shows the session on the video page while you follow the run.
     return ToolResult(summary=f'開始用 {args.pipeline} 測試影片 {args.video}',
-                      data={'session': ref(ctx, 'session', session['id'])})
+                      data={'session': ref(ctx, 'session', session['id'])},
+                      ui={'follow': {'kind': 'session', 'id': session['id']}})
 
 
 class SessionArgs(Args):

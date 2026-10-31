@@ -14,7 +14,7 @@ import {
 } from '@/lib/agent-run';
 
 export type AgentChange = {
-  scope: 'flow' | 'pipeline' | 'label';
+  scope: 'flow' | 'pipeline';
   id: string;
   kind: 'added' | 'changed' | 'removed' | 'targeted';
   label?: string;
@@ -95,7 +95,11 @@ export function waitForAgentCommand(name: string, timeoutMs = 4000) {
 // ---------------------------------------------------------------------------
 // Navigation
 
-type Navigator = (page: AgentPage) => Promise<void> | void;
+// Resolves with the reason when the page refuses to leave (your open node
+// dialog would stay over the other page); nothing changed then.
+type Navigator = (
+  page: AgentPage,
+) => Promise<string | undefined | void> | string | undefined | void;
 let navigator: Navigator | null = null;
 
 export function registerAgentNavigator(fn: Navigator) {
@@ -106,8 +110,8 @@ export function registerAgentNavigator(fn: Navigator) {
 }
 
 export async function navigateAgent(page: AgentPage) {
-  if (page === 'any' || !navigator) return;
-  await navigator(page);
+  if (page === 'any' || !navigator) return undefined;
+  return (await navigator(page)) || undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -185,6 +189,11 @@ export const HANDOFF_TARGETS: Record<HandoffTarget, HandoffSpec> = {
     anchor: 'calibration.save',
     label: '保存校準設定',
   },
+  'calibration.adjust': {
+    page: 'flow.models',
+    anchor: 'calibration.threshold',
+    label: '調整判定門檻',
+  },
   'version.publish': {
     page: 'flow.models',
     anchor: 'publish.save',
@@ -199,6 +208,16 @@ export const HANDOFF_TARGETS: Record<HandoffTarget, HandoffSpec> = {
     page: 'flow.models',
     anchor: 'images.upload',
     label: '上傳圖片',
+  },
+  'flow.region': {
+    page: 'flow.models',
+    anchor: 'node-dialog.save',
+    label: '框選檢查範圍',
+  },
+  'pipeline.configure': {
+    page: 'flow.application',
+    anchor: 'pipeline.node-dialog.open',
+    label: '設定節點參數',
   },
   'pipeline.save': {
     page: 'flow.application',
@@ -234,9 +253,11 @@ export const HANDOFF_TARGETS: Record<HandoffTarget, HandoffSpec> = {
 };
 
 // A preparer reveals the target (select a node, open a section, prefill a
-// field) and may return a more specific anchor than the default one.
+// field) and may return a more specific anchor than the default one. It
+// stops changing the page once `live` turns false (paused or stopped).
 type HandoffPreparer = (
   prefill: Record<string, string>,
+  live: () => boolean,
 ) => Promise<string | null | void> | string | null | void;
 const preparers = new Map<HandoffTarget, HandoffPreparer>();
 
@@ -253,15 +274,18 @@ export function registerHandoffPreparer(
 export async function prepareHandoff(
   target: HandoffTarget,
   prefill: Record<string, string> = {},
+  live: () => boolean = () => true,
 ) {
   const spec = HANDOFF_TARGETS[target];
-  await navigateAgent(spec.page);
+  // Your open node dialog keeps the page where it is: nothing is prepared.
+  if (await navigateAgent(spec.page)) return spec.anchor;
   let preparer = preparers.get(target);
   for (let i = 0; !preparer && i < 20; i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 100));
     preparer = preparers.get(target);
   }
-  const anchor = preparer ? await preparer(prefill) : null;
+  if (!live()) return spec.anchor;
+  const anchor = preparer ? await preparer(prefill, live) : null;
   return anchor || spec.anchor;
 }
 
@@ -285,6 +309,41 @@ export function subscribeAgentHandoff(listener: HandoffListener) {
   return () => {
     handoffListeners.delete(listener);
   };
+}
+
+// ---------------------------------------------------------------------------
+// Work the Agent started
+
+// A job or video test a server step started (its step.ui.follow). It is not a
+// command: the run hook hands it to the page, which shows it like work you
+// started.
+export type AgentWork = { kind: 'job' | 'session'; id: string };
+
+// `following` turns false once the run pauses or stops; the page stops
+// changing for it then.
+type WorkFollower = (
+  work: AgentWork,
+  following: () => boolean,
+) => Promise<void> | void;
+let workFollower: WorkFollower | null = null;
+
+export function registerWorkFollower(fn: WorkFollower) {
+  workFollower = fn;
+  return () => {
+    if (workFollower === fn) workFollower = null;
+  };
+}
+
+// Never rejects: following is only for you to watch, the run goes on anyway.
+export async function followAgentWork(
+  work: AgentWork,
+  following: () => boolean = () => true,
+) {
+  try {
+    await workFollower?.(work, following);
+  } catch {
+    // The work stays reachable from 工作與結果.
+  }
 }
 
 // ---------------------------------------------------------------------------

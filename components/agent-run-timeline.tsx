@@ -103,7 +103,6 @@ const toolIcons: Record<string, LucideIcon> = {
   'ui.focus': Crosshair,
   'jobs.wait': Hourglass,
   'results.view_image': Eye,
-  'label.view_image': Eye,
 };
 const domainLabels: Record<string, string> = {
   meta: '對話',
@@ -166,6 +165,8 @@ function splitThought(text: string) {
   return { title: '', body: value };
 }
 
+// Scalar UI facts become chips; nested values (e.g. ui.follow) are page
+// instructions and stay hidden.
 function uiFacts(ui: RunStep['ui']) {
   if (!ui) return [];
   return Object.entries(ui)

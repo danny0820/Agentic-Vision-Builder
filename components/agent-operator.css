@@ -1,6 +1,7 @@
 /* Agent operating overlays: operating bar, ghost cursor, spotlight and the
    handoff callout. Amber means J.A.R.V.I.S. is acting, signal blue means it is
-   your turn. Only the bar, callout, edge hint and toast take pointer input.
+   your turn. Only the bar, callout, edge hint and toast take pointer input;
+   while the run waits or has ended, only the bar's buttons do.
    Layers: bar 46 (over the agent window, under menus and popovers at 50),
    raised to 55 while a dialog is open so 暫停 and 停止 stay reachable over
    it (the bar then docks below the dialog's title); ring 60, tag and edge
@@ -70,6 +71,48 @@ body:has(
 }
 .agent-op-bar[data-dock='bottom']:not([data-live]) {
   animation-name: agent-op-rise, agent-op-fade;
+}
+/* While the run waits (paused, your turn, a job) and once it has ended, the
+   page is yours: clicks pass through the bar to the page under it and only
+   its buttons take the pointer. */
+.agent-op-bar[data-waiting],
+.agent-op-bar:not([data-live]) {
+  pointer-events: none;
+}
+.agent-op-bar[data-waiting] button {
+  pointer-events: auto;
+}
+/* Waiting with no free spot beside the page's controls, the bar rests in the
+   top bar's status strip (portaled there) as its last chip, sized like the
+   others; the strip never holds page controls. */
+.agent-op-bar[data-dock='home'] {
+  position: relative;
+  top: auto;
+  right: auto;
+  left: auto;
+  z-index: auto;
+  order: 1;
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  gap: 6px;
+  width: max-content;
+  min-width: 0;
+  min-height: 34px;
+  height: 34px;
+  padding: 2px 2px 2px 10px;
+  border-radius: 999px;
+  translate: none;
+}
+.agent-op-bar[data-dock='home'] .agent-op-bar-status {
+  flex: 0 1 auto;
+  gap: 6px;
+}
+.agent-op-bar[data-dock='home'] .agent-op-bar-title small {
+  display: none;
+}
+.agent-op-bar[data-dock='home'] .agent-op-button {
+  height: 28px;
+  padding: 0 9px;
 }
 .agent-op-bar[data-tone='attention'] {
   --agent-op-tone: var(--signal);
@@ -900,6 +943,27 @@ body:has(.agent-op-bar[data-dock='bottom']) .agent-op-toast-region {
   }
   .agent-op-bar-detail {
     max-width: 260px;
+  }
+}
+/* Below 1366px the top bar's status strip has no room for labels: icon
+   buttons at home, so the title still fits beside them. */
+@media (max-width: 1365px) {
+  .agent-op-bar[data-dock='home'] .agent-op-button {
+    width: 28px;
+    min-width: 28px;
+    padding: 0;
+  }
+  .agent-op-bar[data-dock='home'] .agent-op-button > span {
+    display: none;
+  }
+}
+/* Narrowest one-row top bar with the launcher there too: at home only the
+   buttons stay, and the launcher's icon beside them tells the state. */
+@media (min-width: 1081px) and (max-width: 1180px) {
+  .top-status:has(> .agent-launcher)
+    > .agent-op-bar[data-dock='home']
+    .agent-op-bar-status {
+    display: none;
   }
 }
 

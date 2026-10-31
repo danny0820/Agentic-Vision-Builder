@@ -132,10 +132,18 @@
   gap: 8px;
   white-space: nowrap;
 }
-.cf-workbench input:not([type='checkbox']):not([type='radio']),
+/* Fields fill their column. File and visually hidden inputs keep their own
+   box: this unlayered sheet would otherwise beat Tailwind's .sr-only. */
+.cf-workbench
+  input:not([type='checkbox']):not([type='radio']):where(
+    :not([type='file'], .sr-only)
+  ),
 .cf-workbench select,
 .cf-workbench textarea,
-.cf-editor input:not([type='checkbox']):not([type='radio']),
+.cf-editor
+  input:not([type='checkbox']):not([type='radio']):where(
+    :not([type='file'], .sr-only)
+  ),
 .cf-editor select,
 .cf-editor textarea {
   width: 100%;
@@ -224,12 +232,15 @@
 
 /* Three-pane builder. */
 .cf-builder {
+  /* Fits the viewport below the shell on smaller screens (205px = top bar 56
+     + context bar 61 + toolbar 62 + builder border 2 + page padding 24), so
+     the page does not scroll under the canvas; large screens keep 780px. */
+  --cf-pane-height: clamp(420px, calc(100dvh - 205px), 780px);
   display: grid;
   grid-template-columns:
     minmax(180px, min(var(--pane-left, 220px), calc((100% - 280px) / 2)))
     minmax(280px, 1fr)
     minmax(240px, min(var(--pane-right, 280px), calc((100% - 280px) / 2)));
-  min-height: 650px;
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius-panel);
@@ -240,7 +251,7 @@
 .cf-inspector {
   position: relative;
   min-width: 0;
-  max-height: 780px;
+  max-height: var(--cf-pane-height);
   background: var(--surface-sidebar);
 }
 .cf-pane-body {
@@ -351,8 +362,24 @@
 .cf-canvas {
   position: relative;
   min-width: 0;
-  height: 780px;
+  height: var(--cf-pane-height);
   background: var(--surface-inset);
+}
+/* Notices float over the top of the canvas, so the graph never shifts when
+   one appears or clears. */
+.cf-canvas-notice {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  z-index: 4;
+  width: max-content;
+  max-width: min(560px, calc(100% - 32px));
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.cf-canvas-notice > .cf-success {
+  background: color-mix(in srgb, var(--sage) 9%, var(--surface-panel));
+  box-shadow: var(--shadow-hairline), var(--shadow-md);
 }
 .cf-canvas-empty {
   position: absolute;
@@ -1191,7 +1218,8 @@
   font-size: 11.5px;
 }
 
-/* Parameters an Agent step changed: a brief frame plus a lasting tint. */
+/* Parameters an Agent step changed: a brief frame plus a tint that the
+   workbench removes with the node's diff badge (or when you leave the node). */
 .cf-param,
 .application-node-summary > div {
   position: relative;
@@ -1365,6 +1393,7 @@
 
 @media (max-width: 1250px) {
   .cf-builder {
+    --cf-pane-height: clamp(420px, calc(100dvh - 205px), 640px);
     grid-template-columns:
       minmax(180px, min(var(--pane-left, 190px), calc(100% - 280px)))
       minmax(280px, 1fr);
@@ -1383,9 +1412,6 @@
   }
   .cf-line-editor {
     max-width: 450px;
-  }
-  .cf-canvas {
-    height: 640px;
   }
 }
 @media (max-width: 850px) {

@@ -251,6 +251,40 @@
   transform-origin: left center;
   transition: transform var(--motion-slow) var(--ease-out);
 }
+/* Its usual place: the top bar's status strip, beside 已連線 and the theme
+   toggle, sized like those chips and shrinking with the room the main tabs
+   leave, so it never sits on a workspace control. */
+.top-status > .agent-launcher {
+  position: relative;
+  right: auto;
+  bottom: auto;
+  z-index: auto;
+  flex: 0 1 auto;
+  gap: 8px;
+  min-width: 0;
+  max-width: 320px;
+  min-height: 34px;
+  height: 34px;
+  padding: 2px 12px 2px 2px;
+}
+.top-status > .agent-launcher .agent-launcher-icon {
+  width: 28px;
+  height: 28px;
+}
+.top-status > .agent-launcher .agent-launcher-text {
+  line-height: 1.2;
+}
+/* The waiting operating bar resting beside it shows the run, so the launcher
+   keeps only its icon and leaves the room to the bar. */
+.top-status:has(> .agent-op-bar) > .agent-launcher {
+  flex: none;
+  padding: 2px;
+}
+.top-status:has(> .agent-op-bar)
+  > .agent-launcher
+  > :not(.agent-launcher-icon) {
+  display: none;
+}
 
 /* The workbench inside the floating window. */
 .agent-workbench.agent-chat-shell.agent-compact {
@@ -350,6 +384,14 @@
     right: 16px;
     bottom: 16px;
     max-width: calc(100vw - 32px);
+  }
+  /* Phone widths leave the top bar no room for words: the icon alone tells
+     the state, the full status stays in its label. */
+  .top-status > .agent-launcher {
+    padding: 2px;
+  }
+  .top-status > .agent-launcher > :not(.agent-launcher-icon) {
+    display: none;
   }
 }
 

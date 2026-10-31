@@ -57,7 +57,8 @@ class ToolResult:
     data: dict = field(default_factory=dict)
     # Optional multimodal payload: {'mime_type': 'image/jpeg', 'data': base64, 'name': 'x.jpg'}
     image: dict | None = None
-    # Small UI-only facts for the timeline row (never sent to the model).
+    # Small UI-only facts (never sent to the model): scalars show on the timeline row,
+    # nested values are page directives such as {'follow': {'kind': 'job', 'id': ...}}.
     ui: dict | None = None
     # Guidance only the model reads (tool names and refs allowed).
     hint: str = ''
@@ -84,6 +85,8 @@ class Tool:
     annotate: bool = True
     anchor: Callable[[Any], str | None] | None = None
     schema_patch: Callable[[dict], dict] | None = None
+    # client: seconds the page may take before the run pauses (CLIENT_TIMEOUT otherwise).
+    timeout: int | None = None
 
 
 TOOLS: dict[str, Tool] = {}
@@ -93,7 +96,7 @@ NAME = re.compile(r'^[a-z][a-z_]*(\.[a-z][a-z_]*)?$')
 def tool(name: str, *, title: str, domain: str, risk: Risk, executor: Executor, args: type[Args],
          description: str, describe: Callable[..., str], page: Page = 'any', needs_project: bool = True,
          annotate: bool = True, anchor: Callable[[Any], str | None] | None = None,
-         schema_patch: Callable[[dict], dict] | None = None):
+         schema_patch: Callable[[dict], dict] | None = None, timeout: int | None = None):
     if not NAME.match(name) or name in TOOLS:
         raise ValueError(f'invalid or duplicate tool name: {name}')
 
@@ -101,7 +104,7 @@ def tool(name: str, *, title: str, domain: str, risk: Risk, executor: Executor, 
         TOOLS[name] = Tool(name=name, title=title, domain=domain, risk=risk, executor=executor, args=args,
                            description=description, describe=describe, run=fn, page=page,
                            needs_project=needs_project, annotate=annotate, anchor=anchor,
-                           schema_patch=schema_patch)
+                           schema_patch=schema_patch, timeout=timeout)
         return fn
     return register
 
@@ -355,19 +358,102 @@ REF_TOKEN = re.compile(r'(?<![A-Za-z0-9_])(img|vid|li|cn|[vajspPd])(\d{1,6})(?![
 REF_PREFIXES = {'img': 'image', 'vid': 'video', 'li': 'label_image', 'cn': 'custom', 'v': 'version',
                 'a': 'artifact', 'j': 'job', 's': 'session', 'p': 'pipeline', 'P': 'project', 'd': 'dataset'}
 QUOTED = re.compile(r'「[^「」]*」')
+# Application node kinds and the names the canvas shows for them.
+APPLICATION_LABELS = {'input': '影片／相機輸入', 'detection_roi': '檢測區域', 'detector': '物件偵測', 'tracker': '物件追蹤',
+                      'object_crop': '物件裁切', 'preprocess': '模型前處理', 'classifier': '分類模型',
+                      'custom_logic': '自訂功能', 'result': '檢查結果'}
+# (number of tools it was built from, tool and handoff names, node kinds in brackets, labels by kind)
+_CODE_PATTERNS: tuple[int, re.Pattern, re.Pattern, dict[str, str]] | None = None
+CHAIN = re.compile(r'[A-Za-z_]+(?:[ \t]*(?:→|->)[ \t]*[A-Za-z_]+)+')
+SNAKE = re.compile(r'(?<![\w.])[a-z]+(?:_[a-z]+)+(?![\w.])')
+
+
+def _code_patterns() -> tuple[re.Pattern, re.Pattern, dict[str, str]]:
+    """Tool names, bracketed node kinds and kind labels, for the codes Gemini sometimes writes in text for you."""
+    global _CODE_PATTERNS
+    if _CODE_PATTERNS is None or _CODE_PATTERNS[0] != len(TOOLS):
+        from ..contracts import LABELS
+        from .ui import HANDOFF_TARGETS
+
+        names = sorted({name for name in TOOLS if '.' in name} | set(HANDOFF_TARGETS), key=len, reverse=True)
+        labels = {**APPLICATION_LABELS, **LABELS}
+        kinds = '|'.join(map(re.escape, sorted(labels, key=len, reverse=True)))
+        tool = rf'`?(?<![\w.])(?:{"|".join(map(re.escape, names))})(?![\w.])(?:（[^（）]*）|\([^()]*\))?`?'
+        _CODE_PATTERNS = (
+            len(TOOLS),
+            # 「執行影片測試 realtime.test_video」, 「（calibration.save）」, 「先用 ui.navigate（page=flow）切換」
+            re.compile(rf'[ \t]*(?:(?:使用|用|呼叫|透過)[ \t]*)?(?:[（(]{tool}[）)]|{tool})'),
+            # 「訓練資料 (train_input)」, 「(`custom_logic`)」, 「(validation / publish)」
+            re.compile(rf'[ \t]*[（(]\s*`?(?:{kinds})`?(?:\s*[/／、,，]\s*`?(?:{kinds})`?)*\s*[）)]'),
+            labels,
+        )
+    return _CODE_PATTERNS[1], _CODE_PATTERNS[2], _CODE_PATTERNS[3]
+
+
+def plain(text):
+    """Text shown to you without tool names, with node kinds as the canvas names them."""
+    if not isinstance(text, str) or not text:
+        return text
+    tools, kinds, labels = _code_patterns()
+    cleaned = kinds.sub('', tools.sub('', text))
+    # 「train_input→crop→preprocess」 and lone snake_case kinds such as custom_logic.
+    cleaned = CHAIN.sub(lambda match: '→'.join(
+        labels.get(part, part) for part in re.split(r'[ \t]*(?:→|->)[ \t]*', match[0])), cleaned)
+    cleaned = SNAKE.sub(lambda match: labels.get(match[0], match[0]), cleaned)
+    if cleaned == text:
+        return text
+    # A removed name leaves the space that separated it from the Chinese around it.
+    cleaned = re.sub(r'(?<=[^ -~\s])[ \t]+(?=[^ -~\s])', '', cleaned)
+    return re.sub(r'[ \t]{2,}', ' ', cleaned).strip()
+
+
+def readable_error(text):
+    """A failure as the timeline shows it: clauses written for Gemini (they name
+    tools or ask it to hand off) and bracketed field names stay in the error
+    only the model reads."""
+    if not isinstance(text, str) or not text:
+        return text
+    tools = _code_patterns()[0]
+    clauses = re.split(r'(?<=[；。])', text)
+    kept = ''.join(clause for clause in clauses if not tools.search(clause) and '交棒' not in clause).strip()
+    kept = re.sub(r'[ \t]*（[^（）]*[A-Za-z_]+[=_.][^（）]*）', '', kept)
+    if not kept:
+        return plain(text)
+    return plain(kept[:-1] + '。' if kept[-1] in '；，、' else kept)
 
 
 def _wide(text: str, index: int) -> bool:
     return 0 <= index < len(text) and unicodedata.east_asian_width(text[index]) in ('W', 'F')
 
 
-def humanize(text, ctx: ToolContext | None):
-    """Text shown to you with refs (v1, j7, img3 ...) replaced by 「readable labels」.
+def _spelled(text: str, label: str, start: int, end: int) -> bool:
+    """The ref is part of its own name as written (version 「transistor v1」 as transistor v1)."""
+    index = text.find(label, max(0, end - len(label)))
+    while index != -1 and index <= start:
+        if index + len(label) >= end:
+            return True
+        index = text.find(label, index + 1)
+    return False
 
-    Quoted names, labels this context already produced and unknown refs stay
-    as they are. Only timeline text passes through here; the model keeps refs.
+
+def _beside(text: str, label: str, start: int, end: int) -> bool:
+    """The name is already written right next to its ref (vid1「a.mp4」, a.mp4 vid1)."""
+    return (text[end:].lstrip().startswith((f'「{label}」', label))
+            or text[:start].rstrip().endswith((f'「{label}」', label)))
+
+
+def humanize(text, ctx: ToolContext | None):
+    """Text shown to you: refs (v1, j7, img3 ...) become 「readable labels」 and
+    tool names or node kinds Gemini wrote are dropped.
+
+    Quoted names, labels this context already produced, names written out over
+    their own ref and unknown refs stay as they are. Only text shown to you
+    passes through here; the model keeps refs.
     """
-    if not isinstance(text, str) or not text or ctx is None or not REF_TOKEN.search(text):
+    if not isinstance(text, str) or not text:
+        return text
+    text = plain(text)
+    if ctx is None or not REF_TOKEN.search(text):
         return text
     protected = [match.span() for match in QUOTED.finditer(text)]
     for label in {value for value in ctx._labels.values() if value}:
@@ -382,19 +468,22 @@ def humanize(text, ctx: ToolContext | None):
         if (start and text[start - 1] == '」') or any(left <= start < right for left, right in protected):
             continue
         label = ctx.label(REF_PREFIXES[match[1]], match[0])
-        if not label:
+        if not label or _spelled(text, label, start, end):
             continue
+        beside = _beside(text, label, start, end)
         # 「」 already separates the label from Chinese text; drop the ASCII space.
-        if start > last and text[start - 1] == ' ' and (start == 1 or _wide(text, start - 2)):
+        if start > last and text[start - 1] == ' ' and (beside or start == 1 or _wide(text, start - 2)):
             start -= 1
         if end < len(text) and text[end] == ' ' and (end + 1 == len(text) or _wide(text, end + 1)):
             end += 1
-        pieces += [text[last:start], f'「{label}」']
+        # A ref next to its written name only drops out.
+        pieces += [text[last:start], '' if beside else f'「{label}」']
         last = end
     if not pieces:
         return text
     pieces.append(text[last:])
-    return ''.join(pieces)
+    # 「X」（P3） becomes 「X」（「X」） after replacement; keep just one name.
+    return re.sub(r'「([^」]+)」\s*[（(]「\1」[）)]', r'「\1」', ''.join(pieces))
 
 
 # ---------------------------------------------------------------------------

@@ -3,6 +3,7 @@ import time
 import cv2
 import numpy as np
 from .contracts import IMAGE_PROCESSING_KINDS, Project, Rect, validate_flow
+from .overlay_text import put_text
 
 
 class NotReady(ValueError):
@@ -267,7 +268,7 @@ def run_image(project: Project, golden, image, target_id=None, on_node=None, mod
         for item in value.get('detections',[]):
             x,y,x2,y2 = map(int,item['bbox'])
             cv2.rectangle(overlay,(x,y),(x2,y2),(0,190,255),2)
-            cv2.putText(overlay,f"{item['name']} {item['confidence']:.2f}",(x,max(15,y-5)),cv2.FONT_HERSHEY_SIMPLEX,.45,(0,220,255),1)
+            put_text(overlay,f"{item['name']} {item['confidence']:.2f}",(x,max(15,y-5)),(0,220,255),.45)
         extra.update(value if output_type != 'image' else {})
         trace = {'id':node.id,'kind':kind,'ms':round((time.perf_counter()-start)*1000,2), 'shape':[] if output_type=='memory_bank' else list(current.shape[:2]),'output_type':output_type,'payload':extra,**extra}
         traces.append(trace)

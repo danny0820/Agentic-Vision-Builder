@@ -557,7 +557,7 @@ export const nodeContracts: Record<
     input: 'PatchCore 整圖分數與局部異常圖',
     output: 'OK／NG + 異常區域',
     description:
-      '整圖分數超過整圖門檻即 NG；區域门檻與最小面積只控制定位區域，不改變整圖判定。門檻經校準後綁定檢測版本。',
+      '整圖分數超過整圖門檻即 NG；區域門檻與最小面積只控制定位區域，不改變整圖判定。門檻經校準後綁定檢測版本。',
   },
   detector: {
     input: '前處理影像',

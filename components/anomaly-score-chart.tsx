@@ -39,11 +39,14 @@ export default function AnomalyScoreChart({
   const [extent, setExtent] = useState(() =>
     Math.max(observedMax, threshold * 1.1),
   );
-  // Expand for numeric thresholds above the plot, without rescaling on every drag.
-  if (threshold > extent) setExtent(threshold * 1.1);
-  const maximum = Math.max(extent, observedMax, threshold);
   const svgRef = useRef<SVGSVGElement>(null);
   const [dragging, setDragging] = useState(false);
+  // Expand for numeric thresholds above the plot and shrink back once one
+  // returns within the scores, without rescaling on every drag.
+  if (threshold > extent) setExtent(threshold * 1.1);
+  else if (!dragging && extent > observedMax && threshold * 1.1 <= observedMax)
+    setExtent(observedMax);
+  const maximum = Math.max(extent, observedMax, threshold);
   const [focusedId, setFocusedId] = useState('');
   const selected = points.find(({ id }) => id === (focusedId || selectedId));
   const x = (score: number) => LEFT + (score / maximum) * (RIGHT - LEFT);

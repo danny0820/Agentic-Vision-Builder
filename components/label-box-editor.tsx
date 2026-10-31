@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Minus, Plus, Scan, Sparkles } from 'lucide-react';
+import { Minus, Plus, Scan } from 'lucide-react';
 import { useImageFit } from '@/hooks/use-image-fit';
 import Button from '@/components/label-button';
 import type { LabelBox, LabelImage } from '@/lib/labeling';
@@ -33,8 +33,6 @@ function clamp(value: number, min: number, max: number) {
 export default function LabelBoxEditor({
   image,
   boxes,
-  suggestions,
-  scanning = false,
   classes,
   activeClass,
   selected,
@@ -46,11 +44,6 @@ export default function LabelBoxEditor({
 }: {
   image: LabelImage;
   boxes: LabelBox[];
-  // Aligned with `boxes`: a key marks an untouched Agent suggestion. A new
-  // suggestion round gets new keys, so its boxes animate in again.
-  suggestions?: (string | null)[];
-  // Gemini is examining this image; a scan line sweeps over it.
-  scanning?: boolean;
   classes: string[];
   activeClass: number;
   selected: number | null;
@@ -163,12 +156,6 @@ export default function LabelBoxEditor({
         <span>
           {image.width} × {image.height}
         </span>
-        {scanning && (
-          <output className="label-agent-viewing">
-            <Sparkles size={13} aria-hidden="true" />
-            J.A.R.V.I.S. 正在檢視這張圖片
-          </output>
-        )}
         <Button
           variant="ghost"
           aria-label="縮小標註影像"
@@ -197,7 +184,6 @@ export default function LabelBoxEditor({
         <div className="label-image-stage" style={style}>
           {/* eslint-disable-next-line next/no-img-element -- Labels use original decoded image dimensions for exact coordinates. */}
           <img src={image.url} alt={image.name} draggable={false} />
-          {scanning && <div className="label-agent-scan" aria-hidden="true" />}
           {detection && (
             <svg
               ref={svg}
@@ -247,12 +233,12 @@ export default function LabelBoxEditor({
               {[...displayedBoxes, ...(draft ? [draft] : [])].map(
                 (box, index) => (
                   <g
-                    key={suggestions?.[index] ?? index}
+                    key={index}
                     className={`label-outline${
                       index === selected || index === boxes.length
                         ? ' selected'
                         : ''
-                    }${suggestions?.[index] ? ' suggested' : ''}`}
+                    }`}
                   >
                     <rect
                       style={{
@@ -282,7 +268,6 @@ export default function LabelBoxEditor({
                       onPointerDown={(event) => beginEdit(event, index, 'move')}
                     >
                       {index + 1} · {classes[box.class_id] ?? '類別'}
-                      {suggestions?.[index] ? ' · 建議' : ''}
                     </text>
                   </g>
                 ),
@@ -314,25 +299,6 @@ export default function LabelBoxEditor({
               )}
             </svg>
           )}
-          {/* SVG shapes cannot be spotlight anchors; mirror suggestions in HTML. */}
-          {detection &&
-            suggestions?.map((key, index) => {
-              const item = boxes[index];
-              return key && item ? (
-                <span
-                  key={key}
-                  className="label-suggestion-anchor"
-                  data-agent-anchor={`label.suggestion:${index}`}
-                  aria-hidden="true"
-                  style={{
-                    left: `${item.x * 100}%`,
-                    top: `${item.y * 100}%`,
-                    width: `${item.w * 100}%`,
-                    height: `${item.h * 100}%`,
-                  }}
-                />
-              ) : null;
-            })}
         </div>
       </div>
       {detection && !classes.length && (

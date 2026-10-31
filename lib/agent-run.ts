@@ -78,7 +78,9 @@ export type RunStep = {
   started_at: number;
   ended_at: number | null;
   anchor: string | null;
-  // UI-only facts returned by client commands under `_`-prefixed data keys.
+  // UI-only facts, never sent to the model: client commands return them under
+  // `_`-prefixed data keys, server tools as ToolResult.ui. Values may nest
+  // (e.g. `follow`: work the page should show); the timeline shows scalars.
   ui: Record<string, unknown> | null;
 };
 
@@ -119,9 +121,12 @@ export type HandoffTarget =
   | 'training.start'
   | 'calibration.run'
   | 'calibration.save'
+  | 'calibration.adjust'
   | 'version.publish'
   | 'version.activate'
   | 'images.upload'
+  | 'flow.region'
+  | 'pipeline.configure'
   | 'pipeline.save'
   | 'realtime.start'
   | 'label.save'
@@ -140,6 +145,8 @@ export type ClientPending = {
   describe: string;
   // The run's project when the command was issued (missing on older runs).
   project_id?: string | null;
+  // Seconds the server waits for the result before pausing the run.
+  timeout?: number;
 };
 
 export type QuestionPending = {

@@ -4,6 +4,7 @@ import '../instrumentation-client';
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -18,6 +19,7 @@ import {
   applyEdgeChanges,
   addEdge,
   useReactFlow,
+  useStoreApi,
   type NodeChange,
   type EdgeChange,
   type Connection,
@@ -73,6 +75,7 @@ import {
   registerAgentNavigator,
   registerAgentViewProvider,
   registerHandoffPreparer,
+  registerWorkFollower,
 } from '@/lib/agent-bridge';
 import {
   createPageAgent,
@@ -90,7 +93,9 @@ import NodeIcon from '@/components/node-icon';
 import NodeHelp from '@/components/node-help';
 import { Choice } from '@/components/inspection-controls';
 import { augmentationKinds } from '@/lib/node-library';
-import NodeOperationDialog from '@/components/node-operation-dialog';
+import NodeOperationDialog, {
+  type UploadResult,
+} from '@/components/node-operation-dialog';
 import InspectionVersionManager from '@/components/inspection-version-manager';
 import LabelWorkbench from '@/components/label-workbench';
 import AgentWorkbench from '@/components/agent-workbench';
@@ -279,6 +284,9 @@ function Studio() {
   const [newName, setNewName] = useState('');
   const [remove, setRemove] = useState<Asset[] | null>(null);
   const [uploadProgress, setUploadProgress] = useState('');
+  // Also shown inside the node dialog that started the upload.
+  const [uploadResult, setUploadResult] = useState<UploadResult | null>(null);
+  const uploadCount = useRef(0);
   const [resultImage, setResultImage] = useState('');
   const [resultFilter, setResultFilter] = useState('all');
   const [resultView, setResultView] = useState('overlay');
@@ -289,9 +297,10 @@ function Studio() {
   // `${workspaceKey}:${nodeId}` of the open node dialog (an Agent handoff can
   // open it to point at the upload button).
   const [operationDialog, setOperationDialog] = useState<string | null>(null);
-  // Only a dialog the Agent opened may be closed by the Agent; one you opened
+  // The handoff step that opened it: only while that handoff waits and you
+  // have not acted in it may the Agent close it; one you opened, or touched,
   // holds your unapplied edits.
-  const [operationByAgent, setOperationByAgent] = useState(false);
+  const [operationOpener, setOperationOpener] = useState<string | null>(null);
   const [agentEditing, setAgentEditing] = useState(false);
   const uploadRef = useRef<HTMLInputElement>(null);
   const folderRef = useRef<HTMLInputElement>(null);
@@ -301,6 +310,9 @@ function Studio() {
   const trainingPanelRef = useRef<TrainingPanelHandle>(null);
   const reactFlow = useReactFlow<InspectNode, Edge>();
   const { fitView } = reactFlow;
+  const flowStore = useStoreApi<InspectNode, Edge>();
+  // Set when React Flow moved the canvas before it measured its pane.
+  const unmeasuredMove = useRef(false);
   const running = active(job),
     locked = busy || running,
     isTrain = project?.mode === 'train',
@@ -395,6 +407,13 @@ function Studio() {
     setResultsByAgent(false);
     setResultsOpen(true);
   }
+  // Gemini's results show the job it pointed at: your own switch of the
+  // workflow or project closes them instead of showing another job there.
+  function closeAgentResults() {
+    if (!resultsByAgent) return;
+    setResultsOpen(false);
+    setResultsByAgent(false);
+  }
   function returnToWorkspace() {
     if (!returnTarget) return;
     setFlowEditor(returnTarget.flowEditor);
@@ -478,6 +497,7 @@ function Studio() {
   async function openProject(pid: string) {
     if (project && dirty) await save();
     const next = normalize(await api<Project>(`/projects/${pid}`));
+    closeAgentResults();
     accept(next);
     projectRef.current = next;
     setSelected(null);
@@ -487,6 +507,83 @@ function Studio() {
     setArtifacts([]);
     setVersions([]);
     await refreshResources(pid);
+  }
+  async function switchWorkspace(
+    method: Method,
+    mode: WorkspaceMode,
+    notify = true,
+  ) {
+    if (!project) return;
+    if (project.method === method && project.mode === mode) return flow;
+    const saved = await save();
+    let nextWorkspace = saved.workspaces[`${method}:${mode}`];
+    if (!nextWorkspace)
+      nextWorkspace = {
+        ...workspaceOf(saved),
+        workflow: await api<Flow>(`/templates/${method}?mode=${mode}`),
+        golden_id: null,
+        template_roi: null,
+        threshold: 1,
+        pixel_threshold: 1,
+        training: {
+          ...defaultTraining,
+          size:
+            method === 'classifier' ? 224 : method === 'detector' ? 640 : 256,
+        },
+      };
+    await persist(
+      { ...saved, ...nextWorkspace, method, mode },
+      nextWorkspace.workflow,
+    );
+    // J.A.R.V.I.S. closes and reopens its own results around its switches.
+    if (notify) closeAgentResults();
+    setSelected(null);
+    setShown(null);
+    setJob(
+      saved.jobs.find(
+        (j) =>
+          j.method === method &&
+          (mode === 'train'
+            ? j.kind === 'training' || j.kind === 'calibration'
+            : j.kind === 'inference'),
+      ) || null,
+    );
+    if (!viewports[`${project.id}:${method}:${mode}`])
+      setTimeout(() => void fitView({ padding: 0.2, maxZoom: 1 }), 50);
+    // Your own switch (it saves first) completes an Agent handoff that asked
+    // for the mode change; J.A.R.V.I.S. switches only a saved draft itself.
+    if (notify)
+      notifyAgentHandoff(
+        mode === 'train' ? 'flow.mode_train' : 'flow.mode_inference',
+        { project_id: project.id },
+      );
+    return nextWorkspace.workflow;
+  }
+  // J.A.R.V.I.S. opens the other workflow only for a saved draft:
+  // switchWorkspace saves first, which must never store your unsaved changes,
+  // and unmounts the training panel with its unsaved rules or version name.
+  async function switchSavedMode(mode: WorkspaceMode) {
+    if (!project) throw Error('目前沒有開啟專案。');
+    if (dirty) throw Error('目前有未儲存的變更，請先儲存草稿。');
+    if (trainingPanelRef.current?.getState().unsaved)
+      throw Error('校準規則或版本名稱尚未保存，請先保存。');
+    await switchWorkspace(project.method, mode, false);
+    setFlowEditor('models');
+    setTab('flow');
+  }
+  // The training panel keeps rules you moved and a version name you typed in
+  // its own state; another workflow or project remounts it without them, so
+  // your own switch asks before they are lost.
+  function confirmPanelLoss(action: string) {
+    const unsaved = trainingPanelRef.current?.getState().unsaved;
+    return (
+      !unsaved ||
+      window.confirm(
+        unsaved === 'rules'
+          ? `校準規則尚未保存，${action}會遺失這些調整。要繼續嗎？`
+          : `版本名稱尚未保存為檢測版本，${action}會遺失這個名稱。要繼續嗎？`,
+      )
+    );
   }
   async function deleteCurrentProject() {
     if (!project) return;
@@ -588,6 +685,26 @@ function Studio() {
       clearTimeout(timer);
     };
   }, [jobId, running, rememberJob, refreshResources]);
+  // The models canvas stays mounted while hidden, where React Flow cannot
+  // measure its pane. Once shown it measures the nodes before the pane, so
+  // its queued fit would frame them in a 0 × 0 box (zoom 0.15). Measure the
+  // pane for it before the first paint; a canvas framed only while hidden is
+  // fitted again, unless you framed it yourself.
+  const modelsShown =
+    !!project && tab === 'flow' && flowEditor !== 'application';
+  const fitUnframed = useEffectEvent(() => {
+    const { domNode, fitViewQueued } = flowStore.getState();
+    if (!domNode?.offsetWidth || !domNode.offsetHeight) return;
+    flowStore.setState({
+      width: domNode.offsetWidth,
+      height: domNode.offsetHeight,
+    });
+    if (!fitViewQueued && !viewports[workspaceKey])
+      void fitView({ padding: 0.2, maxZoom: 1 });
+  });
+  useLayoutEffect(() => {
+    if (modelsShown) fitUnframed();
+  }, [modelsShown]);
   // Agent commands read the latest committed state through this ref and wait
   // for their own updates to commit between visible steps.
   const agentState = useRef<AgentPageState | null>(null);
@@ -607,9 +724,10 @@ function Studio() {
       inferenceSources,
       resultsOpen,
       operationDialog,
-      operationByAgent,
+      operationOpener,
       flowView: reactFlow,
       openProject,
+      switchMode: switchSavedMode,
     };
   });
   useEffect(() => {
@@ -643,7 +761,7 @@ function Studio() {
         setCreateOpen,
         setNewName,
         setOperationDialog,
-        setOperationByAgent,
+        setOperationOpener,
         setMessage,
         setError,
       },
@@ -673,6 +791,7 @@ function Studio() {
       registerAgentCommands('page', agent.commands),
       registerAgentNavigator(agent.navigate),
       registerAgentViewProvider('page', agent.view),
+      registerWorkFollower(agent.follow),
       ...agent.preparers.map(([target, prepare]) =>
         registerHandoffPreparer(target, prepare),
       ),
@@ -682,52 +801,9 @@ function Studio() {
       disposers.forEach((dispose) => dispose());
     };
   }, [rememberJob]);
-  async function switchWorkspace(method: Method, mode: WorkspaceMode) {
-    if (!project) return;
-    if (project.method === method && project.mode === mode) return flow;
-    const saved = await save();
-    let nextWorkspace = saved.workspaces[`${method}:${mode}`];
-    if (!nextWorkspace)
-      nextWorkspace = {
-        ...workspaceOf(saved),
-        workflow: await api<Flow>(`/templates/${method}?mode=${mode}`),
-        golden_id: null,
-        template_roi: null,
-        threshold: 1,
-        pixel_threshold: 1,
-        training: {
-          ...defaultTraining,
-          size:
-            method === 'classifier' ? 224 : method === 'detector' ? 640 : 256,
-        },
-      };
-    await persist(
-      { ...saved, ...nextWorkspace, method, mode },
-      nextWorkspace.workflow,
-    );
-    setSelected(null);
-    setShown(null);
-    setJob(
-      saved.jobs.find(
-        (j) =>
-          j.method === method &&
-          (mode === 'train'
-            ? j.kind === 'training' || j.kind === 'calibration'
-            : j.kind === 'inference'),
-      ) || null,
-    );
-    if (!viewports[`${project.id}:${method}:${mode}`])
-      setTimeout(() => void fitView({ padding: 0.2, maxZoom: 1 }), 50);
-    // Only user actions switch workspaces (it saves first), so this completes
-    // an Agent handoff that asked for the mode change.
-    notifyAgentHandoff(
-      mode === 'train' ? 'flow.mode_train' : 'flow.mode_inference',
-      { project_id: project.id },
-    );
-    return nextWorkspace.workflow;
-  }
   async function openModelWorkspace(mode: WorkspaceMode) {
     if (!project) return;
+    if (mode !== project.mode && !confirmPanelLoss('切換流程')) return;
     await action(async () => {
       const nextFlow = await switchWorkspace(project.method, mode);
       setFlowEditor('models');
@@ -795,6 +871,7 @@ function Studio() {
         [key]: [...(previous[key] || []).slice(-19), next.previousFlow!],
       }));
     }
+    closeAgentResults();
     setSelected(null);
     setShown(null);
     setJob(
@@ -886,14 +963,16 @@ function Studio() {
     purpose: 'train' | 'calibration' | 'test' = isTrain ? 'train' : 'test',
   ) {
     if (!project || !files.length) return;
+    const id = (uploadCount.current += 1);
+    setUploadResult({ id, message: '', error: '' });
     await action(async () => {
-      const supported = files.filter((f) =>
-        /\.(png|jpe?g|webp)$/i.test(f.name),
-      );
-      if (!supported.length) throw Error('請選擇 PNG、JPEG 或 WebP 圖片');
       const failures: string[] = [],
         ids: string[] = [];
       try {
+        const supported = files.filter((f) =>
+          /\.(png|jpe?g|webp)$/i.test(f.name),
+        );
+        if (!supported.length) throw Error('請選擇 PNG、JPEG 或 WebP 圖片');
         for (const [index, file] of supported.entries()) {
           setUploadProgress(
             `匯入 ${index + 1} / ${supported.length}：${file.name}`,
@@ -911,7 +990,9 @@ function Studio() {
               ).id,
             );
           } catch (e) {
-            failures.push(`${file.name}：${String(e)}`);
+            failures.push(
+              `${file.name}：${e instanceof Error ? e.message : String(e)}`,
+            );
           }
         }
         const remote = await refreshDataset(project.id);
@@ -928,10 +1009,17 @@ function Studio() {
           });
         }
         if (ids.length) setSelectedImage(ids[0]);
-        setMessage(
-          `已匯入 ${ids.length} 張${purpose === 'calibration' ? '校準' : purpose === 'test' ? '檢測' : '訓練'}圖片。`,
-        );
+        const imported = `已匯入 ${ids.length} 張${purpose === 'calibration' ? '校準' : purpose === 'test' ? '檢測' : '訓練'}圖片。`;
+        setMessage(imported);
         if (failures.length) setError(failures.join('；'));
+        setUploadResult({ id, message: imported, error: failures.join('；') });
+      } catch (e) {
+        setUploadResult({
+          id,
+          message: '',
+          error: e instanceof Error ? e.message : String(e),
+        });
+        throw e;
       } finally {
         setUploadProgress('');
       }
@@ -941,6 +1029,14 @@ function Studio() {
     methodVersions = versions.filter((v) => v.method === project?.method),
     methodJobs = project?.jobs.filter((j) => j.method === project.method) || [];
   const validVersionCount = methodVersions.filter((v) => v.valid).length;
+  // Names published twice before they had to be unique are told apart by the
+  // id prefix 管理版本 shows.
+  const versionLabel = (v: InspectionVersion) =>
+    methodVersions.some(
+      (other) => other.id !== v.id && other.name.trim() === v.name.trim(),
+    )
+      ? `${v.name} · ${v.id.slice(0, 8)}`
+      : v.name;
   const recordedOutputs =
     project && outputNode
       ? latestNodeOutputs(
@@ -1072,7 +1168,10 @@ function Studio() {
               anchor="project.select"
               value={project?.id || ''}
               disabled={locked}
-              onChange={(id) => void action(() => openProject(id))}
+              onChange={(id) => {
+                if (confirmPanelLoss('切換專案'))
+                  void action(() => openProject(id));
+              }}
               options={[
                 { value: '', label: '選擇或建立專案' },
                 ...projects.map((p) => ({ value: p.id, label: p.name })),
@@ -1109,9 +1208,14 @@ function Studio() {
                     <WorkflowPresets
                       selected={project.method}
                       disabled={locked}
-                      onSelect={(method) =>
-                        void action(() => loadPreset(method))
-                      }
+                      onSelect={(method) => {
+                        // Another method remounts the training panel.
+                        if (
+                          method === project.method ||
+                          confirmPanelLoss('載入其他方法的預建流程')
+                        )
+                          void action(() => loadPreset(method));
+                      }}
                     />
                   </div>
                 )}
@@ -1127,6 +1231,11 @@ function Studio() {
                         setFlowEditor('application');
                         setPipelineVisited(true);
                       } else if (value === 'train' || value === 'inference') {
+                        if (
+                          value !== project.mode &&
+                          !confirmPanelLoss('切換流程')
+                        )
+                          return;
                         setFlowEditor('models');
                         if (value !== project.mode)
                           void action(() =>
@@ -1277,6 +1386,8 @@ function Studio() {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                // The new project opens at once, like switching projects.
+                if (!confirmPanelLoss('建立新專案')) return;
                 void action(async () => {
                   const p = normalize(
                     await api<Project>('/projects', 'POST', {
@@ -1284,6 +1395,7 @@ function Studio() {
                     }),
                   );
                   setProjects(await api<Project[]>('/projects'));
+                  closeAgentResults();
                   accept(p);
                   projectRef.current = p;
                   setJob(null);
@@ -1648,7 +1760,7 @@ function Studio() {
                           },
                           ...methodVersions.map((v) => ({
                             value: v.id,
-                            label: `${v.name}${v.valid ? '' : '（無效）'}`,
+                            label: `${versionLabel(v)}${v.valid ? '' : '（無效）'}`,
                           })),
                         ]}
                       />
@@ -1697,6 +1809,7 @@ function Studio() {
                               },
                               trainingFlow,
                             );
+                            closeAgentResults();
                             notifyAgentHandoff('flow.mode_train', {
                               project_id: saved.id,
                             });
@@ -2002,12 +2115,19 @@ function Studio() {
                           }}
                           fitView={!viewports[workspaceKey]}
                           defaultViewport={viewports[workspaceKey]}
-                          onMoveEnd={(_, viewport) =>
+                          onMoveStart={() => {
+                            const { width, height } = flowStore.getState();
+                            unmeasuredMove.current = !width || !height;
+                          }}
+                          onMoveEnd={(_, viewport) => {
+                            // Framing from an unmeasured (hidden) pane is
+                            // never remembered.
+                            if (unmeasuredMove.current) return;
                             setViewports((previous) => ({
                               ...previous,
                               [workspaceKey]: viewport,
-                            }))
-                          }
+                            }));
+                          }}
                           fitViewOptions={{ padding: 0.18, maxZoom: 0.8 }}
                           minZoom={0.15}
                           maxZoom={1.5}
@@ -2107,8 +2227,13 @@ function Studio() {
                                 setOperationDialog(
                                   open ? `${workspaceKey}:${node.id}` : null,
                                 );
-                                setOperationByAgent(false);
+                                setOperationOpener(null);
                               }}
+                              onInteract={
+                                operationOpener
+                                  ? () => setOperationOpener(null)
+                                  : undefined
+                              }
                               project={{ ...project, workflow: flow }}
                               node={node}
                               selectedImage={
@@ -2120,6 +2245,7 @@ function Studio() {
                                 (!isTrain && node.data.kind !== 'input')
                               }
                               uploadProgress={uploadProgress}
+                              uploadResult={uploadResult}
                               modelMessage={health?.[project.method]?.message}
                               onUpload={() => uploadRef.current?.click()}
                               onFolder={() => folderRef.current?.click()}
@@ -2157,6 +2283,13 @@ function Studio() {
                                 notifyAgentHandoff('project.save', {
                                   project_id: saved.id,
                                 });
+                                if (
+                                  node.data.kind === 'crop' ||
+                                  node.data.kind === 'align'
+                                )
+                                  notifyAgentHandoff('flow.region', {
+                                    project_id: saved.id,
+                                  });
                               }}
                             />
                           )}
@@ -2281,6 +2414,7 @@ function Studio() {
                           }}
                           onPreviewClose={() => setShown(null)}
                           artifacts={methodArtifacts}
+                          versions={methodVersions}
                           job={job}
                           disabled={locked}
                           prepare={save}
@@ -2321,11 +2455,12 @@ function Studio() {
                             calibrationFolderRef.current?.click()
                           }
                           onRemoveImages={setRemove}
-                          onInference={() =>
-                            void action(() =>
-                              switchWorkspace(project.method, 'inference'),
-                            )
-                          }
+                          onInference={() => {
+                            if (confirmPanelLoss('切換流程'))
+                              void action(() =>
+                                switchWorkspace(project.method, 'inference'),
+                              );
+                          }}
                         />
                       )}
                     </div>
@@ -2345,6 +2480,8 @@ function Studio() {
             <DialogContent
               className="lifecycle-results-dialog"
               overlay={!resultsByAgent}
+              // Opened beside the run, it leaves your keyboard focus alone.
+              initialFocus={resultsByAgent ? false : undefined}
               data-agent-anchor="results.dialog"
             >
               <DialogTitle>工作紀錄與檢測結果</DialogTitle>
@@ -2480,12 +2617,17 @@ function Studio() {
                             </figcaption>
                           </figure>
                           <p>
-                            {result.image_score !== undefined ||
-                            result.max_score !== undefined
-                              ? `異常分數 ${(result.image_score ?? result.max_score)?.toFixed(4)} · `
-                              : ''}
-                            {result.detections &&
-                              `物件 ${result.detections.length} 個`}
+                            {[
+                              result.image_score !== undefined ||
+                              result.max_score !== undefined
+                                ? `異常分數 ${(result.image_score ?? result.max_score)?.toFixed(4)}`
+                                : '',
+                              result.detections
+                                ? `物件 ${result.detections.length} 個`
+                                : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
                           </p>
                           {result.decision === 'NG' &&
                             result.regions?.length === 0 &&

@@ -93,20 +93,6 @@
     transform: translateX(260%);
   }
 }
-@keyframes scan-vertical {
-  0% {
-    top: -10%;
-    opacity: 0;
-  }
-  15%,
-  85% {
-    opacity: 1;
-  }
-  100% {
-    top: 105%;
-    opacity: 0;
-  }
-}
 @keyframes led-pulse {
   0% {
     box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 55%, transparent);

@@ -1,6 +1,6 @@
 'use client';
 /* eslint-disable next/no-img-element -- Local dataset images must retain their original URLs. */
-import { useState } from 'react';
+import { useState, type SyntheticEvent } from 'react';
 import { Maximize2, Trash2, Upload } from 'lucide-react';
 import {
   Dialog,
@@ -36,6 +36,8 @@ export type NodeOperationChanges = {
   data: InspectNode['data'];
   selectedImage: string;
 };
+// Outcome of the latest upload; ids grow with every upload.
+export type UploadResult = { id: number; message: string; error: string };
 type Props = {
   project: Project;
   node: InspectNode;
@@ -43,6 +45,7 @@ type Props = {
   inferenceSources?: ImageSource[];
   disabled: boolean;
   uploadProgress: string;
+  uploadResult?: UploadResult | null;
   modelMessage?: string;
   onUpload: () => void;
   onFolder: () => void;
@@ -53,6 +56,9 @@ type Props = {
   // point at the real upload button. Uncontrolled when `open` is omitted.
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  // Your own pointer, key or input inside the open dialog: from then on it
+  // holds your edits, even if an Agent handoff opened it.
+  onInteract?: () => void;
 };
 
 const taskNames: Partial<Record<Kind, string>> = {
@@ -214,6 +220,10 @@ export default function NodeOperationDialog(props: Props) {
     if (props.open === undefined) setLocalOpen(value);
     props.onOpenChange?.(value);
   };
+  // Trusted events only: the Agent's cursor never dispatches real input.
+  const interact = (event: SyntheticEvent) => {
+    if (event.isTrusted) props.onInteract?.();
+  };
   const { node, project } = props;
   const supervisedInput =
     node.data.kind === 'train_input' && project.method !== 'patchcore';
@@ -262,6 +272,9 @@ export default function NodeOperationDialog(props: Props) {
       <DialogContent
         className={`node-operation-dialog ${['crop', 'align', 'input', 'train_input'].includes(node.data.kind) ? 'operation-wide' : ''}`}
         showCloseButton={!saving}
+        onPointerDownCapture={interact}
+        onKeyDownCapture={interact}
+        onInputCapture={interact}
       >
         <DialogTitle>{labels[node.data.kind]}</DialogTitle>
         {open && (
@@ -284,6 +297,7 @@ function OperationForm({
   inferenceSources,
   disabled,
   uploadProgress,
+  uploadResult,
   modelMessage,
   onUpload,
   onFolder,
@@ -330,6 +344,21 @@ function OperationForm({
     (data.normal_classes || ['OK', 'normal']).join(', '),
   );
   const [error, setError] = useState('');
+  // Uploads made while this dialog is open report here too: the page notices
+  // sit behind its backdrop.
+  const [uploadsBefore] = useState(uploadResult?.id ?? 0);
+  const upload =
+    uploadResult && uploadResult.id > uploadsBefore ? uploadResult : null;
+  const uploadOutcome = upload && (
+    <>
+      {upload.error && (
+        <p role="alert" className="operation-error">
+          {upload.error}
+        </p>
+      )}
+      {upload.message && <output aria-live="polite">{upload.message}</output>}
+    </>
+  );
   const inferenceInput = kind === 'input' && project.mode === 'inference';
   const inference = inferenceSelection(
     nodeImages(project, 'test'),
@@ -507,6 +536,7 @@ function OperationForm({
                 {uploadProgress && (
                   <output aria-live="polite">{uploadProgress}</output>
                 )}
+                {uploadOutcome}
               </>
             )}
             {image ? (
@@ -658,6 +688,7 @@ function OperationForm({
             {uploadProgress && (
               <output aria-live="polite">{uploadProgress}</output>
             )}
+            {uploadOutcome}
             <div className="operation-image-list">
               {galleryImages.map((i) => (
                 <div className="image-list-item" key={i.id}>
@@ -914,6 +945,7 @@ function OperationForm({
             <StudioButton
               type="button"
               className="primary"
+              data-agent-anchor="node-dialog.done"
               disabled={locked}
               onClick={close}
             >

@@ -845,6 +845,10 @@ class PublishRequest(BaseModel):
 def publish_version(pid,body:PublishRequest):
     with api.lock:
         artifact = record('artifacts',pid,body.artifact_id)
+        # One version per name and method; names published twice earlier stay as they are.
+        if any(item.get('method')==artifact['method'] and not item.get('deleted_at')
+               and str(item.get('name','')).strip()==body.name.strip() for item in records('versions',pid)):
+            raise ValueError('已有同名的檢測版本，請換一個名稱。')
         artifact_resource(pid,artifact)
         calibration = None
         trial = None

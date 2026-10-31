@@ -346,9 +346,13 @@ def session_facts(ctx: ToolContext, session: dict) -> dict:
         data['camera'] = source.get('index', 0)
     if session.get('dropped_frames'):
         data['dropped'] = session['dropped_frames']
-    if _finite(session.get('started_at')):
-        data['seconds'] = round((session.get('finished_at') or time.time()) - session['started_at'], 1)
     last = session.get('last_result') or {}
+    # Processing time and the video position reached are different numbers.
+    if _finite(session.get('started_at')):
+        data['run_seconds'] = round((session.get('finished_at') or time.time()) - session['started_at'], 1)
+    position = (last.get('frame') or {}).get('timestamp')
+    if source.get('kind') == 'video' and _finite(position):
+        data['video_seconds'] = round(position, 1)
     metrics = metric_facts(last.get('metrics'), node_labels(session['project_id'], session.get('pipeline_id')))
     if metrics:
         data['metrics'] = metrics

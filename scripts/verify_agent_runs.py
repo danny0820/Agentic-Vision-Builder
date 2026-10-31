@@ -5,8 +5,9 @@ protocol end to end: plan, server and browser steps, a failed step followed by
 a correction, a handoff, the final reply and the Gemini function-response
 rules (one response per call, same ids and order). It then checks run control
 in-process: replies held back until results are read, hard call/step limits,
-queued pause/cancel, connection timeouts, tool crashes, the project a run is
-bound to, readable timeline text and what reaches the model.
+queued pause/cancel, connection timeouts, what 繼續 runs after your pause, a
+page reload mid-run, tool crashes, the project a run is bound to, readable
+timeline text, what reaches the model and what handoff results report.
 
 `--live` sends real requests to Gemini (needs GEMINI_API_KEY in the
 environment or .env). The browser is simulated, so this checks the model,
@@ -139,8 +140,10 @@ class FakeGemini:
     def __init__(self):
         self.scenarios = {}
 
-    def add(self, tag, turns, gate=None):
-        self.scenarios[tag] = {'turns': list(turns), 'gate': gate, 'seen': [], 'entered': threading.Event()}
+    def add(self, tag, turns, gate=None, ids=False):
+        """`ids` names every call, as Gemini 3 does; otherwise calls carry no id."""
+        self.scenarios[tag] = {'turns': list(turns), 'gate': gate, 'seen': [], 'entered': threading.Event(),
+                               'ids': ids}
 
     def seen(self, tag, call):
         return self.scenarios[tag]['seen'][call]
@@ -159,9 +162,12 @@ class FakeGemini:
             scenario['gate'].wait(20)
         # Out of turns: a reply that always fails validation (too long).
         calls = scenario['turns'].pop(0) if scenario['turns'] else [('respond', {'message': '太長' * 1000})]
-        parts = [{'functionCall': {'name': name, 'args': args}} for name, args in calls]
+        ids = [f'c{len(scenario["seen"])}-{index}' if scenario['ids'] else None for index in range(len(calls))]
+        parts = [{'functionCall': {**({'id': id_} if id_ else {}), 'name': name, 'args': args}}
+                 for id_, (name, args) in zip(ids, calls)]
         return agent_gemini.GeminiTurn(content={'role': 'model', 'parts': parts},
-                                       calls=[{'id': None, 'name': name, 'args': args} for name, args in calls],
+                                       calls=[{'id': id_, 'name': name, 'args': args}
+                                              for id_, (name, args) in zip(ids, calls)],
                                        usage=dict(self.USAGE))
 
 
@@ -208,6 +214,16 @@ def protocol(http, project_id):
         """The function response Gemini received for call `index` of the previous turn."""
         return fake.seen(tag, call)[-1]['parts'][index]['functionResponse']['response']
 
+    def answered(tag, call):
+        """Every response to the previous turn, after checking Gemini's rule:
+        one per call, with the same ids, names and order."""
+        contents = fake.seen(tag, call)
+        calls = [part['functionCall'] for part in contents[-2]['parts']]
+        responses = [part['functionResponse'] for part in contents[-1]['parts']]
+        assert ([(item.get('id'), item['name']) for item in calls]
+                == [(item.get('id'), item['name']) for item in responses]), (calls, responses)
+        return [item['response'] for item in responses]
+
     # A reply written in the same turn as a question or a read waits for its result.
     fake.add('respond-wait', [
         [('ask_user', {'reason': '確認方法', 'question': '要用哪個方法？', 'options': ['A', 'B']}),
@@ -222,6 +238,8 @@ def protocol(http, project_id):
     assert run['final']['message'] == '好的，改用 B。' and run['model_calls'] == 3, (run['final'], run['model_calls'])
     assert reply('respond-wait', 1) == {'ok': True, 'result': {'answer': 'B'}}, reply('respond-wait', 1)
     assert reply('respond-wait', 1, 1)['ok'] is False and reply('respond-wait', 2, 1)['ok'] is False
+    # The reply is the plan's last step when only it is left.
+    assert [item['status'] for item in run['todos']] == ['done'], run['todos']
     print('replies wait for answers and reads: ok')
 
     # Limits are hard: oversized turns are cut and a reply that never validates ends the run.
@@ -252,7 +270,9 @@ def protocol(http, project_id):
     run = settled(run_id, 'cancelled', 'paused', 'completed')
     assert run['status'] == 'cancelled' and agent_runs.snapshot(run)['control_pending'] is None, run['status']
     gate = threading.Event()
-    fake.add('slow', [[('respond', {'message': '慢的完成'})]], gate=gate)
+    # The reply written while the pause waited is answered unrun on 繼續.
+    fake.add('slow', [[('respond', {'message': '暫停前寫好的回覆'})], [('respond', {'message': '慢的完成'})]],
+             gate=gate)
     fake.add('fast', [[('respond', {'message': '快的完成'})]])
     slow = start(None, 'verify-slow-run', '#slow')
     wait_for(lambda: fake.entered('slow'))
@@ -265,6 +285,7 @@ def protocol(http, project_id):
     assert settled(slow, 'paused')['pause']['reason'] == 'user'
     agent_runs.resume(slow)
     assert settled(slow, 'completed')['final']['message'] == '慢的完成'
+    assert answered('slow', 1)[0]['error'] == agent_runs.PAUSED_NOT_RUN, answered('slow', 1)
     agent_runs._queue_control(fast, 'cancel')
     agent_runs._advance_safe(fast)
     assert load(fast)['status'] == 'completed', 'a stale cancel changed a finished run'
@@ -298,6 +319,219 @@ def protocol(http, project_id):
     assert settled(run_id, 'completed')['final']['message'] == '畫面確認完成'
     print('connection timeouts and take-over: ok')
 
+    # 繼續 after your pause or take-over: what Gemini chose before it is answered
+    # unrun (no browser command is sent again) and the run goes back to Gemini
+    # with the note to read the screen first. A connection pause re-sends its
+    # command; a question still waits for your answer.
+    edits = [('flow.set_params', {'reason': '調 CLAHE', 'kind': 'clahe', 'params': {'clip_limit': 3}}),
+             ('flow.set_params', {'reason': '調模糊', 'kind': 'denoise', 'params': {'blur_kernel': 5}})]
+    interrupted = '你暫停了 J.A.R.V.I.S.，這一步沒有完成'
+    # (tag, turn, whether the page reported the step it was interrupted in)
+    for tag, turn, reported in (('take-over', edits, True), ('not-started', edits, False),
+                                ('take-over-one', edits[:1], True)):
+        fake.add(tag, [turn, [('respond', {'message': '已確認畫面'})]], ids=True)
+        run_id = start(project_id, f'verify-{tag}', f'#{tag}')
+        first = settled(run_id, 'awaiting_client')['pending']
+        agent_runs.pause(run_id)
+        if reported:
+            post_client(run_id, first['step_id'], ok=False, error=interrupted)
+        seq = load(run_id)['seq']
+        agent_runs.resume(run_id)
+        run = settled(run_id, 'completed')
+        resent = [event for event in agent_runs._events_after(run_id, seq) if event['type'] == 'client_command']
+        assert not resent and run['model_calls'] == 2, (resent, run['model_calls'])
+        assert [step['tool'] for step in run['steps']] == ['flow.set_params', 'respond'], run['steps']
+        assert run['steps'][0]['status'] == 'failed' and 'ui.read_view' not in run['steps'][0]['error']
+        responses = answered(tag, 1)
+        unrun = len(turn) - 1 if reported else len(turn)
+        expected = [interrupted] * (len(turn) - unrun) + [agent_runs.PAUSED_NOT_RUN] * unrun
+        assert [response['error'] for response in responses] == expected, responses
+        assert any('ui.read_view' in response.get('note', '') for response in responses), responses
+    fake.add('reconnect', [[('ui.read_view', {'reason': '看畫面'})], [('respond', {'message': '畫面確認完成'})]])
+    run_id = start(None, 'verify-reconnect', '#reconnect')
+    pending = settled(run_id, 'awaiting_client')['pending']
+    agent_runs._pause(run_id, 'client_timeout', expect=(pending['step_id'], pending['issued_at']))
+    agent_runs.resume(run_id)
+    run = load(run_id)
+    assert run['status'] == 'awaiting_client' and run['pending']['step_id'] == pending['step_id'], run['pending']
+    post_client(run_id, pending['step_id'], ok=True, summary='已讀取畫面')
+    assert settled(run_id, 'completed')['final']['message'] == '畫面確認完成'
+    fake.add('question', [[('ask_user', {'reason': '確認', 'question': '要繼續嗎？', 'options': ['要', '不要']})],
+                          [('respond', {'message': '好的，繼續'})]])
+    run_id = start(None, 'verify-question', '#question')
+    question = settled(run_id, 'awaiting_user')['pending']
+    agent_runs.pause(run_id)
+    agent_runs.resume(run_id)
+    run = load(run_id)
+    assert run['status'] == 'awaiting_user' and run['pending']['step_id'] == question['step_id'], run['pending']
+    agent_runs.resolve_answer(run_id, agent_runs.Answer(step_id=question['step_id'], answer='要'))
+    assert settled(run_id, 'completed')['final']['message'] == '好的，繼續'
+    # The handoff or job wait itself resumes, but what Gemini queued behind it
+    # is answered unrun, whether you finish the handoff before or after 繼續.
+    handoff_tool = registry.TOOLS['ui.handoff']
+
+    def handoff_payload(ctx, args):
+        # The runtime is under test here, not the tool's readiness checks.
+        return {'kind': 'handoff', 'target': args.target, 'message': args.message, 'prefill': {},
+                'page': 'any', 'anchor': args.target}
+
+    def finish_handoff(run_id, pending):
+        agent_runs.resolve_handoff(run_id, agent_runs.HandoffOutcome(step_id=pending['step_id'], outcome='done'))
+
+    def end_wait(run_id, pending):
+        with agent_runs._lock(run_id):
+            run = load(run_id)
+            run['pending']['deadline'] = time.time() - 1
+            agent_runs._save(run)
+        agent_runs._resolve_job(run_id)
+
+    queued = service.uid()
+    service.put_job({'id': queued, 'project_id': project_id, 'kind': 'inference', 'status': 'queued',
+                     'method': 'patchcore', 'progress': 0, 'total': 3, 'created': time.time(), 'results': []})
+    save = ('ui.handoff', {'reason': '請你保存', 'target': 'project.save', 'message': '請按儲存草稿'})
+    wait_call = ('jobs.wait', {'reason': '等工作', 'timeout_s': 30,
+                               'job': registry.ToolContext(service, {'project_id': project_id}).alias('job', queued)})
+    registry.TOOLS['ui.handoff'] = dataclasses.replace(handoff_tool, run=handoff_payload)
+    try:
+        # (tag, first call, status it waits in, how it resolves, resolved while still paused)
+        for tag, first, waiting, resolve, early in (
+                ('handoff-after', save, 'awaiting_user', finish_handoff, False),
+                ('handoff-during', save, 'awaiting_user', finish_handoff, True),
+                ('job-after', wait_call, 'waiting_job', end_wait, False)):
+            fake.add(tag, [[first, edits[0]], [('respond', {'message': '已確認畫面'})]], ids=True)
+            run_id = start(project_id, f'verify-{tag}', f'#{tag}')
+            pending = settled(run_id, waiting)['pending']
+            agent_runs.pause(run_id)
+            seq = load(run_id)['seq']
+            if early:
+                resolve(run_id, pending)
+            agent_runs.resume(run_id)
+            if not early:
+                assert load(run_id)['status'] == waiting, load(run_id)['status']
+                resolve(run_id, pending)
+            run = settled(run_id, 'completed')
+            resent = [event for event in agent_runs._events_after(run_id, seq) if event['type'] == 'client_command']
+            assert not resent and run['model_calls'] == 2, (resent, run['model_calls'])
+            assert [step['tool'] for step in run['steps']] == [first[0], 'respond'], run['steps']
+            responses = answered(tag, 1)
+            assert responses[0]['ok'] and responses[1]['error'] == agent_runs.PAUSED_NOT_RUN, responses
+            assert any('ui.read_view' in response.get('note', '') for response in responses), responses
+    finally:
+        registry.TOOLS['ui.handoff'] = handoff_tool
+    service.put_job({**service.get_job(queued), 'status': 'cancelled'})
+    print('resume after your pause: ok')
+
+    # A reload mid-run loses the page's unsaved draft with the run's earlier
+    # edits. The first report from the reloaded page says so (reloaded, set by
+    # hooks/use-agent-run.ts): the step it was running, the next step it then
+    # refuses to run, a read it runs afresh, your answer or your handoff. The
+    # calls queued behind it are answered unrun with reload wording (never the
+    # pause text), Gemini is told, and nothing acts on the screen until it has
+    # seen it again (an edit sent with the read waits for the read's result);
+    # a reply written in the same turn as a refused edit waits.
+    validate, read = ('flow.validate', {'reason': '檢查接線'}), ('ui.read_view', {'reason': '確認畫面'})
+    claim = ('respond', {'message': '兩項修改都完成了'})
+    redone = ('respond', {'message': '已確認畫面並重做修改'})
+    in_flight = '畫面在執行這一步時重新整理或關閉，這一步沒有完成；請先確認目前畫面狀態'
+    not_run = '畫面重新整理過，這一步沒有執行；未保存的修改可能已遺失，請先確認目前畫面狀態'
+
+    def command(run_id, name):
+        """The browser command the run waits for next, which must be `name`."""
+        run = settled(run_id, 'awaiting_client', 'awaiting_user', 'waiting_job', 'paused', 'completed', 'failed')
+        assert run['status'] == 'awaiting_client' and run['pending']['name'] == name, \
+            (run['status'], run['pending'], run['final'])
+        return run['pending']
+
+    def told(responses, index):
+        assert agent_runs.RELOADED_NOTE in responses[index].get('note', ''), responses
+        assert '暫停' not in json.dumps(responses, ensure_ascii=False), responses
+
+    fake.add('reload', [[edits[0], edits[1], validate, claim], [edits[1], claim], [read, edits[0]], edits, [redone]],
+             ids=True)
+    run_id = start(project_id, 'verify-reload', '#reload')
+    first = settled(run_id, 'awaiting_client')['pending']
+    post_client(run_id, first['step_id'], ok=True, summary='已調整 CLAHE')
+    cut = wait_for(lambda: (pending := load(run_id)['pending']) and pending['step_id'] != first['step_id'] and pending)
+    seq = load(run_id)['seq']
+    post_client(run_id, cut['step_id'], ok=False, error=in_flight, reloaded=True)
+    post_client(run_id, command(run_id, 'ui.read_view')['step_id'], ok=True, summary='已讀取畫面')
+    # The edit sent with the read is not run: Gemini sees the read first.
+    assert command(run_id, 'flow.set_params') and load(run_id)['model_calls'] == 4, load(run_id)['model_calls']
+    for _ in edits:
+        post_client(run_id, command(run_id, 'flow.set_params')['step_id'], ok=True, summary='已重做修改')
+    run = settled(run_id, 'completed')
+    sent = [event['data']['name'] for event in agent_runs._events_after(run_id, seq) if event['type'] == 'client_command']
+    assert sent == ['ui.read_view', 'flow.set_params', 'flow.set_params'], sent
+    assert ([step['tool'] for step in run['steps']]
+            == ['flow.set_params'] * 2 + ['ui.read_view'] + ['flow.set_params'] * 2 + ['respond']), run['steps']
+    assert run['final']['message'] == redone[1]['message'], run['final']
+    responses = answered('reload', 1)
+    assert [item.get('error') for item in responses] == [None, in_flight] + [agent_runs.RELOADED_NOT_RUN] * 2, responses
+    told(responses, 1)
+    # An edit chosen before the read is refused, and so is the reply sent with
+    # it; one sent with the read waits for Gemini to see the read; then edits
+    # run again.
+    assert answered('reload', 2) == [{'ok': False, 'error': agent_runs.RELOADED_NOT_RUN},
+                                     {'ok': False, 'error': agent_runs.RESPOND_WITHHELD}], answered('reload', 2)
+    assert answered('reload', 3) == [{'ok': True, 'result': {'summary': '已讀取畫面'}},
+                                     {'ok': False, 'error': agent_runs.REREAD_WITHHELD}], answered('reload', 3)
+    assert all(item['ok'] for item in answered('reload', 4)) and 'reread' not in load(run_id), load(run_id)
+    # Reloaded between steps: the page refuses the next edit it is given.
+    fake.add('reload-next', [[edits[0]], [edits[1], validate, claim], [read], [redone]], ids=True)
+    run_id = start(project_id, 'verify-reload-next', '#reload-next')
+    post_client(run_id, settled(run_id, 'awaiting_client')['pending']['step_id'], ok=True, summary='已調整 CLAHE')
+    post_client(run_id, command(run_id, 'flow.set_params')['step_id'], ok=False, error=not_run, reloaded=True)
+    post_client(run_id, command(run_id, 'ui.read_view')['step_id'], ok=True, summary='已讀取畫面')
+    assert settled(run_id, 'completed')['final']['message'] == redone[1]['message']
+    responses = answered('reload-next', 2)
+    assert [item['error'] for item in responses] == [not_run] + [agent_runs.RELOADED_NOT_RUN] * 2, responses
+    told(responses, 0)
+    # A connection pause (the reload took long) still ends with the late report.
+    fake.add('reload-timeout', [edits, [read], [redone]], ids=True)
+    run_id = start(project_id, 'verify-reload-timeout', '#reload-timeout')
+    pending = settled(run_id, 'awaiting_client')['pending']
+    agent_runs._pause(run_id, 'client_timeout', expect=(pending['step_id'], pending['issued_at']))
+    assert load(run_id)['pause']['reason'] == 'client_timeout', load(run_id)['pause']
+    post_client(run_id, pending['step_id'], ok=False, error=in_flight, reloaded=True)
+    post_client(run_id, command(run_id, 'ui.read_view')['step_id'], ok=True, summary='已讀取畫面')
+    settled(run_id, 'completed')
+    responses = answered('reload-timeout', 1)
+    assert [item['error'] for item in responses] == [in_flight, agent_runs.RELOADED_NOT_RUN], responses
+    told(responses, 0)
+    # A read the reloaded page runs (afresh) counts as reading the screen again.
+    fake.add('reload-read', [[read, edits[0]], [edits[0]], [redone]], ids=True)
+    run_id = start(project_id, 'verify-reload-read', '#reload-read')
+    post_client(run_id, settled(run_id, 'awaiting_client')['pending']['step_id'], ok=True, summary='已讀取畫面',
+                reloaded=True)
+    post_client(run_id, command(run_id, 'flow.set_params')['step_id'], ok=True, summary='已調整 CLAHE')
+    run = settled(run_id, 'completed')
+    responses = answered('reload-read', 1)
+    assert responses[0]['ok'] and responses[1]['error'] == agent_runs.RELOADED_NOT_RUN, responses
+    told(responses, 0)
+    assert [step['tool'] for step in run['steps']] == ['ui.read_view', 'flow.set_params', 'respond'], run['steps']
+    ask = ('ask_user', {'reason': '確認', 'question': '要保存嗎？', 'options': ['要', '不要']})
+    registry.TOOLS['ui.handoff'] = dataclasses.replace(handoff_tool, run=handoff_payload)
+    try:
+        for tag, first, resolve in (
+                ('reload-handoff', save, lambda run_id, step_id: agent_runs.resolve_handoff(
+                    run_id, agent_runs.HandoffOutcome(step_id=step_id, outcome='done', reloaded=True))),
+                ('reload-answer', ask, lambda run_id, step_id: agent_runs.resolve_answer(
+                    run_id, agent_runs.Answer(step_id=step_id, answer='要', reloaded=True)))):
+            fake.add(tag, [[first, edits[0]], [save], [read], [redone]], ids=True)
+            run_id = start(project_id, f'verify-{tag}', f'#{tag}')
+            resolve(run_id, settled(run_id, 'awaiting_user')['pending']['step_id'])
+            post_client(run_id, command(run_id, 'ui.read_view')['step_id'], ok=True, summary='已讀取畫面')
+            run = settled(run_id, 'completed')
+            responses = answered(tag, 1)
+            assert responses[0]['ok'] and responses[1]['error'] == agent_runs.RELOADED_NOT_RUN, responses
+            told(responses, 0)
+            # A handoff chosen before the read is refused as well.
+            assert answered(tag, 2) == [{'ok': False, 'error': agent_runs.RELOADED_NOT_RUN}], answered(tag, 2)
+            assert [step['tool'] for step in run['steps']] == [first[0], 'ui.read_view', 'respond'], run['steps']
+    finally:
+        registry.TOOLS['ui.handoff'] = handoff_tool
+    print('reload mid-run: ok')
+
     # A crashing tool fails its step, is logged, and the run continues.
     logger = logging.getLogger('backend.agent_runs')
     records, original = Records(), registry.TOOLS['context.projects']
@@ -318,6 +552,28 @@ def protocol(http, project_id):
     assert run['status'] == 'completed' and run['steps'][0]['status'] == 'failed', run['steps']
     assert any(record.exc_info for record in records.records), 'the crash was not logged'
     print('tool crash: ok')
+
+    # Calls queued behind a failed step of the same turn assumed it worked: a
+    # handoff (or edit) there is answered unrun, reads still run.
+    def fails(ctx, args):
+        raise registry.ToolError('這個區域無法設定', hint='先切換到訓練流程')
+
+    registry.TOOLS['context.projects'] = dataclasses.replace(original, run=fails)
+    try:
+        fake.add('failed-batch', [
+            [('context.projects', {'reason': '設定區域'}),
+             ('ui.handoff', {'reason': '請你建立', 'target': 'project.create', 'message': '區域已設定，請建立專案'}),
+             ('context.label_datasets', {'reason': '確認資料集'})],
+            [('respond', {'message': '區域沒有設定成功，改用其他做法'})]])
+        run = settled(start(None, 'verify-failed-batch', '#failed-batch'), 'completed', 'failed', 'awaiting_user')
+    finally:
+        registry.TOOLS['context.projects'] = original
+    assert run['status'] == 'completed', (run['status'], run.get('pending'))
+    assert [step['tool'] for step in run['steps']] == ['context.projects', 'context.label_datasets', 'respond']
+    responses = answered('failed-batch', 1)
+    assert responses[1] == {'ok': False, 'error': agent_runs.FAILED_NOT_RUN}, responses[1]
+    assert responses[2]['ok'] is True, responses[2]
+    print('calls after a failed step: ok')
 
     # Readable timeline text; refs and hints reach only the model.
     image_id = service.uid()
@@ -361,6 +617,25 @@ def protocol(http, project_id):
     assert shown['describe'] == '查看「scratch_001.png」' and shown['summary'] == '「scratch_001.png」已就緒', shown
     assert reply('display', 1)['hint'] == f'先對 {image_ref} 執行 inference.run', reply('display', 1)
     assert reply('display', 1, 1) == {'ok': True, 'result': {'image': image_ref}, 'hint': '模型專用提示'}
+    # A name written over its own ref, or right next to it, is shown once.
+    version_id = service.uid()
+    with service.db() as connection:
+        connection.execute('INSERT INTO versions VALUES(?,?,?)',
+                           (version_id, project_id, json.dumps({'id': version_id, 'name': 'x', 'created': time.time()})))
+    version_ref = registry.ToolContext(service, {'project_id': project_id}).alias('version', version_id)
+    with service.db() as connection:
+        connection.execute('UPDATE versions SET body=? WHERE id=?', (json.dumps(
+            {'id': version_id, 'name': f'transistor {version_ref}', 'created': time.time()}), version_id))
+    ctx = registry.ToolContext(service, {'project_id': project_id})
+    assert registry.humanize(f'用 transistor {version_ref} 檢測', ctx) == f'用 transistor {version_ref} 檢測'
+    assert registry.humanize(f'用 {version_ref} 檢測', ctx) == f'用「transistor {version_ref}」檢測'
+    assert registry.humanize(f'圖片 {image_ref}「scratch_001.png」已就緒', ctx) == '圖片「scratch_001.png」已就緒'
+    # Tool names and node kinds never reach the timeline; instructions for Gemini stay in its error.
+    assert registry.humanize('執行影片測試 realtime.test_video', ctx) == '執行影片測試'
+    assert registry.humanize('訓練資料集 (train_input)：匯入良品', ctx) == '訓練資料集：匯入良品'
+    assert registry.humanize('目前流程為 train_input→crop→preprocess', ctx) == '目前流程為訓練資料集→ROI 裁切→模型前處理'
+    assert registry.readable_error('流程已有「ROI 裁切」；要調整請用 flow.set_params。') == '流程已有「ROI 裁切」。'
+    assert registry.readable_error('有未儲存的變更；請先交棒「儲存草稿」（project.save）。') == '有未儲存的變更。'
     print('readable timeline and model-only hints: ok')
 
     # Browser facts: label images and custom nodes become refs, generator tokens are metered.
@@ -386,13 +661,6 @@ def protocol(http, project_id):
 
     # A run stays bound to its project: another project's handoff is not adopted, project.open is.
     project_ref = registry.ToolContext(service, {'project_id': project_id}).alias('project', other)
-    handoff_tool = registry.TOOLS['ui.handoff']
-
-    def handoff_payload(ctx, args):
-        # The runtime is under test here, not the tool's readiness checks.
-        return {'kind': 'handoff', 'target': args.target, 'message': args.message, 'prefill': {},
-                'page': 'any', 'anchor': args.target}
-
     registry.TOOLS['ui.handoff'] = dataclasses.replace(handoff_tool, run=handoff_payload)
     try:
         fake.add('switch', [
@@ -410,7 +678,7 @@ def protocol(http, project_id):
         describe = run['steps'][-1]['describe']
         assert '「另一個專案」' in describe and project_ref not in describe, describe
         handoff = reply('switch', 1)
-        assert handoff['result'] == {'outcome': 'other_project'} and 'note' in handoff, handoff
+        assert handoff['result'] == {'outcome': 'other_project', 'action': '儲存草稿'} and 'note' in handoff, handoff
         post_client(run_id, run['pending']['step_id'], ok=True, summary='已開啟專案')
         run = settled(run_id, 'completed')
         opened = reply('switch', 2)
@@ -458,6 +726,89 @@ def protocol(http, project_id):
     assert job.get('cancel_requested') is True, job
     service.put_job({**job, 'status': 'cancelled'})
     print('job waits and stopping started work: ok')
+
+    # Handoff results name the action as the callout shows it, and saves report
+    # what was stored (your threshold, confidence and version name, not the
+    # values Gemini suggested or prefilled).
+    from backend import lifecycle
+    from backend.agent_tools import prompt, ui
+
+    fake.add('action', [[('ui.handoff', {'reason': '請你保存', 'target': 'project.save', 'message': '保存剛才的修改'})],
+                        [('respond', {'message': '你略過了保存'})]], ids=True)
+    run_id = start(project_id, 'verify-action', '#action')
+    agent_runs.resolve_handoff(run_id, agent_runs.HandoffOutcome(
+        step_id=settled(run_id, 'awaiting_user')['pending']['step_id'], outcome='skipped'))
+    settled(run_id, 'completed')
+    assert answered('action', 1) == [{'ok': True, 'result': {'outcome': 'skipped', 'action': '儲存草稿'}}], \
+        answered('action', 1)
+    calibrations, project = {}, service.load_project(project_id)
+    for method, rules in (('patchcore', lifecycle.Rules(threshold=2.9, pixel_threshold=1.5, min_area=40)),
+                          ('classifier', lifecycle.Rules(confidence=.6, normal_classes=['OK']))):
+        calibrations[method] = service.uid()
+        service.put_job({'id': calibrations[method], 'project_id': project_id, 'kind': 'calibration',
+                         'split': 'calibration', 'status': 'completed', 'method': method, 'created': time.time(),
+                         'results': []})
+        project.calibrations[method] = {'job_id': calibrations[method], 'method': method, 'sources': [],
+                                        'rules': rules.model_dump()}
+    service.store_project(project_id, project)
+    version_id = service.uid()
+    lifecycle.save_record('versions', project_id, {'id': version_id, 'name': '刮傷檢測 v2', 'method': 'patchcore',
+                                                   'created': time.time()})
+    ready = ui._preconditions
+    # The saved records are under test here, not whether the buttons are ready.
+    ui._preconditions = lambda ctx, target: None
+    try:
+        fake.add('saved', [
+            [('ui.handoff', {'reason': '請你調門檻', 'target': 'calibration.adjust', 'message': '建議門檻 3.5'})],
+            [('ui.handoff', {'reason': '請你保存', 'target': 'calibration.save', 'message': '建議最低信心 0.5'})],
+            [('ui.handoff', {'reason': '請你發布', 'target': 'version.publish', 'message': '發布新版本',
+                             'prefill': {'name': '刮傷檢測 v1'}})],
+            [('respond', {'message': '門檻與版本已保存'})]], ids=True)
+        run_id = start(project_id, 'verify-saved', '#saved')
+        for target, data in (('calibration.adjust', {'job_id': calibrations['patchcore']}),
+                             ('calibration.save', {'job_id': calibrations['classifier']}),
+                             ('version.publish', {'version_id': version_id})):
+            pending = wait_for(lambda: (run := load(run_id))['status'] == 'awaiting_user'
+                               and run['pending']['target'] == target and run['pending'])
+            agent_runs.resolve_handoff(run_id, agent_runs.HandoffOutcome(
+                step_id=pending['step_id'], outcome='done', data=data))
+        settled(run_id, 'completed')
+    finally:
+        ui._preconditions = ready
+    adjusted, saved, published = (answered('saved', call)[0]['result'] for call in (1, 2, 3))
+    alias = registry.ToolContext(service, {'project_id': project_id}).alias
+    assert adjusted == {'outcome': 'done', 'action': '調整判定門檻', 'job_id': alias('job', calibrations['patchcore']),
+                        'rules': {'threshold': 2.9, 'pixel_threshold': 1.5, 'min_area': 40}}, adjusted
+    assert saved == {'outcome': 'done', 'action': '保存校準設定', 'job_id': alias('job', calibrations['classifier']),
+                     'rules': {'confidence': .6, 'normal_classes': ['OK']}}, saved
+    assert published == {'outcome': 'done', 'action': '發布檢測版本', 'version_id': alias('version', version_id),
+                         'name': '刮傷檢測 v2'}, published
+    # What Gemini reads: the callout already names the action (the browser's
+    # HANDOFF_TARGETS labels, which are not always the button's text), and
+    # replies take that name, the saved rules and version name from the result.
+    declared = next(item for item in registry.declarations() if item['name'] == 'ui.handoff')
+    message = declared['parametersJsonSchema']['properties']['message']['description']
+    rule = [line for line in prompt.system_prompt().splitlines() if 'action' in line]
+    assert '操作名稱' in message and rule and 'rules' in rule[0] and 'name' in rule[0], (message, rule)
+    assert '按鈕名稱' not in message + prompt.system_prompt(), message
+    print('handoff results: ok')
+
+    # Where to look, where to count and what passes are yours: the tools refuse
+    # to fill them in and point at the handoffs that let you set them.
+    from backend.agent_tools import pipeline
+    for kind, params in (('detection_roi', {'roi_box': '0,0,1,1'}), ('custom_logic', {'min_ratio': 1.3}),
+                         ('detector', {'confidence': .5}), (None, {'line': {'x1': .5}})):
+        try:
+            pipeline.check_params(kind, params)
+        except registry.ToolError as error:
+            assert 'pipeline.configure' in (error.hint or ''), error.hint
+        else:
+            raise AssertionError(f'{kind} {params} must be left to you')
+    assert pipeline.check_params('tracker', {'max_missed': 10}) == {'max_missed': 10}
+    assert pipeline.check_params('custom_logic', {'line_id': 'line-b'}) == {'line_id': 'line-b'}
+    assert 'flow.set_region' not in registry.TOOLS
+    assert {'flow.region', 'pipeline.configure'} <= set(ui.HANDOFF_TARGETS)
+    print('settings left to you: ok')
 
 
 def live(http, project_id):

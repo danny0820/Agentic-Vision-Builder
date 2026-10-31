@@ -48,6 +48,21 @@ USAGE_KEYS = ('prompt', 'cached', 'output', 'thoughts')
 UNSEEN_EXEMPT = {'plan.set', 'ui.focus'}
 RESPOND_WITHHELD = ('這則回覆寫在同一回合前面步驟的結果出來之前（失敗、使用者的回答、交棒結果、工作結果或讀取到的資料），'
                     '所以沒有送出；請根據這些結果再用 respond 回覆。')
+# Answer to the calls Gemini chose before you paused or took over: after 繼續
+# they are not run, because you may have changed the screen meanwhile.
+PAUSED_NOT_RUN = '你暫停過 J.A.R.V.I.S.，這一步沒有執行；畫面可能已被你修改，請先用 ui.read_view 確認目前狀態再繼續'
+# The same after the page reloaded during the run: its unsaved draft, with the
+# edits of this run's earlier steps, is gone. Also the answer to screen
+# changes Gemini chooses before it has read the screen again.
+RELOADED_NOT_RUN = ('畫面重新整理過，這一步沒有執行；未保存的草稿（包括這次任務先前的修改）可能已遺失，'
+                    '請先用 ui.read_view 確認目前狀態再繼續')
+RELOADED_NOTE = ('畫面在這次任務中重新整理過，未保存的草稿（包括這次任務先前步驟的修改）可能已遺失；'
+                 '先用 ui.read_view 確認目前狀態，需要時重做，不可說遺失的修改已完成。')
+# Screen changes sent in the same turn as that re-read wait for its result.
+REREAD_WITHHELD = '畫面重新整理過，這一步寫在 ui.read_view 的結果出來之前，所以沒有執行；請根據讀取到的畫面再決定是否重做'
+# Answer to the calls Gemini queued behind a step of the same turn that failed:
+# they assumed it worked (a handoff saying it was done, edits on the wrong flow).
+FAILED_NOT_RUN = '同一回合前面的步驟失敗了，這一步沒有執行；請先根據失敗的結果修正，再決定是否重做這一步'
 SWITCHED = '已切換專案：先前的 img/v/a/j/s/p/vid 參照都已失效，'
 
 api = None
@@ -99,12 +114,15 @@ class ClientResult(BaseModel):
     summary: str = Field(default='', max_length=300)
     data: dict[str, Any] = Field(default_factory=dict)
     error: str | None = Field(default=None, max_length=400)
+    # The tab reloaded since it ran this run's earlier steps (see _reloaded).
+    reloaded: bool = False
 
 
 class Answer(BaseModel):
     model_config = ConfigDict(extra='forbid')
     step_id: str = Field(min_length=1, max_length=40)
     answer: str = Field(min_length=1, max_length=600)
+    reloaded: bool = False
 
 
 class HandoffOutcome(BaseModel):
@@ -112,6 +130,7 @@ class HandoffOutcome(BaseModel):
     step_id: str = Field(min_length=1, max_length=40)
     outcome: Literal['done', 'skipped']
     data: dict[str, Any] = Field(default_factory=dict)
+    reloaded: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -200,7 +219,7 @@ def _public_pending(pending: dict | None) -> dict | None:
 
 
 def snapshot(run: dict) -> dict:
-    hidden = {'batch', 'notes', '_events', 'work', 'view', 'final_attempts', 'budget_noted'}
+    hidden = {'batch', 'notes', '_events', 'work', 'view', 'final_attempts', 'budget_noted', 'reread'}
     public = {key: value for key, value in run.items() if key not in hidden}
     public['pending'] = _public_pending(run.get('pending'))
     # A pause/cancel waiting for the current Gemini call or tool to return.
@@ -362,7 +381,7 @@ def _execute_call(run: dict, call: dict) -> str:
         args, reason, todo = registry.validate_args(item, call.get('args') or {})
     except ValidationError as exc:
         message = registry.error_text(exc)
-        _finish_step(run, step, False, error=message)
+        _finish_step(run, step, False, error=registry.readable_error(message))
         _resolve_batch_call(run, _response(call, ok=False, error=message, run=run))
         return 'continue'
     # Timeline text names records instead of refs; the model keeps the refs.
@@ -388,7 +407,8 @@ def _execute_call(run: dict, call: dict) -> str:
         outcome = item.run(ctx, args)
     except (ToolError, HTTPException, ValueError, ValidationError, KeyError, LookupError) as exc:
         message = registry.error_text(exc)
-        _finish_step(run, step, False, error=registry.humanize(message, ctx))
+        # The model reads the whole error; the timeline drops what was written for it.
+        _finish_step(run, step, False, error=registry.humanize(registry.readable_error(message), ctx))
         _resolve_batch_call(run, _response(call, ok=False, error=message, hint=getattr(exc, 'hint', ''), run=run))
         return 'continue'
     except Exception:
@@ -414,7 +434,8 @@ def _execute_call(run: dict, call: dict) -> str:
         # The page refuses project-scoped commands when it shows another project.
         run['pending'] = {'kind': 'client', 'step_id': step['id'], 'name': item.name, 'args': payload,
                           'page': item.page, 'anchor': anchor, 'describe': step['describe'],
-                          'project_id': run.get('project_id'), 'issued_at': time.time()}
+                          'project_id': run.get('project_id'), 'issued_at': time.time(),
+                          'timeout': item.timeout or CLIENT_TIMEOUT}
         _publish_step(run, step)
         _set_status(run, 'awaiting_client')
         _emit(run, 'client_command', _public_pending(run['pending']))
@@ -443,13 +464,31 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1] + '…'
 
 
+def _changes_screen(name: str) -> bool:
+    """Browser commands and handoffs other than reads (ui.read_view, ui.focus, validation)."""
+    item = registry.TOOLS.get(name)
+    return item is not None and item.executor in ('client', 'pause') and item.risk != 'R0'
+
+
+def _after_failure(run: dict, name: str) -> bool:
+    """A call that acts (an edit, compute, a question or handoff) queued behind a
+    failed step of its own turn; reads still run."""
+    item = registry.TOOLS.get(name)
+    if item is None or (item.risk == 'R0' and item.executor != 'pause'):
+        return False
+    current = max(run.get('model_calls', 1) - 1, 0)
+    return any(step.get('call') == current and step['status'] == 'failed' for step in run['steps'])
+
+
 def _respond_blocked(run: dict) -> bool:
     """True when a reply of the current turn was written before facts it has not seen.
 
-    A failed step, a suspension (your answer, a handoff outcome, a job result)
-    or a read earlier in the same batch all produce results the model must
-    read before it may reply.
+    A failed step, a call refused before a re-read (see _advance), a suspension
+    (your answer, a handoff outcome, a job result) or a read earlier in the
+    same batch all produce results the model must read before it may reply.
     """
+    if run['batch'].get('refused'):
+        return True
     current = max(run.get('model_calls', 1) - 1, 0)
     return any(step.get('call') == current and step['tool'] != 'respond' and (
         step['status'] == 'failed' or step.get('executor') == 'pause'
@@ -550,13 +589,19 @@ def _call_model(run: dict, history: list):
     run['batch'] = {'calls': turn.calls, 'index': 0, 'responses': []}
 
 
-def _complete(run: dict, history: list):
+def _complete(run: dict, history: list, replied: bool = True):
     final = run.get('final') or {}
-    if run.get('todos'):
-        for item in run['todos']:
+    todos = run.get('todos')
+    if todos:
+        # A reply forced by the step or token limits leaves unfinished work pending.
+        cut = bool(run.get('final_attempts'))
+        for item in todos:
             if item['status'] == 'active':
-                item['status'] = 'done'
-        _emit(run, 'todos', {'todos': run['todos']})
+                item['status'] = 'pending' if cut else 'done'
+        # The reply itself is the plan's last step (explain, report) when only it is left.
+        if replied and todos[-1]['status'] == 'pending' and all(item['status'] == 'done' for item in todos[:-1]):
+            todos[-1]['status'] = 'done'
+        _emit(run, 'todos', {'todos': todos})
     run['pending'] = None
     _emit(run, 'final', final)
     _set_status(run, 'completed')
@@ -575,7 +620,7 @@ def _budget_stop(run: dict, history: list):
     message += '\n你可以再送出需求讓我接著做。'
     run['final'] = {'message': message, 'suggestions': ['接著完成剩下的步驟'] if left else [], 'insight': None}
     run['batch'] = None
-    _complete(run, history)
+    _complete(run, history, replied=False)
 
 
 def _pause_state(run: dict, reason: str) -> bool:
@@ -665,6 +710,19 @@ def _advance(run_id: str):
                          else '這次任務的步驟數已達上限，這個呼叫未執行；請用 respond 總結目前進度與下一步。')
                 _resolve_batch_call(run, _response(call, ok=False, error=error))
                 continue
+            if run.get('reread') and _changes_screen(call['name']):
+                # After a reload nothing acts on the screen before Gemini has
+                # seen it again (a read of this turn counts once its result is
+                # back with Gemini), and a reply of this turn waits for this answer.
+                batch['refused'] = True
+                error = REREAD_WITHHELD if run['reread'] == 'read' else RELOADED_NOT_RUN
+                _resolve_batch_call(run, _response(call, ok=False, error=error, run=run))
+                continue
+            if _after_failure(run, call['name']):
+                # Gemini wrote these calls before it saw the failure.
+                batch['refused'] = True
+                _resolve_batch_call(run, _response(call, ok=False, error=FAILED_NOT_RUN, run=run))
+                continue
             if _execute_call(run, call) == 'suspend':
                 _save(run, history)
                 return
@@ -673,6 +731,9 @@ def _advance(run_id: str):
         if batch:
             history.append({'role': 'user', 'parts': batch['responses']})
             run['batch'] = None
+            if run.get('reread') == 'read':
+                # Gemini now has the screen read after the reload.
+                run.pop('reread')
             if run.get('final'):
                 _complete(run, history)
                 return
@@ -742,6 +803,7 @@ def _resume_with(run_id: str, step_id: str, expected: str, build):
         response = build(run, step, call, pending)
         _resolve_batch_call(run, response)
         run['pending'] = None
+        _drop_queued(run)
         if run['status'] == 'paused' and (run.get('pause') or {}).get('reason') == 'user':
             # Answering while the user paused only records the answer; resume continues.
             run['pause']['resume_status'] = 'running'
@@ -781,11 +843,27 @@ def _switched(run: dict, project_id: str) -> str | None:
     return text
 
 
+def _reloaded(run: dict):
+    """The tab reloaded during the run and lost its unsaved draft, with the
+    edits of the steps it ran before: Gemini is told, the calls it queued behind
+    this step are answered unrun (_drop_queued), and nothing acts on the screen
+    until it has seen it again (the result of a ui.read_view, see _advance)."""
+    run.setdefault('notes', []).append(RELOADED_NOTE)
+    run['batch']['reloaded'] = True
+    run['reread'] = True
+
+
 def resolve_client(run_id: str, body: ClientResult):
     data = _bounded(body.data)
 
     def build(run, step, call, pending):
         model, ui = _model_data(data)
+        if body.reloaded:
+            _reloaded(run)
+        if body.ok and pending.get('name') == 'ui.read_view' and run.get('reread'):
+            # The page always reads afresh after a reload, so edits may run
+            # again once this batch, with the read, is back with Gemini.
+            run['reread'] = 'read'
         # The custom-node generator is a separate Gemini call; meter it here.
         if _meter(run, ui.pop('usage', None)):
             _emit(run, 'usage', dict(run['usage']))
@@ -797,20 +875,45 @@ def resolve_client(run_id: str, body: ClientResult):
                     model['digest'] = text
         ctx = ToolContext(api, run)
         model = _alias_ids(ctx, model, str(pending.get('name', '')).startswith('label.'))
-        # Browser texts already name records (never refs), so they are shown as sent.
-        _finish_step(run, step, body.ok, body.summary, body.error, ui=ui or None)
+        # Browser texts already name records (never refs); instructions written
+        # for Gemini in an error stay out of the timeline.
+        _finish_step(run, step, body.ok, body.summary, registry.readable_error(body.error), ui=ui or None)
         return _response(call, ok=body.ok, data=model, summary=body.summary, error=body.error, run=run)
     return _resume_with(run_id, body.step_id, 'client', build)
 
 
 def resolve_answer(run_id: str, body: Answer):
     def build(run, step, call, pending):
+        if body.reloaded:
+            _reloaded(run)
         _finish_step(run, step, True, f'你的回答：{body.answer[:80]}')
         return _response(call, ok=True, data={'answer': body.answer.strip()}, run=run)
     return _resume_with(run_id, body.step_id, 'question', build)
 
 
+def _persisted(run: dict, target: str, values: dict) -> dict:
+    """What a completed save stored, read back from the project, so the reply
+    states your values instead of the ones Gemini suggested."""
+    from . import lifecycle
+    from .agent_tools.digest import rule_facts
+
+    try:
+        if target in ('calibration.save', 'calibration.adjust'):
+            project = api.load_project(run['project_id'])
+            calibration = next((item for item in project.calibrations.values()
+                                if item.get('job_id') == values.get('job_id')), project.calibration)
+            if calibration:
+                return {'rules': rule_facts(calibration.get('method') or project.method, calibration.get('rules'))}
+        elif target == 'version.publish' and isinstance(values.get('version_id'), str):
+            return {'name': lifecycle.record('versions', run['project_id'], values['version_id'])['name']}
+    except Exception:  # The outcome stands; the model can still read the project.
+        log.exception('Agent run %s could not read back what %s saved', run['id'], target)
+    return {}
+
+
 def resolve_handoff(run_id: str, body: HandoffOutcome):
+    from .agent_tools.ui import HANDOFF_TARGETS
+
     data = _bounded(body.data)
 
     def build(run, step, call, pending):
@@ -818,8 +921,13 @@ def resolve_handoff(run_id: str, body: HandoffOutcome):
         target = str(pending.get('target', ''))
         values = {key: value for key, value in data.items() if isinstance(value, (str, int, float, bool))}
         reported = values.get('project_id')
-        facts = {'outcome': body.outcome}
+        # The action as the callout names it (not always the button's text), so
+        # replies name it as you saw it.
+        action = HANDOFF_TARGETS.get(target, ('', '', ''))[2]
+        facts = {'outcome': body.outcome, **({'action': action} if action else {})}
         summary = '你已完成這個操作' if done else '你選擇略過這一步'
+        if body.reloaded:
+            _reloaded(run)
         digest_text = None
         if done and isinstance(reported, str) and reported and reported != run.get('project_id'):
             if target == 'project.create' or not run.get('project_id'):
@@ -835,7 +943,9 @@ def resolve_handoff(run_id: str, body: HandoffOutcome):
         if done:
             ctx = ToolContext(api, run)
             aliased = _alias_ids(ctx, values, target.startswith('label.'))
-            facts.update({key: value for key, value in aliased.items() if key != 'outcome'})
+            facts.update({key: value for key, value in aliased.items() if key not in ('outcome', 'action')})
+            if facts['outcome'] == 'done':
+                facts.update(_persisted(run, target, values))
         if digest_text:
             facts['digest'] = digest_text
         _finish_step(run, step, True, summary)
@@ -886,6 +996,7 @@ def _resolve_job(run_id: str):
                 **progress, 'status': 'still_running', 'job_status': progress.get('status')})
         _resolve_batch_call(run, response)
         run['pending'] = None
+        _drop_queued(run)
         _set_status(run, 'running')
         _save(run, history)
         resume = True
@@ -913,7 +1024,8 @@ def _watch():
                     continue
                 pending = json.loads(row['body']).get('pending') or {}
                 issued = pending.get('issued_at')
-                if isinstance(issued, (int, float)) and time.time() - issued > CLIENT_TIMEOUT:
+                limit = pending.get('timeout') or CLIENT_TIMEOUT
+                if isinstance(issued, (int, float)) and time.time() - issued > limit:
                     _pause(row['id'], 'client_timeout', expect=(pending.get('step_id'), issued))
             except Exception:
                 log.exception('Agent run watcher failed for run %s', row['id'])
@@ -973,6 +1085,48 @@ def cancel(run_id: str):
         _release(run_id, lock)
 
 
+def _drop_paused_calls(run: dict, error: str = PAUSED_NOT_RUN):
+    """Answer what Gemini chose before your pause (or a reload) without running it.
+
+    The browser command still pending (it never ran, or its result never came)
+    and the rest of the batch get `error`, once each and in order, so the run
+    goes back to Gemini, which reads the screen again first.
+    """
+    pending = run.get('pending')
+    if pending and pending.get('kind') == 'client':
+        step = next((item for item in run['steps'] if item['id'] == pending.get('step_id')), None)
+        if step and step['status'] not in ('done', 'failed', 'skipped'):
+            # The timeline names no tools: only the first clause is shown.
+            _finish_step(run, step, False, error=error.split('；')[0])
+        run['pending'] = None
+    batch = run.get('batch')
+    if not batch or run.get('final'):
+        return
+    while batch['index'] < len(batch['calls']):
+        call = batch['calls'][batch['index']]
+        if call['name'] == 'respond' and run.get('final_attempts', 0) >= MAX_FINAL_ATTEMPTS:
+            break  # Gemini may not reply again: its last reply is still delivered.
+        _resolve_batch_call(run, _response(call, ok=False, error=error, run=run))
+    if run.get('notes') and batch['responses']:
+        # Nothing was left unrun: the note rides on the last result Gemini has
+        # not seen yet, so it arrives before Gemini decides again.
+        payload = batch['responses'][-1]['functionResponse']['response']
+        payload['note'] = '；'.join(([payload['note']] if payload.get('note') else []) + run.pop('notes'))[:400]
+
+
+def _drop_queued(run: dict):
+    """Once a step resolves, answer the calls Gemini queued behind it unrun
+    when the page reloaded meanwhile (_reloaded), or when 繼續 restored a
+    question, handoff or job wait that you paused (exactly as when you resolve
+    it while still paused)."""
+    batch = run['batch']
+    paused = batch.pop('paused', False)
+    if batch.pop('reloaded', False):
+        _drop_paused_calls(run, RELOADED_NOT_RUN)
+    elif paused:
+        _drop_paused_calls(run)
+
+
 def resume(run_id: str):
     if _take_control(run_id, only='pause'):
         # The pause was still queued: dropping it is the whole resume.
@@ -994,11 +1148,20 @@ def resume(run_id: str):
         run.setdefault('notes', []).append('使用者剛才暫停或接手過畫面；若要修改畫面草稿，先用 ui.read_view 確認目前狀態。'
                                            if reason == 'user' else '畫面曾中斷連線；必要時先用 ui.read_view 確認狀態。')
         pending = run.get('pending')
-        if target == 'awaiting_client' and pending:
+        if reason == 'user' and target in ('running', 'awaiting_client'):
+            # You may have changed the screen while paused: Gemini's earlier
+            # choices are answered unrun instead of being carried out now.
+            _drop_paused_calls(run)
+            _set_status(run, 'running')
+        elif target == 'awaiting_client' and pending:
             pending['issued_at'] = time.time()
             _set_status(run, 'awaiting_client')
             _emit(run, 'client_command', _public_pending(pending))
         elif target in ('awaiting_user', 'waiting_job') and pending:
+            if reason == 'user':
+                # Your answer, handoff or the job still resumes the run; what
+                # Gemini queued behind it is dropped (_drop_queued).
+                run['batch']['paused'] = True
             _set_status(run, target)
             _emit(run, pending['kind'], _public_pending(pending))
         else:

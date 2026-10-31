@@ -11,6 +11,8 @@ tool reports numbers, ages and labels the same way.
 from __future__ import annotations
 
 import math
+import os
+from pathlib import Path
 import re
 import sqlite3
 import threading
@@ -23,6 +25,9 @@ from .registry import ToolContext, ToolError
 
 METHOD_NAMES = {'patchcore': 'PatchCore 異常檢測', 'classifier': '影像分類', 'detector': '物件偵測',
                 'pixel_compare': '像素差異（練習）'}
+# Workstation default weights when the training panel's path is empty.
+WEIGHT_ENV = {'patchcore': 'PATCHCORE_MODEL_PATH', 'classifier': 'CLASSIFIER_MODEL_PATH',
+              'detector': 'DETECTOR_MODEL_PATH'}
 MODE_NAMES = {'train': '訓練流程', 'inference': '檢測流程'}
 SPLIT_NAMES = {'train': '訓練', 'calibration': '校準', 'test': '測試', 'unassigned': '未分配', 'all': '全部'}
 JOB_KINDS = {'training': '訓練', 'inference': '圖片檢測', 'calibration': '校準'}
@@ -295,8 +300,10 @@ def _select(connection, table: str, pid: str, fields: tuple, limit: int, live: b
 
 
 def _images_line(ctx: ToolContext, project, images: list[dict]) -> str:
+    # Detector and classifier training reads the imported dataset, never these images.
+    apart = '；訓練用的標註資料集另計，見訓練設定' if project.method in ('detector', 'classifier') else ''
     if not images:
-        return '圖片：0 張（需要時交棒 images.upload）'
+        return f'圖片：0 張（需要時交棒 images.upload{apart}）'
     ids = {image['id'] for image in images}
     membership = image_membership(project)
     used = set()
@@ -314,7 +321,7 @@ def _images_line(ctx: ToolContext, project, images: list[dict]) -> str:
     unassigned = len(ids - used)
     if unassigned:
         parts.append(f'未分配 {unassigned}')
-    line = f'圖片 {len(images)} 張：' + '、'.join(parts)
+    line = f'圖片 {len(images)} 張：' + '、'.join(parts) + (f'（{apart[1:]}）' if apart else '')
     golden = golden_id(project)
     if golden in ids:
         line += f'｜定位基準圖 {ref(ctx, "image", golden)}'
@@ -337,6 +344,11 @@ def _render(api, ctx: ToolContext, pid: str) -> str:
             # Classifier/detector training reads the imported dataset, never the project's image sets.
             line += '、訓練資料集 ' + ('已匯入' if training.dataset_path or training.dataset_id
                                   else '未匯入（images.upload split=train）')
+        # Training refuses to start without readable weights (lifecycle.start_training).
+        path = training.model_path.strip() or os.getenv(WEIGHT_ENV.get(method, ''), '')
+        line += '、初始權重 ' + ('未設定（只能由對方填：ui.focus training.field.model_path）'
+                              if not path or not Path(path).is_file()
+                              else '已填寫' if training.model_path.strip() else '用工作站預設')
         lines.append(line)
     calibration = project.calibrations.get(method)
     if calibration:

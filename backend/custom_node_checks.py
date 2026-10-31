@@ -15,7 +15,8 @@ def frame_payload(index=1, objects=None, events=None):
 
 
 def observed(x, y=50, reliable=True):
-    return {'object_id': 'object-7', 'track_id': 7, 'observed': reliable,
+    # The tracker gives string track_ids, like every probe here.
+    return {'object_id': 'object-7', 'track_id': 'track-7', 'observed': reliable,
             'bbox': [x - 4, y - 4, x + 4, y + 4], 'label': 'part', 'confidence': .99}
 
 

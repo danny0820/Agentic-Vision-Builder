@@ -174,8 +174,11 @@ def validated_plan(api, recipe, context):
                 raise ValueError('自訂節點版本不存在') from exc
             metadata = capabilities(definition)
             resolved_definitions[node['id']] = definition
-            data['params'] = params_with_defaults(data.get('params', {}), definition['params_schema'])
-            pixel_params(data['params'], definition['params_schema'], {'width': 1, 'height': 1})
+            try:
+                data['params'] = params_with_defaults(data.get('params', {}), definition['params_schema'])
+                pixel_params(data['params'], definition['params_schema'], {'width': 1, 'height': 1})
+            except ValueError as exc:
+                raise ValueError(f'{data.get("label") or definition["name"]}：{exc}') from exc
             data.setdefault('label', definition['name'])
             if metadata['purpose'] == 'classification':
                 routes, thresholds = data['params'].get('routes', {}), data['params'].get('thresholds', {})

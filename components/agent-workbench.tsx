@@ -836,8 +836,8 @@ export default function AgentWorkbench({
                 className="agent-image-permission"
                 title={
                   allowImages
-                    ? 'J.A.R.V.I.S. 可以查看結果圖與標註圖（縮小後傳送，會多用一些 token）'
-                    : '允許 J.A.R.V.I.S. 查看結果圖與標註圖，以便解讀誤判或建議標註'
+                    ? 'J.A.R.V.I.S. 可以查看結果圖（縮小後傳送，會多用一些 token）'
+                    : '允許 J.A.R.V.I.S. 查看結果圖，以便解讀誤判'
                 }
                 disabled={busy}
                 onClick={() => setAllowImages(!allowImages)}

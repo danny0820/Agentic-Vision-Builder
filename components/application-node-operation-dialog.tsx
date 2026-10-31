@@ -34,21 +34,27 @@ type Props = {
   onApply: (params: JsonObject, imageId: string) => void;
   // Parameters an Agent step just changed, highlighted in the summary.
   flash?: ParameterFlash | null;
+  // Opening and closing, so Agent steps wait while you edit the node.
+  onOpenChange?: (open: boolean) => void;
 };
 
 const SUMMARY_LIMIT = 8;
 
 export default function ApplicationNodeOperationDialog(props: Props) {
   const [open, setOpen] = useState(false);
-  const { node, fields, flash } = props;
+  const { node, fields, flash, onOpenChange } = props;
   const hasVisualField = Object.entries(fields).some(([key, schema]) =>
     isVisualApplicationField(node, key, schema),
   );
   const entries = Object.entries(fields);
+  const change = (next: boolean) => {
+    setOpen(next);
+    onOpenChange?.(next);
+  };
 
   return (
     <>
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog open={open} onOpenChange={change}>
         <DialogTrigger
           render={
             <StudioButton
@@ -68,7 +74,7 @@ export default function ApplicationNodeOperationDialog(props: Props) {
             <OperationForm
               {...props}
               hasVisualField={hasVisualField}
-              close={() => setOpen(false)}
+              close={() => change(false)}
             />
           )}
         </DialogContent>

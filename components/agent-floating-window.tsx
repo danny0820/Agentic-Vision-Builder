@@ -4,11 +4,13 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type PointerEvent,
   type ReactNode,
   type Ref,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Bot,
   CircleAlert,
@@ -80,6 +82,14 @@ function resizeFromTopLeft(bounds: Bounds, dx: number, dy: number): Bounds {
     Math.max(Math.min(360, bottom - 16), bounds.height - dy),
   );
   return { x: right - width, y: bottom - height, width, height };
+}
+// Where the window opens: the bottom-right corner at the standard size.
+function cornerBounds(width: number, height: number): Bounds {
+  return clampAgentBounds(
+    { x: width - 416, y: height - 536, width: 400, height: 520 },
+    width,
+    height,
+  );
 }
 
 function covers(bounds: Bounds, target: Box, margin = 14) {
@@ -242,6 +252,9 @@ export default function AgentFloatingWindow({
   const bar = useOperatingBar(open && running);
   const aside = useRef<HTMLElement>(null);
   const dismissed = useRef<string | null>(null);
+  // Until you move or resize the window it stays in the bottom-right corner
+  // as the viewport changes; after that it stays where you put it.
+  const placed = useRef(false);
   const gesture = useRef<{
     mode: 'move' | 'resize';
     x: number;
@@ -251,24 +264,15 @@ export default function AgentFloatingWindow({
   useEffect(() => {
     function resize() {
       setNarrow(window.innerWidth < 640);
-      setBounds((current) =>
-        clampAgentBounds(current, window.innerWidth, window.innerHeight),
-      );
+      if (!placed.current)
+        setBounds(cornerBounds(window.innerWidth, window.innerHeight));
+      else
+        setBounds((current) =>
+          clampAgentBounds(current, window.innerWidth, window.innerHeight),
+        );
     }
     let settle = 0;
     const frame = requestAnimationFrame(() => {
-      setBounds(
-        clampAgentBounds(
-          {
-            x: window.innerWidth - 416,
-            y: window.innerHeight - 536,
-            width: 400,
-            height: 520,
-          },
-          window.innerWidth,
-          window.innerHeight,
-        ),
-      );
       resize();
       settle = requestAnimationFrame(() => setSettled(true));
     });
@@ -348,6 +352,7 @@ export default function AgentFloatingWindow({
     if (dodge) {
       dismissed.current = dodge.anchor;
       setDodge(null);
+      placed.current = true;
     }
     if (shown !== bounds) setBounds(shown);
     gesture.current = {
@@ -365,6 +370,7 @@ export default function AgentFloatingWindow({
     if (!current) return;
     const dx = event.clientX - current.x,
       dy = event.clientY - current.y;
+    if (dx || dy) placed.current = true;
     if (current.mode === 'resize') {
       setBounds(resizeFromTopLeft(current.bounds, dx, dy));
       return;
@@ -386,6 +392,7 @@ export default function AgentFloatingWindow({
     setDragging(false);
   }
   function size(width: number, height: number) {
+    placed.current = true;
     setBounds((current) =>
       clampAgentBounds(
         { ...current, width, height },
@@ -484,6 +491,7 @@ export default function AgentFloatingWindow({
             )
               return;
             event.preventDefault();
+            placed.current = true;
             setBounds((current) =>
               resizeFromTopLeft(
                 current,
@@ -648,6 +656,15 @@ export function AgentLauncher({
   );
 }
 
+const subscribeNothing = () => () => undefined;
+
+// The top bar's status strip, where the minimized launcher rests: no page
+// control sits there, unlike the workspace corners below (the label
+// inspector's 刪除圖片, canvas controls). Without it the launcher floats in
+// the bottom-right corner.
+const topbarSlot = () =>
+  document.querySelector<HTMLElement>('.topbar .top-status');
+
 export function AgentSurface({
   full,
   open,
@@ -669,6 +686,14 @@ export function AgentSurface({
   // Minimizing removes the focused button with the window; the launcher
   // that replaces it takes focus instead of <body>.
   const focusLauncher = useRef(false);
+  // The launcher appears once the page has hydrated and its slot is known,
+  // so it never flashes in the corner first.
+  const client = useSyncExternalStore(
+    subscribeNothing,
+    () => true,
+    () => false,
+  );
+  const slot = useSyncExternalStore(subscribeNothing, topbarSlot, () => null);
   useEffect(() => {
     if (open || full || !focusLauncher.current) return;
     focusLauncher.current = false;
@@ -689,9 +714,10 @@ export function AgentSurface({
         {children}
       </div>
     );
+  const pill = <AgentLauncher ref={launcher} onOpen={onOpen} />;
   return (
     <>
-      {!open && <AgentLauncher ref={launcher} onOpen={onOpen} />}
+      {!open && client && (slot ? createPortal(pill, slot) : pill)}
       <AgentFloatingWindow
         open={open}
         onMinimize={() => {

@@ -43,10 +43,12 @@ def _box(value):
         x, y, w, h = (float(value[key]) for key in ('x', 'y', 'w', 'h'))
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError('物件框需要正規化 x、y、w、h') from exc
+    # Rounded YOLO centers may cross either edge by a hair; those boxes are clamped.
     if (not all(math.isfinite(n) for n in (x, y, w, h))
-            or min(x, y) < 0 or min(w, h) <= 0
+            or min(x, y) < -0.000001 or min(w, h) <= 0
             or x + w > 1.000001 or y + h > 1.000001):
         raise ValueError('物件框必須位於 ROI 內，且寬高必須大於零')
+    x, y = max(x, 0.), max(y, 0.)
     return {'label': _class_name(value.get('label')),
             'x': x, 'y': y, 'w': min(w, 1 - x), 'h': min(h, 1 - y)}
 

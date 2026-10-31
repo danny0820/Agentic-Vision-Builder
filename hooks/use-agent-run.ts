@@ -9,6 +9,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { api } from '@/lib/inspection';
 import {
   collectAgentView,
+  followAgentWork,
   getAgentCommand,
   HANDOFF_TARGETS,
   navigateAgent,
@@ -18,6 +19,7 @@ import {
   waitForAgentCommand,
   type AgentCommandContext,
   type AgentCommandResult,
+  type AgentWork,
 } from '@/lib/agent-bridge';
 import {
   isRunActive,
@@ -81,8 +83,10 @@ const MAX_VIEW_CHARS = 23000;
 const MAX_RESULT_CHARS = 18000;
 const POLL_WAIT_S = 15;
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
-// Below the server's 45 s client timeout, so a stuck handler reports first.
-const COMMAND_TIMEOUT_MS = 40000;
+// The server's client timeout when the command names none; a stuck handler
+// reports this much before it.
+const CLIENT_TIMEOUT_S = 45;
+const COMMAND_MARGIN_MS = 5000;
 const ANCHOR_WAIT_MS = 600;
 const CHANGES_LINGER_MS = 6000;
 const FINISHED_FLASH_MS = 2800;
@@ -101,6 +105,8 @@ const PACE = {
 // A paused step may finish what it already started; its real outcome is
 // reported instead of a guess when it ends within this grace.
 const PAUSE_GRACE_MS = 1500;
+// 繼續 waits at most this long for that outcome to be reported first.
+const RESUME_WAIT_MS = PAUSE_GRACE_MS + 2000;
 // A handoff report gives up after this many server errors (5xx).
 const MAX_SERVER_ERRORS = 5;
 // Web Lock held by the one tab that operates a run's client steps.
@@ -110,6 +116,8 @@ const PAUSED_STEP_ERROR =
   '你暫停了 J.A.R.V.I.S.，這一步沒有完成；繼續後會先確認畫面狀態';
 const INTERRUPTED_STEP_ERROR =
   '畫面在執行這一步時重新整理或關閉，這一步沒有完成；請先確認目前畫面狀態';
+const RELOADED_STEP_ERROR =
+  '畫面重新整理過，這一步沒有執行；未保存的修改可能已遺失，請先確認目前畫面狀態';
 const OFFLINE_ERROR = '無法連線到 InspectFlow 服務，正在重新連線…';
 const PROJECT_MISMATCH_ERROR =
   '你已切換到其他專案，這一步沒有執行；請切回原專案，或讓我用 project.open 開啟目前的專案。';
@@ -124,7 +132,6 @@ const PROJECT_FREE_COMMANDS = new Set([
   'ui.read_view',
   'ui.focus',
   'label.open',
-  'label.suggest',
   'label.next',
 ]);
 // Handoffs that do not act on the run's project: creating one, and labeling
@@ -135,6 +142,35 @@ const PROJECT_FREE_HANDOFFS = new Set<HandoffTarget>([
   'label.upload',
   'label.create_dataset',
 ]);
+// Buttons a handoff's preparer may point at before the requested one (the
+// other mode tab, an upload, an earlier stage, a draft to save first) and the
+// action your click on them reports. Completing it points at the next button;
+// nothing else you do moves the page.
+// Closing buttons of your node dialog a handoff points at first: closing it
+// any way (完成, 取消, outside) moves the handoff on to its button.
+const DIALOG_EXITS = new Set(['node-dialog.save', 'node-dialog.done']);
+// A handoff at a button that opens a dialog points at the dialog's apply
+// button while you have it open.
+const DIALOG_APPLY: Partial<Record<string, string>> = {
+  'pipeline.node-dialog.open': 'pipeline.node-dialog.apply',
+};
+const HANDOFF_STEP_ANCHORS: Partial<Record<string, HandoffTarget>> = {
+  'project.save': 'project.save',
+  // 套用並保存 in your own node dialog saves the whole draft.
+  'node-dialog.save': 'project.save',
+  'flow.mode.train': 'flow.mode_train',
+  'flow.mode.inference': 'flow.mode_inference',
+  'images.upload': 'images.upload',
+  'node-dialog.open': 'images.upload',
+  'flow.inspector': 'images.upload',
+  'training.start': 'training.start',
+  'calibration.run': 'calibration.run',
+  'calibration.save': 'calibration.save',
+  'publish.save': 'version.publish',
+  'pipeline.save': 'pipeline.save',
+  'custom.save': 'custom_node.save',
+  'label.create-dataset': 'label.create_dataset',
+};
 
 // ---------------------------------------------------------------------------
 // Signals for the operating overlay (connection state, finished-run flash)
@@ -225,18 +261,21 @@ function storeConversation(projectKey: string, conversationId: string) {
   return conversationId;
 }
 
+// Reports set `reloaded` once after the tab reloaded (see reloadedRun).
 type ClientResultBody = {
   step_id: string;
   ok: boolean;
   summary: string;
   data: Record<string, unknown>;
   error: string | null;
+  reloaded?: boolean;
 };
 
 type HandoffBody = {
   step_id: string;
   outcome: 'done' | 'skipped';
   data: Record<string, unknown>;
+  reloaded?: boolean;
 };
 
 type StepRecord =
@@ -275,6 +314,23 @@ function readStepRecord(runId: string, stepId: string) {
 
 function writeStepRecord(runId: string, stepId: string, record: StepRecord) {
   writeStorage('session', stepKey(runId, stepId), JSON.stringify(record));
+}
+
+// One per page load. Kept with a run's step records: the load whose draft
+// the run's steps edited in this tab. It moves to a new load when that load
+// runs a step, or once its report that the page reloaded was delivered.
+const PAGE_LOAD = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+const loadKey = (runId: string) => stepKey(runId, 'load');
+
+// An earlier load of this tab ran the run's client steps: the page reloaded
+// since, and its unsaved draft, with the edits those steps made, is gone.
+function reloadedRun(runId: string) {
+  const load = readStorage('session', loadKey(runId));
+  return load !== null && load !== PAGE_LOAD;
+}
+
+function markRunLoad(runId: string) {
+  writeStorage('session', loadKey(runId), PAGE_LOAD);
 }
 
 function clearStepRecords(runId: string) {
@@ -418,7 +474,11 @@ function waitForVisible(signal?: AbortSignal) {
 // Settles with the handler's result, or rejects once the step is aborted, so
 // a handler that ignores its signal can never block the queue. A paused step
 // gets a short grace first: what it already changed is then reported as is.
-function settleCommand(task: Promise<AgentCommandResult>, signal: AbortSignal) {
+function settleCommand(
+  task: Promise<AgentCommandResult>,
+  signal: AbortSignal,
+  timeoutMs: number,
+) {
   return new Promise<AgentCommandResult>((resolve, reject) => {
     if (signal.aborted) {
       reject(abortError(signal));
@@ -444,7 +504,7 @@ function settleCommand(task: Promise<AgentCommandResult>, signal: AbortSignal) {
     const timer = setTimeout(() => {
       cleanup();
       resolve({ ok: false, error: '畫面操作逾時，這一步沒有完成' });
-    }, COMMAND_TIMEOUT_MS);
+    }, timeoutMs);
     signal.addEventListener('abort', onAbort, { once: true });
     task.then(
       (value) => {
@@ -515,6 +575,17 @@ function handoffFacts(data: Record<string, unknown>) {
     else if (typeof value === 'boolean') facts[key] = value;
   }
   return facts;
+}
+
+// Work a server step started for the page to show (ToolResult.ui.follow).
+function followedWork(step: RunStep): AgentWork | null {
+  const follow = step.ui?.follow;
+  return isRecord(follow) &&
+    (follow.kind === 'job' || follow.kind === 'session') &&
+    typeof follow.id === 'string' &&
+    follow.id
+    ? { kind: follow.kind, id: follow.id }
+    : null;
 }
 
 // The backend validates RunView strictly; keep the payload inside its limits.
@@ -766,6 +837,9 @@ async function waitForAnchor(
   }
 }
 
+// Space kept free at the bottom of the viewport for the progress pill.
+const BOTTOM_CLEARANCE = 88;
+
 // Scroll offset that brings [start, end] inside [low, high] with a margin;
 // a span larger than the view is aligned at its start.
 function nearestOffset(start: number, end: number, low: number, high: number) {
@@ -789,7 +863,16 @@ export function revealAgentElement(
   const inset = agentTopInset();
   const { rect, box } = agentVisibility(element, frame, inset);
   const needed = Math.min(rect.height, 48);
-  if (box && box.bottom - box.top >= needed) return false;
+  // Buttons must be fully on screen and clear of the bottom edge, where the
+  // minimized progress pill sits; otherwise a click can land on the pill.
+  const small = rect.height <= 120;
+  const bottomLimit = window.innerHeight - BOTTOM_CLEARANCE;
+  if (
+    box &&
+    box.bottom - box.top >= (small ? rect.height - 1 : needed) &&
+    (!small || frame.pinned || box.bottom <= bottomLimit)
+  )
+    return false;
   const behavior: ScrollBehavior = reduced ? 'auto' : 'smooth';
   // How far the inner scrolls move the element, for the outer containers.
   let dx = 0;
@@ -815,8 +898,9 @@ export function revealAgentElement(
     const band = window.innerHeight - low;
     const start = rect.top - dy;
     const shown =
-      Math.min(start + rect.height, window.innerHeight) - Math.max(start, low);
-    if (shown < needed) {
+      Math.min(start + rect.height, small ? bottomLimit : window.innerHeight) -
+      Math.max(start, low);
+    if (shown < (small ? rect.height - 1 : needed)) {
       window.scrollBy({
         top:
           rect.height > band
@@ -926,6 +1010,11 @@ type HandoffWatch = {
   prefill: Record<string, string>;
   phase: 'idle' | 'preparing' | 'ready';
   resolved: boolean;
+  // You completed the step it pointed at: it points at the next button as
+  // soon as J.A.R.V.I.S. may move the page (after 繼續 when paused).
+  stepDone: boolean;
+  // The button that opened the dialog the handoff now points into.
+  opener?: string;
   // Cancels a running preparation and its pointer preroll.
   abort: AbortController;
   unsubscribe: () => void;
@@ -964,6 +1053,7 @@ class AgentRunEngine {
   private transientShowing = false;
   private endedRunId: string | null = null;
   private livePointer: string | null = null;
+  // Runs seen active in this tab whose end has not been shown yet.
   private readonly liveRuns = new Set<string>();
   // Highest snapshot seq merged per run; the event cursor may still lag.
   private readonly merged = new Map<string, number>();
@@ -1095,13 +1185,19 @@ class AgentRunEngine {
     const run = this.activeRun();
     const text = answer.trim().slice(0, 600);
     if (!run || !text) return;
+    // Your answer reports a reload too (see executeClient), only once, and
+    // only from the tab operating the run: the run's draft is there, not in
+    // a duplicated tab or one that no longer operates the run.
+    const reloaded = this.holdsLease(run.id) && reloadedRun(run.id);
     try {
       this.merge(
         await api<RunSnapshot>(`/agent/runs/${run.id}/answer`, 'POST', {
           step_id: stepId,
           answer: text,
+          ...(reloaded ? { reloaded } : {}),
         }),
       );
+      if (reloaded) markRunLoad(run.id);
       this.commit({ error: '' });
     } catch (error) {
       this.commit({ error: errorText(error, '無法送出你的回答') });
@@ -1176,6 +1272,9 @@ class AgentRunEngine {
     // Continuing from this tab makes it the one that operates the screen,
     // even when another (hidden) tab held the run's steps.
     this.claimLease(run.id, true);
+    // The step you paused may still finish within its grace: its outcome is
+    // reported first, so 繼續 does not answer it as never run.
+    await Promise.race([this.chain, wait(RESUME_WAIT_MS)]);
     try {
       this.merge(
         await api<RunSnapshot>(`/agent/runs/${run.id}/resume`, 'POST'),
@@ -1659,6 +1758,7 @@ class AgentRunEngine {
     if (!before) return;
     let run = before;
     let flash: RunStep | null = null;
+    let work: AgentWork | null = null;
     const now = Date.now() / 1000;
     for (const event of events) {
       const next = reduceRun(run, event);
@@ -1668,10 +1768,11 @@ class AgentRunEngine {
         event.type === 'step' &&
         event.data.executor === 'server' &&
         event.data.status === 'done' &&
-        event.data.anchor &&
         now - event.at < FRESH_EVENT_S
-      )
-        flash = event.data;
+      ) {
+        if (event.data.anchor) flash = event.data;
+        work = followedWork(event.data) ?? work;
+      }
     }
     if (run === before) return;
     const ahead = this.merged.get(runId) ?? 0;
@@ -1685,12 +1786,44 @@ class AgentRunEngine {
         progress: run.progress,
       });
       this.sync();
+      if (work) this.followWork(runId, work);
       return;
     }
     this.merged.delete(runId);
     this.replace(run);
     this.sync();
     if (flash) this.flashStep(flash);
+    if (work) this.followWork(runId, work);
+  }
+
+  // Only the tab operating the run follows its work, while the run goes on
+  // (not paused or being stopped) on the project open here.
+  private canFollow(runId: string) {
+    const run = this.latest();
+    return (
+      this.attached &&
+      run?.id === runId &&
+      isRunActive(run.status) &&
+      run.status !== 'paused' &&
+      !this.state.stopping &&
+      !this.state.pausing &&
+      !this.pauseRequest &&
+      this.holdsLease(runId) &&
+      !!run.project_id &&
+      run.project_id === this.projectId
+    );
+  }
+
+  // A job Gemini just started on the server: the page shows it as if you had
+  // started it (lib/page-agent followJob). Queued behind client steps, so it
+  // never races a command over the same page state; a pause or stop on the
+  // way stops it.
+  private followWork(runId: string, work: AgentWork) {
+    if (!this.canFollow(runId)) return;
+    const following = () => this.canFollow(runId);
+    this.chain = this.chain
+      .then(() => (following() ? followAgentWork(work, following) : undefined))
+      .catch(() => undefined);
   }
 
   // ---- side effects driven by the run state ------------------------------
@@ -1752,6 +1885,9 @@ class AgentRunEngine {
     this.clearOverlays();
     if (this.livePointer === run.conversation_id) this.setLivePointer(null);
     if (!this.liveRuns.has(run.id)) return;
+    // Shown once: reopening this conversation later (another project and
+    // back) must not replay the end of a run you already saw.
+    this.liveRuns.delete(run.id);
     clearStepRecords(run.id);
     // Diff badges stay a moment so you can see what changed, then fade.
     clearTimeout(this.changesTimer);
@@ -1831,17 +1967,32 @@ class AgentRunEngine {
       this.queued.delete(`${runId}:${stepId}`);
       return;
     }
-    const record = readStepRecord(runId, stepId);
+    // A reload since this tab ran the run's earlier steps lost the unsaved
+    // draft with their edits: the next report says so (until delivered, see
+    // postClientResult), and only a read runs before Gemini has seen the
+    // screen again. That read runs afresh: an earlier result of it describes
+    // the page before the reload.
+    const reloaded = reloadedRun(runId);
+    if (!reloaded) markRunLoad(runId);
+    const fresh = reloaded && pending.name === 'ui.read_view';
+    const record = fresh ? null : readStepRecord(runId, stepId);
     if (record?.kind === 'client') {
       // Already executed (the result POST was lost): report, never re-run.
-      await this.postClientResult(runId, record.body);
-      return;
-    }
-    if (record?.kind === 'started') {
       await this.postClientResult(
         runId,
-        failedBody(stepId, INTERRUPTED_STEP_ERROR),
+        reloaded ? { ...record.body, reloaded } : record.body,
       );
+      return;
+    }
+    const interrupted = record?.kind === 'started';
+    if (interrupted || (reloaded && !fresh)) {
+      const body = failedBody(
+        stepId,
+        interrupted ? INTERRUPTED_STEP_ERROR : RELOADED_STEP_ERROR,
+      );
+      if (reloaded) body.reloaded = true;
+      writeStepRecord(runId, stepId, { kind: 'client', body });
+      await this.postClientResult(runId, body);
       return;
     }
     // The run's refs were resolved against its own project; never apply
@@ -1895,6 +2046,7 @@ class AgentRunEngine {
       return;
     }
     const body = clientBody(stepId, result);
+    if (reloaded) body.reloaded = true;
     writeStepRecord(runId, stepId, { kind: 'client', body });
     if (this.pauseRequest) await this.pauseRequest;
     this.scheduleRelease(
@@ -1918,11 +2070,14 @@ class AgentRunEngine {
     if (pending.name === 'ui.focus') return this.focusCommand(pending, signal);
     let handler = getAgentCommand(pending.name);
     if (useAgentUi.getState().follow || !handler) {
+      let refusal: string | undefined;
       try {
-        await navigateAgent(pending.page);
+        refusal = await navigateAgent(pending.page);
       } catch {
         // A missing workbench is reported below.
       }
+      // Your open node dialog keeps the page where it is: nothing ran.
+      if (refusal) return { ok: false, error: refusal };
       throwIfAborted(signal);
       handler = await waitForAgentCommand(pending.name);
       throwIfAborted(signal);
@@ -1942,6 +2097,7 @@ class AgentRunEngine {
       await settleCommand(
         Promise.resolve().then(() => run(pending.args ?? {}, ctx)),
         signal,
+        (pending.timeout ?? CLIENT_TIMEOUT_S) * 1000 - COMMAND_MARGIN_MS,
       ),
     );
     // Paused while the handler ran, yet it finished within the grace: a
@@ -2133,10 +2289,10 @@ class AgentRunEngine {
           ),
         );
         this.setOffline(false);
-        return;
+        break;
       } catch (error) {
         const status = statusOf(error);
-        if (status === 404 || (status === 409 && !isBusy(error))) return;
+        if (status === 404 || (status === 409 && !isBusy(error))) break;
         if (status === 422 && Object.keys(payload.data).length) {
           payload = { ...payload, data: {} };
           continue;
@@ -2146,6 +2302,8 @@ class AgentRunEngine {
         await wait(backoff(attempt)).catch(() => undefined);
       }
     }
+    // Delivered, or the server moved on: the reload is reported only once.
+    if (body.reloaded && this.attached) markRunLoad(runId);
   }
 
   // ---- handoffs ----------------------------------------------------------
@@ -2167,6 +2325,7 @@ class AgentRunEngine {
         prefill: pending.prefill ?? {},
         phase: 'idle',
         resolved: false,
+        stepDone: false,
         abort: new AbortController(),
         unsubscribe: () => undefined,
       };
@@ -2191,7 +2350,10 @@ class AgentRunEngine {
       this.holdsLease(run.id)
     )
       void this.prepare(watch);
-    else this.paintHandoff();
+    else {
+      this.paintHandoff();
+      this.revealNextStep(watch);
+    }
   }
 
   // A workbench reported an action you completed in this tab.
@@ -2211,17 +2373,42 @@ class AgentRunEngine {
       void this.resolveHandoff(watch, 'done', data).catch(() => undefined);
       return;
     }
-    // You completed a step on the way (switched the mode tab, created a
-    // dataset): once the page has settled, point at the real button.
-    if (watch.phase === 'ready' && watch.anchor !== watch.requested)
+    // You completed the step the spotlight showed on the way (switched the
+    // mode tab, created a dataset): once the page has settled, point at the
+    // real button. Unrelated actions leave the page alone; while J.A.R.V.I.S.
+    // is paused or stopping this waits until 繼續.
+    if (
+      watch.anchor !== watch.requested &&
+      HANDOFF_STEP_ANCHORS[watch.anchor] === target &&
+      watch.phase === 'ready'
+    )
       setTimeout(() => {
-        if (
-          this.handoff === watch &&
-          !watch.resolved &&
-          watch.phase === 'ready'
-        )
-          void this.revealHandoff(watch);
+        watch.stepDone = true;
+        this.revealNextStep(watch);
       }, 300);
+  }
+
+  private revealNextStep(watch: HandoffWatch) {
+    if (!watch.stepDone || !this.handoffLive(watch)) return;
+    watch.stepDone = false;
+    void this.revealHandoff(watch, false);
+  }
+
+  // The handoff waits for you and J.A.R.V.I.S. is neither paused nor being
+  // paused or stopped: only then may it move the page by itself (`ready`:
+  // once its preparation is done).
+  private handoffLive(watch: HandoffWatch, ready = true) {
+    const run = this.latest();
+    return (
+      this.handoff === watch &&
+      !watch.resolved &&
+      (!ready || watch.phase === 'ready') &&
+      run?.id === watch.runId &&
+      run.status === 'awaiting_user' &&
+      !this.state.pausing &&
+      !this.state.stopping &&
+      !this.pauseRequest
+    );
   }
 
   // The handoff acts on the run's project, and another project is open.
@@ -2248,10 +2435,19 @@ class AgentRunEngine {
     };
     try {
       await waitForVisible(signal);
+      // A pause you just pressed lands first, as for client steps.
+      if (this.pauseRequest) await this.pauseRequest;
     } catch {
       return;
     }
     if (stale()) return;
+    const live = () => this.handoffLive(watch, false);
+    if (!live()) {
+      // Paused or stopping meanwhile (e.g. while this tab was hidden): the
+      // page stays as it is, and 繼續 prepares the handoff again.
+      watch.phase = 'idle';
+      return;
+    }
     if (this.blockedHandoff(watch)) {
       // Another project is open: explain instead of pointing at its buttons.
       watch.phase = 'ready';
@@ -2260,12 +2456,19 @@ class AgentRunEngine {
     }
     let anchor = watch.requested;
     try {
-      anchor = (await prepareHandoff(watch.target, watch.prefill)) || anchor;
+      anchor =
+        (await prepareHandoff(watch.target, watch.prefill, live)) || anchor;
     } catch {
       // A failing preparer still leaves the default button to point at.
     }
     if (stale()) return;
+    if (!live()) {
+      // Paused or stopping while the page was prepared: the same.
+      watch.phase = 'idle';
+      return;
+    }
     watch.anchor = anchor;
+    watch.stepDone = false;
     if (this.latest()?.status === 'awaiting_user') {
       // Point at the button you need to press, then hand over the stage.
       this.preroll = watch;
@@ -2300,6 +2503,75 @@ class AgentRunEngine {
     if (ui.cursor.visible)
       ui.setCursor({ visible: false, clicking: false, label: undefined });
     this.paintHandoff();
+    void this.keepHandoffVisible(watch);
+  }
+
+  // Content can grow after the button was revealed (a notice, a result list)
+  // and push it off screen. Bring it back only when the layout moved it; a
+  // scroll of your own leaves its document position unchanged. Nothing moves
+  // while J.A.R.V.I.S. is paused or stopping; it measures afresh afterwards.
+  private async keepHandoffVisible(watch: HandoffWatch) {
+    const { signal } = watch.abort;
+    let last: number | null = null;
+    // Ticks the dialog the handoff pointed at first has been closed; a save
+    // in it reports its own step, so give that a moment to move on first.
+    let closed = 0;
+    while (this.handoff === watch && !watch.resolved) {
+      try {
+        await wait(800, signal);
+      } catch {
+        return;
+      }
+      if (!this.handoffLive(watch)) {
+        last = null;
+        closed = 0;
+        continue;
+      }
+      if (document.visibilityState !== 'visible') continue;
+      const apply = DIALOG_APPLY[watch.anchor];
+      if (apply && visibleAgentAnchor(apply)) {
+        watch.opener = watch.anchor;
+        watch.anchor = apply;
+        last = null;
+        this.paintHandoff();
+        continue;
+      }
+      if (watch.opener && !visibleAgentAnchor(watch.anchor)) {
+        // You closed the dialog without applying: back to its button.
+        watch.anchor = watch.opener;
+        watch.opener = undefined;
+        last = null;
+        this.paintHandoff();
+        continue;
+      }
+      const element = visibleAgentAnchor(watch.anchor);
+      if (!element) {
+        if (
+          DIALOG_EXITS.has(watch.anchor) &&
+          watch.anchor !== watch.requested &&
+          ++closed >= 2
+        ) {
+          closed = 0;
+          last = null;
+          watch.stepDone = true;
+          this.revealNextStep(watch);
+        }
+        continue;
+      }
+      closed = 0;
+      // scrollY is the document scroller's offset (html/body), so only the
+      // inner containers are added.
+      let position = element.getBoundingClientRect().top + window.scrollY;
+      for (
+        let node = element.parentElement;
+        node && node !== document.body && node !== document.documentElement;
+        node = node.parentElement
+      )
+        position += node.scrollTop;
+      if (last !== null && Math.abs(position - last) > 4)
+        revealAgentElement(element);
+      last = position;
+    }
   }
 
   private handoffSpotlight(): AgentSpotlight | null {
@@ -2357,10 +2629,15 @@ class AgentRunEngine {
     data: Record<string, unknown> = {},
   ) {
     if (watch.resolved) return;
+    // You saved or skipped the draft as it is after a reload, without the
+    // run's earlier unsaved edits (only the tab operating the run, as in
+    // answer).
+    const reloaded = this.holdsLease(watch.runId) && reloadedRun(watch.runId);
     const body: HandoffBody = {
       step_id: watch.stepId,
       outcome,
       data: outcome === 'done' ? handoffFacts(data) : {},
+      ...(reloaded ? { reloaded } : {}),
     };
     writeStepRecord(watch.runId, watch.stepId, { kind: 'handoff', body });
     await this.postHandoff(watch, body);
@@ -2394,11 +2671,11 @@ class AgentRunEngine {
           ),
         );
         this.setOffline(false);
-        return;
+        break;
       } catch (error) {
         const status = statusOf(error);
         // Resolved elsewhere or the run ended: the server has moved on.
-        if (status === 404 || (status === 409 && !isBusy(error))) return;
+        if (status === 404 || (status === 409 && !isBusy(error))) break;
         if (status >= 500) serverErrors += 1;
         if (
           (status >= 400 && status < 500 && status !== 409) ||
@@ -2411,7 +2688,11 @@ class AgentRunEngine {
         await wait(backoff(attempt)).catch(() => undefined);
       }
     }
-    if (failure === null) return;
+    if (failure === null) {
+      // Delivered, or the server moved on: the reload is reported only once.
+      if (body.reloaded && this.attached) markRunLoad(watch.runId);
+      return;
+    }
     // Let you try again: forget the report and bring the callout back (a
     // preparation cut short by the report points at the last known button).
     writeStorage('session', stepKey(watch.runId, watch.stepId), null);
@@ -2426,18 +2707,24 @@ class AgentRunEngine {
     throw new Error(message);
   }
 
-  // 「前往」 on a handoff card, or a step you completed on the way: run the
-  // preparer again (page, section, prefill) and point at the button.
-  private async revealHandoff(watch: HandoffWatch) {
+  // 「前往」 on a handoff card (yours), or a step you completed on the way:
+  // run the preparer again (page, section, prefill) and point at the button.
+  private async revealHandoff(watch: HandoffWatch, yours = true) {
     if (!this.blockedHandoff(watch)) {
+      // Your 前往 prepares the page even while paused; the rest only live.
+      const live = yours ? undefined : () => this.handoffLive(watch);
       try {
-        const anchor = await prepareHandoff(watch.target, watch.prefill);
+        const anchor = await prepareHandoff(watch.target, watch.prefill, live);
         if (this.handoff !== watch || watch.resolved) return;
         watch.anchor = anchor || watch.requested;
       } catch {
         // Keep the previous anchor.
       }
       if (this.handoff !== watch || watch.resolved) return;
+      // Paused or stopped while the page was prepared: point at nothing
+      // now, and at the next button after 繼續.
+      watch.stepDone = !!live && !live();
+      if (watch.stepDone) return;
       const element = visibleAgentAnchor(watch.anchor);
       if (element) revealAgentElement(element);
     }

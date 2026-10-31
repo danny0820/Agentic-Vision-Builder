@@ -12,12 +12,15 @@ from pydantic import Field
 
 from .. import lifecycle
 from .digest import ACTIVE_JOB, JOB_STATUS, ref, require_idle, short
-from .registry import Args, ToolContext, ToolError, tool
+from .registry import Args, ToolContext, ToolError, humanize, tool
 from .results import resolve_work
 
 
 PAGES = {'agent': 'J.A.R.V.I.S.', 'label': '資料標註', 'realtime': '影片與即時檢測', 'flow': '進階流程'}
 EDITORS = {'models': '訓練／檢測模型', 'application': '應用流程'}
+MODES = {'train': '訓練流程', 'inference': '檢測流程'}
+NO_PROJECT = '目前沒有開啟專案，要先建立或開啟專案。'
+NO_PROJECT_HINT = '先交棒 project.create，或用 project.open 開啟既有專案。'
 
 # target: (page, anchor, label). Mirrors HANDOFF_TARGETS in lib/agent-bridge.ts.
 HANDOFF_TARGETS = {
@@ -28,9 +31,12 @@ HANDOFF_TARGETS = {
     'training.start': ('flow.models', 'training.start', '開始訓練'),
     'calibration.run': ('flow.models', 'calibration.run', '執行校準'),
     'calibration.save': ('flow.models', 'calibration.save', '保存校準設定'),
+    'calibration.adjust': ('flow.models', 'calibration.threshold', '調整判定門檻'),
     'version.publish': ('flow.models', 'publish.save', '發布檢測版本'),
     'version.activate': ('flow.models', 'flow.version-select', '選用檢測版本'),
     'images.upload': ('flow.models', 'images.upload', '上傳圖片'),
+    'flow.region': ('flow.models', 'node-dialog.save', '框選檢查範圍'),
+    'pipeline.configure': ('flow.application', 'pipeline.node-dialog.open', '設定節點參數'),
     'pipeline.save': ('flow.application', 'pipeline.save', '保存應用版本'),
     'realtime.start': ('realtime', 'realtime.start', '開始即時檢測'),
     'label.save': ('label', 'label.save', '保存標註'),
@@ -40,14 +46,16 @@ HANDOFF_TARGETS = {
     'custom_node.save': ('flow.application', 'custom.save', '保存自訂節點'),
 }
 HandoffTarget = Literal['project.save', 'project.create', 'flow.mode_train', 'flow.mode_inference', 'training.start',
-                        'calibration.run', 'calibration.save', 'version.publish', 'version.activate', 'images.upload',
-                        'pipeline.save', 'realtime.start', 'label.save', 'label.upload', 'label.create_dataset',
-                        'custom_node.test', 'custom_node.save']
+                        'calibration.run', 'calibration.save', 'calibration.adjust', 'version.publish',
+                        'version.activate', 'images.upload', 'flow.region', 'pipeline.configure', 'pipeline.save',
+                        'realtime.start', 'label.save', 'label.upload', 'label.create_dataset', 'custom_node.test',
+                        'custom_node.save']
 WITHOUT_PROJECT = {'project.create', 'label.save', 'label.upload', 'label.create_dataset'}
 HEAVY = {'training.start', 'calibration.run', 'realtime.start'}
 # Mirrors the keys the browser preparers read (lib/page-agent.ts and the workbenches).
 PREFILL_KEYS = {'project.create': {'name'}, 'version.publish': {'name'}, 'pipeline.save': {'name'},
                 'label.create_dataset': {'name', 'mode'}, 'images.upload': {'split'},
+                'flow.region': {'region'}, 'pipeline.configure': {'node'},
                 'realtime.start': {'pipeline', 'video'}}
 
 # Spotlight targets rendered as [data-agent-anchor] by the workbenches.
@@ -91,16 +99,30 @@ def _page_text(page: str, editor: str | None) -> str:
 class NavigateArgs(Args):
     page: Literal['agent', 'label', 'realtime', 'flow']
     editor: Literal['models', 'application'] | None = None
+    mode: Literal['train', 'inference'] | None = None
+
+
+def _describe_navigate(args: NavigateArgs) -> str:
+    if args.mode:
+        return f'前往「{PAGES["flow"]}・{MODES[args.mode]}」'
+    return f'前往「{_page_text(args.page, args.editor if args.page == "flow" else None)}」'
 
 
 @tool('ui.navigate', title='切換頁面', domain='ui', risk='R1', executor='client', args=NavigateArgs,
       needs_project=False, page='any',
-      description='切換分頁讓你看見操作位置；其他 client 工具會自動換頁。',
-      describe=lambda args: f'前往「{_page_text(args.page, args.editor if args.page == "flow" else None)}」',
-      anchor=lambda args: f'nav.{args.page}')
+      description='切換分頁讓你看見操作位置；mode 切換訓練／檢測流程（有未保存草稿時會被拒絕，改交棒 flow.mode_*；'
+                  '未保存的校準規則或版本名稱也會擋下切換）；其他 client 工具會自動換頁。',
+      describe=_describe_navigate,
+      anchor=lambda args: f'flow.mode.{args.mode}' if args.mode else f'nav.{args.page}')
 def navigate(ctx: ToolContext, args: NavigateArgs):
     editor = (args.editor or 'models') if args.page == 'flow' else None
-    return {'page': args.page, 'editor': editor}
+    if args.mode:
+        # The browser switches only a saved draft; a dirty one needs the flow.mode_* handoff.
+        if editor != 'models':
+            raise ToolError('mode 只能用在進階流程的模型流程（page=flow）。')
+        if not ctx.project_id:
+            raise ToolError(NO_PROJECT, hint=NO_PROJECT_HINT)
+    return {'page': args.page, 'editor': editor, 'mode': args.mode}
 
 
 class NoArgs(Args):
@@ -126,7 +148,7 @@ class FocusArgs(Args):
       describe=lambda args: f'指出：{short(args.message, 40)}',
       anchor=lambda args: args.anchor.strip())
 def focus(ctx: ToolContext, args: FocusArgs):
-    return {'anchor': check_anchor(args.anchor), 'message': args.message.strip()}
+    return {'anchor': check_anchor(args.anchor), 'message': humanize(args.message.strip(), ctx) or args.message.strip()}
 
 
 class ResultsArgs(Args):
@@ -177,7 +199,7 @@ class WatchArgs(Args):
 
 
 @tool('ui.watch_session', title='觀看影片工作', domain='ui', risk='R1', executor='client', args=WatchArgs,
-      page='realtime', description='在即時檢測頁顯示影片工作的畫面與指標。',
+      page='realtime', description='在即時檢測頁顯示影片工作的最新畫面、節點指標與近期事件（沒有逐格播放）。',
       describe=lambda args: f'在即時檢測頁觀看 {args.session}', anchor=lambda args: 'nav.realtime')
 def watch_session(ctx: ToolContext, args: WatchArgs):
     return {'session_id': ctx.resolve('session', args.session)}
@@ -190,11 +212,13 @@ class Prefill(Args):
                                                                           description='label.create_dataset')
     pipeline: str | None = None
     video: str | None = None
+    region: Literal['roi', 'template_roi'] | None = Field(default=None, description='flow.region：roi＝ROI 裁切，template_roi＝定位模板')
+    node: str | None = Field(default=None, max_length=128, description='pipeline.configure：應用節點 id')
 
 
 class HandoffArgs(Args):
     target: HandoffTarget
-    message: str = Field(min_length=1, max_length=80, description='為何要按、按下後會怎樣')
+    message: str = Field(min_length=1, max_length=80, description='提示框已框出按鈕並顯示操作名稱；只寫為何要按、按下後會怎樣')
     prefill: Prefill | None = None
 
 
@@ -231,26 +255,31 @@ def _panel_artifact(ctx: ToolContext, project, jobs: list) -> dict | None:
                  and not item.get('deleted_at')), None)
 
 
-def _calibration_ready(ctx: ToolContext, project, jobs: list, artifact: dict, publish: bool):
-    """calibration.save needs the model's latest calibration completed without failed images;
-    version.publish needs that calibration saved (the panel judges by the latest one)."""
+def _calibration_ready(ctx: ToolContext, project, jobs: list, artifact: dict, target: str):
+    """calibration.save and calibration.adjust need the model's latest calibration completed without
+    failed images; version.publish needs that calibration saved (the panel judges by the latest one)."""
+    publish = target == 'version.publish'
+    # The handoff that saves the calibration rules; calibration.adjust saves them too.
+    save = 'calibration.save' if publish else target
     latest = next((row for row in jobs if row['kind'] == 'calibration' and row['method'] == project.method
                    and row['artifact_id'] == artifact['id']), None)
     then = '，之後才交棒 version.publish。' if publish else '。'
     if latest is None:
         raise ToolError('這個模型還沒有校準結果' + ('，發布前要先執行並保存校準。' if publish else '，要先執行校準。'),
-                        hint='先交棒 calibration.run，用 jobs.wait 等它完成，再交棒 calibration.save' + then)
+                        hint=f'先交棒 calibration.run，用 jobs.wait 等它完成，再交棒 {save}' + then)
     alias = ref(ctx, 'job', latest['id']) or '最近一次校準'
     if latest['status'] in ACTIVE_JOB:
         raise ToolError(f'{alias} 還在執行，完成後才能' + ('保存並發布。' if publish else '保存。'),
                         hint=f'先用 jobs.wait 等 {alias} 完成' + ('，再交棒 calibration.save' if publish else '') + then)
     if latest['status'] != 'completed':
         raise ToolError(f'最近一次校準 {alias} {JOB_STATUS.get(latest["status"], latest["status"])}，要重新執行校準。',
-                        hint='重新交棒 calibration.run，用 jobs.wait 等它完成，再交棒 calibration.save' + then)
+                        hint=f'重新交棒 calibration.run，用 jobs.wait 等它完成，再交棒 {save}' + then)
     if publish:
         if latest['saved'] != latest['id']:
-            raise ToolError('最近一次校準的規則還沒保存，發布前要先保存校準設定。',
-                            hint=f'先交棒 calibration.save 保存 {alias} 的規則' + then)
+            setting = '判定門檻' if project.method == 'patchcore' else '最低信心'
+            raise ToolError(f'最近一次校準的規則還沒保存，發布前要先由你確認{setting}並保存校準。',
+                            hint=f'先 calibration.evaluate 試算，再交棒 calibration.adjust 請對方設定{setting}並保存 {alias} 的規則'
+                                 + then)
         return
     failed = sum(bool(row.get('error')) for row in ctx.api.get_job(latest['id']).get('results') or [])
     if failed:
@@ -268,17 +297,20 @@ def _preconditions(ctx: ToolContext, target: str):
     """
     if target in HEAVY:
         require_idle(ctx)
-    if target in ('version.publish', 'calibration.run', 'calibration.save'):
+    if target in ('version.publish', 'calibration.run', 'calibration.save', 'calibration.adjust'):
         project = ctx.api.load_project(ctx.project_id)
         jobs = _jobs(ctx)
         artifact = _panel_artifact(ctx, project, jobs)
         if artifact is None or artifact.get('status') != 'ready':
             raise ToolError('還沒有訓練完成的模型，要先完成訓練。',
                             hint='先交棒 training.start，並用 jobs.wait 等訓練完成。')
-        # Classifier and detector models publish without a quality calibration unless imported.
-        if target == 'calibration.save' or (target == 'version.publish' and (
-                project.method == 'patchcore' or artifact.get('imported'))):
-            _calibration_ready(ctx, project, jobs, artifact, target == 'version.publish')
+        # Classifier and detector models publish without a quality calibration unless imported; once
+        # one has run, its minimum confidence is yours to confirm before the version is published.
+        calibrated = any(row['kind'] == 'calibration' and row['method'] == project.method
+                         and row['artifact_id'] == artifact['id'] for row in jobs)
+        if target in ('calibration.save', 'calibration.adjust') or (target == 'version.publish' and (
+                project.method == 'patchcore' or artifact.get('imported') or calibrated)):
+            _calibration_ready(ctx, project, jobs, artifact, target)
     if target == 'version.activate' and not _count(
             ctx, "SELECT COUNT(*) FROM versions WHERE project_id=? AND json_extract(body,'$.deleted_at') IS NULL"):
         raise ToolError('還沒有檢測版本可以選用，要先完成校準並發布版本。', hint='先完成校準，再交棒 version.publish。')
@@ -294,9 +326,11 @@ def _preconditions(ctx: ToolContext, target: str):
 def handoff(ctx: ToolContext, args: HandoffArgs):
     page, anchor, _ = HANDOFF_TARGETS[args.target]
     if args.target not in WITHOUT_PROJECT and not ctx.project_id:
-        raise ToolError('目前沒有開啟專案，要先建立或開啟專案。',
-                        hint='先交棒 project.create，或用 project.open 開啟既有專案。')
+        raise ToolError(NO_PROJECT, hint=NO_PROJECT_HINT)
     _preconditions(ctx, args.target)
+    if args.target == 'calibration.adjust' and ctx.api.load_project(ctx.project_id).method != 'patchcore':
+        # Classifiers and detectors decide by the minimum confidence, as the training panel shows.
+        anchor = 'calibration.confidence'
     allowed = PREFILL_KEYS.get(args.target, set())
     prefill = {}
     if args.prefill:
@@ -310,7 +344,14 @@ def handoff(ctx: ToolContext, args: HandoffArgs):
             prefill['pipeline'] = ctx.resolve('pipeline', args.prefill.pipeline)
         if args.prefill.video and 'video' in allowed:
             prefill['video'] = ctx.resolve('video', args.prefill.video)
-    return {'kind': 'handoff', 'target': args.target, 'message': args.message.strip(), 'prefill': prefill,
+        if args.prefill.region and 'region' in allowed:
+            prefill['region'] = args.prefill.region
+        if args.prefill.node and args.prefill.node.strip() and 'node' in allowed:
+            prefill['node'] = args.prefill.node.strip()
+    if args.target == 'pipeline.configure' and 'node' not in prefill:
+        raise ToolError('沒有指定要請對方設定哪個應用節點。', hint='在 prefill.node 填節點 id（同 pipeline.set_params 的 node）。')
+    message = args.message.strip()
+    return {'kind': 'handoff', 'target': args.target, 'message': humanize(message, ctx) or message, 'prefill': prefill,
             'page': page, 'anchor': anchor}
 
 

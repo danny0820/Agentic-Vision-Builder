@@ -8,8 +8,7 @@ from typing import Any, Literal, get_args
 
 from pydantic import Field, ValidationError
 
-from ..contracts import LABELS, NodeData, Rect, TrainingConfig
-from ..lifecycle import Rules
+from ..contracts import LABELS, NodeData, TrainingConfig
 from ..workflow_agent import Recipe, explain_flows, flows_for
 from . import registry
 from .digest import METHOD_NAMES, field_errors, image_membership, num, short, split_label
@@ -35,25 +34,27 @@ PARAM_KEYS = {
     'augment_hsv': ('augment_probability', 'hsv_h', 'hsv_s', 'hsv_v'),
 }
 PARAMS_HELP = '只填要改的鍵；鍵與範圍同 flow.apply_recipe 的 processing／augmentations，align 用 match_threshold 0–1'
+# Validator message: (sentence shown to you, the fields Gemini must set).
 RECIPE_ERRORS = {
-    'each image processing operation can appear only once': '每種影像處理只能出現一次',
-    'class_names and expected_count are detector settings only': 'class_names 與 expected_count 只適用於 detector',
-    'question ids must be unique': '問題識別碼不可重複',
-    'augmentation kinds must be unique': '每種資料擴增只能出現一次',
+    'each image processing operation can appear only once': ('每種影像處理只能出現一次', ''),
+    'class_names and expected_count are detector settings only':
+        ('類別名稱與預期數量只適用於物件偵測', 'class_names 與 expected_count 只適用於 detector'),
+    'question ids must be unique': ('問題識別碼不可重複', ''),
+    'augmentation kinds must be unique': ('每種資料擴增只能出現一次', ''),
     'augmentation requires a suitable supervised task assessment':
-        '資料擴增只適用於分類／偵測，且 augmentation_assessment.status 必須是 suitable',
-    'YOLO augmentation requires detector training': 'Mosaic／MixUp／CutMix／HSV 只適用於 detector',
+        ('資料擴增只適用於分類／偵測，且要先確認任務適合擴增', 'augmentation_assessment.status 必須是 suitable'),
+    'YOLO augmentation requires detector training': ('Mosaic／MixUp／CutMix／HSV 只適用於物件偵測', ''),
     'orientation-sensitive or unknown tasks must not flip or rotate':
-        '方向是否影響判定未確認，不可翻轉／旋轉（需 orientation_invariant=true）',
+        ('方向是否影響判定未確認，不可翻轉／旋轉', '需 orientation_invariant=true'),
     'color or subtle appearance inspection must not use color augmentation':
-        '色彩或細微外觀檢查不可用色彩擴增（需 color_invariant=true 且 fine_detail_sensitive=false）',
+        ('色彩或細微外觀檢查不可用色彩擴增', '需 color_invariant=true 且 fine_detail_sensitive=false'),
     'mixing is unsafe for fine defects, fixed counts or unconfirmed layouts':
-        '細微瑕疵、固定數量或未確認布局不可用拼接／混合擴增',
-    'blur_kernel must be odd': 'blur_kernel 必須是奇數',
-    'class names must be unique': '類別名稱不可重複',
-    'class names must not be blank or contain control characters': '類別名稱不可空白',
-    'augmentation needs a task-specific reason': '每個資料擴增都需要具體理由',
-    'text must not be blank': '文字不可空白',
+        ('細微瑕疵、固定數量或未確認布局不可用拼接／混合擴增', ''),
+    'blur_kernel must be odd': ('降噪核大小必須是奇數', 'blur_kernel 必須是奇數'),
+    'class names must be unique': ('類別名稱不可重複', ''),
+    'class names must not be blank or contain control characters': ('類別名稱不可空白', ''),
+    'augmentation needs a task-specific reason': ('每個資料擴增都需要具體理由', ''),
+    'text must not be blank': ('文字不可空白', ''),
 }
 
 
@@ -142,13 +143,16 @@ def _recipe_schema(schema: dict) -> dict:
 
 
 def _recipe_error(exc: ValidationError) -> ToolError:
-    parts = []
+    shown, hints = [], []
     for error in exc.errors(include_input=False)[:5]:
         message = str(error.get('msg', '')).removeprefix('Value error, ')
-        message = RECIPE_ERRORS.get(message, message)
+        text, fields = RECIPE_ERRORS.get(message, (message, ''))
         location = '.'.join(str(part) for part in error.get('loc', ()))
-        parts.append(f'{location}: {message}' if location else message)
-    return ToolError('流程配方不正確：' + '；'.join(parts))
+        if text not in shown:
+            shown.append(text)
+        if location or fields:
+            hints.append(f'{location}: {fields or text}' if location else fields)
+    return ToolError('流程配方不正確：' + '；'.join(shown), hint='；'.join(hints))
 
 
 class RecipeArgs(Args):
@@ -224,26 +228,6 @@ def set_params(ctx: ToolContext, args: SetParamsArgs):
     if not args.params:
         raise ToolError('沒有提供要修改的參數。', hint='在 params 提供至少一個要修改的鍵。')
     return {'kind': kind, 'params': check_params(kind, args.params)}
-
-
-class RegionArgs(Args):
-    target: Literal['roi', 'template_roi'] = Field(description='roi＝ROI 裁切；template_roi＝定位模板')
-    x: float = Field(ge=0, le=1)
-    y: float = Field(ge=0, le=1)
-    w: float = Field(gt=0, le=1)
-    h: float = Field(gt=0, le=1)
-
-
-@tool('flow.set_region', title='框選區域', domain='flow', risk='R1', executor='client', args=RegionArgs,
-      page='flow.models', description='設定 ROI 或定位模板範圍：左上角 x,y 與寬高，0–1，x＋w、y＋h≤1。',
-      describe=lambda args: ('設定 ROI 檢查範圍' if args.target == 'roi' else '設定定位模板範圍')
-      + f'（{round(args.w * 100)}%×{round(args.h * 100)}%）')
-def set_region(ctx: ToolContext, args: RegionArgs):
-    try:
-        rect = Rect(x=args.x, y=args.y, w=args.w, h=args.h)
-    except ValidationError as exc:
-        raise ToolError('區域超出影像：x＋w 與 y＋h 都不可超過 1。') from exc
-    return {'target': args.target, 'rect': {key: round(getattr(rect, key), 4) for key in ('x', 'y', 'w', 'h')}}
 
 
 class EdgeArgs(Args):
@@ -333,7 +317,7 @@ def set_images(ctx: ToolContext, args: ImagesArgs):
 
 
 # ---------------------------------------------------------------------------
-# Training configuration and calibration rules (training panel drafts)
+# Training configuration (training panel draft); decision rules are adjusted only by you
 
 class TrainingArgs(Args):
     epochs: int | None = Field(default=None, ge=1, le=1000)
@@ -374,30 +358,4 @@ def set_config(ctx: ToolContext, args: TrainingArgs):
         raise field_errors(exc, '訓練設定不正確') from exc
     if method == 'patchcore' and patch.get('size', 0) > 512:
         raise ToolError('PatchCore 的輸入尺寸上限是 512，請改用 512 以下且為 32 倍數的值。')
-    return {'patch': patch}
-
-
-class RulesArgs(Args):
-    threshold: float | None = Field(default=None, ge=0, description='PatchCore')
-    pixel_threshold: float | None = Field(default=None, ge=0, description='PatchCore')
-    min_area: int | None = Field(default=None, ge=1, description='PatchCore')
-    confidence: float | None = Field(default=None, ge=0, le=1, description='分類／偵測')
-
-
-RULE_FIELDS = ('threshold', 'pixel_threshold', 'min_area', 'confidence')
-
-
-@tool('calibration.set_rules', title='判定規則', domain='training', risk='R1', executor='client', args=RulesArgs,
-      page='flow.models',
-      anchor=lambda args: 'calibration.confidence' if args.confidence is not None else 'calibration.threshold',
-      description='把門檻／信心套到校準區草稿（即時重算，不保存）。',
-      describe=lambda args: '調整判定規則：' + _params_text(_patch(args, RULE_FIELDS)))
-def set_rules(ctx: ToolContext, args: RulesArgs):
-    patch = _patch(args, RULE_FIELDS)
-    if not patch:
-        raise ToolError('請至少提供一個要修改的判定規則。')
-    try:
-        Rules.model_validate(patch)
-    except ValidationError as exc:
-        raise field_errors(exc, '判定規則不正確') from exc
     return {'patch': patch}

@@ -77,8 +77,10 @@ def check_schema(value, schema, path='value', pixel_lines=False):
             if key not in value:
                 raise ValueError(f'{path}.{key} 為必要欄位')
         props = schema.get('properties', {})
-        if schema.get('additionalProperties') is False and set(value) - set(props):
-            raise ValueError(f'{path} 含未宣告欄位')
+        extra = set(value) - set(props)
+        if schema.get('additionalProperties') is False and extra:
+            raise ValueError(f'{path} 含未宣告欄位：{", ".join(sorted(extra))}'
+                             f'（可用：{", ".join(props) or "無"}）')
         for key, child in props.items():
             if key in value:
                 if pixel_lines and key in ('x1', 'y1', 'x2', 'y2') and (

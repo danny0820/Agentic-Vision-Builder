@@ -1,7 +1,7 @@
 """Conversation-control tools: plan checklist, questions and the final reply."""
 from pydantic import Field, field_validator
 
-from .registry import Args, ToolContext, ToolResult, tool
+from .registry import Args, ToolContext, ToolResult, humanize, tool
 
 
 Short = Field(min_length=1, max_length=40)
@@ -33,12 +33,13 @@ class PlanArgs(Args):
                   '單步問答不要使用。',
       describe=lambda args: f'列出 {len(args.todos)} 個步驟的計畫')
 def plan_set(ctx: ToolContext, args: PlanArgs):
-    ctx.run['todos'] = [{'text': text, 'status': 'pending'} for text in args.todos]
+    ctx.run['todos'] = [{'text': humanize(text, ctx) or text, 'status': 'pending'} for text in args.todos]
     ctx.emit('todos', {'todos': ctx.run['todos']})
     if args.analysis and (args.analysis.observations or args.analysis.decision.strip()):
-        ctx.run['analysis'] = {'observations': [item.strip()[:60] for item in args.analysis.observations
-                                                if item.strip()],
-                               'decision': args.analysis.decision.strip()}
+        # Shown to you: refs such as p3 or vid4 become readable names.
+        ctx.run['analysis'] = {'observations': [humanize(item.strip(), ctx)[:80]
+                                                for item in args.analysis.observations if item.strip()],
+                               'decision': humanize(args.analysis.decision.strip(), ctx)}
         ctx.emit('analysis', ctx.run['analysis'])
     return ToolResult(summary='已列出計畫', data={'todos': len(args.todos)})
 
@@ -71,7 +72,11 @@ class RespondArgs(Args):
 def respond(ctx: ToolContext, args: RespondArgs):
     insight = args.insight.model_dump() if args.insight and (
         args.insight.observations or args.insight.inference or args.insight.decision) else None
-    ctx.run['final'] = {'message': args.message.strip(), 'suggestions': args.suggestions, 'insight': insight}
+    if insight:
+        insight = {'observations': [humanize(item, ctx) for item in insight['observations']],
+                   'inference': humanize(insight['inference'], ctx), 'decision': humanize(insight['decision'], ctx)}
+    ctx.run['final'] = {'message': humanize(args.message.strip(), ctx),
+                        'suggestions': [humanize(item, ctx) for item in args.suggestions], 'insight': insight}
     return ToolResult(summary='已回覆', data={'delivered': True})
 
 

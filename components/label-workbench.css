@@ -564,7 +564,10 @@
   font-size: 17px;
   letter-spacing: 0.04em;
 }
-.label-binary-controls .label-normal {
+/* Hovering keeps the sage fill, border and text: the shared .primary hover
+   would otherwise swap in its amber surface under the dark label. */
+.label-binary-controls .label-normal,
+.label-binary-controls .label-normal:not(:disabled):hover {
   border-color: color-mix(in srgb, var(--sage) 70%, #000);
   background: linear-gradient(
     180deg,
@@ -591,6 +594,29 @@
   border-color: var(--clay);
   background: color-mix(in srgb, var(--clay) 14%, transparent);
   color: var(--clay);
+}
+/* The image's current label is pressed: a ring marks it, as on the
+   classification buttons, and while 異常 is current 正常 drops its fill. */
+.label-binary-controls .label-normal[aria-pressed='true'],
+.label-binary-controls .label-normal[aria-pressed='true']:not(:disabled):hover {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.35),
+    0 0 0 3px color-mix(in srgb, var(--sage) 32%, transparent);
+}
+.label-binary-controls .label-anomaly[aria-pressed='true'],
+.label-binary-controls
+  .label-anomaly[aria-pressed='true']:not(:disabled):hover {
+  border-color: var(--clay);
+  background: color-mix(in srgb, var(--clay) 16%, transparent);
+  color: var(--clay);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--clay) 22%, transparent);
+}
+.label-binary-controls:has(> .label-anomaly[aria-pressed='true'])
+  > .label-normal {
+  border-color: color-mix(in srgb, var(--sage) 50%, transparent);
+  background: color-mix(in srgb, var(--sage) 7%, transparent);
+  color: var(--sage);
+  box-shadow: none;
 }
 .label-class-buttons {
   display: grid;
@@ -850,184 +876,10 @@
   }
 }
 
-/* Gemini suggestions: proposals stay dashed (signal cyan) until you edit or
-   save them; your own boxes keep the amber style. */
-.label-outline.suggested {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: label-suggest-in 460ms var(--ease-out) both;
-}
-.label-outline.suggested rect {
-  fill: color-mix(in srgb, var(--signal) 10%, transparent);
-  stroke: var(--signal);
-  stroke-dasharray: 6 2;
-  filter: drop-shadow(
-    0 0 3px color-mix(in srgb, var(--signal) 60%, transparent)
-  );
-  animation: edge-flow 2.4s linear infinite;
-}
-.label-outline.suggested:hover rect {
-  fill: color-mix(in srgb, var(--signal) 17%, transparent);
-}
-.label-outline.suggested.selected rect {
-  stroke: #fff;
-  stroke-dasharray: 5 3;
-  animation-duration: 900ms;
-}
-.label-outline.suggested text {
-  fill: color-mix(in srgb, var(--signal) 40%, #fff);
-}
-/* HTML twins of suggested boxes so the Agent cursor can point at them. */
-.label-suggestion-anchor {
-  position: absolute;
-  pointer-events: none;
-}
-.label-box-row.suggested {
-  border-style: dashed;
-  border-color: color-mix(in srgb, var(--signal) 55%, transparent);
-  background: color-mix(in srgb, var(--signal) 6%, var(--surface-control));
-}
-.label-box-row.suggested.selected {
-  border-color: var(--signal);
-}
-.label-suggest-tag {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  margin-left: 6px;
-  padding: 0 6px;
-  border: 1px solid color-mix(in srgb, var(--signal) 45%, transparent);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--signal) 12%, transparent);
-  color: var(--signal);
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 16px;
-  letter-spacing: 0.04em;
-  white-space: nowrap;
-}
-.label-binary-controls .label-suggest-tag {
-  border-color: color-mix(in srgb, currentColor 45%, transparent);
-  background: color-mix(in srgb, currentColor 12%, transparent);
-  color: inherit;
-  font-family: var(--font-body);
-}
-.label-workbench [data-agent-suggested='true'] {
-  outline: 1.5px dashed var(--signal);
-  outline-offset: 3px;
-  animation: label-suggest-glow 1.8s var(--ease-in-out) infinite;
-}
-.label-agent-suggestion {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 8px 10px;
-  padding: 11px 12px;
-  border: 1px solid color-mix(in srgb, var(--signal) 38%, transparent);
-  border-radius: var(--radius-card);
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--signal) 12%, transparent),
-    color-mix(in srgb, var(--signal) 4%, transparent)
-  );
-  color: var(--foreground);
-  font-size: 12.5px;
-  line-height: 1.5;
-  animation: rise-in 320ms var(--ease-out) both;
-}
-.label-agent-suggestion > svg {
-  margin-top: 2px;
-  color: var(--signal);
-}
-.label-agent-suggestion > output {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.label-agent-suggestion > button {
-  grid-column: 2;
-  justify-self: start;
-  min-height: 28px;
-  padding: 2px 10px;
-  color: var(--signal);
-  font-size: 12px;
-}
-.label-current-heading output[data-suggested='true'] {
-  color: var(--signal);
-}
+/* Image J.A.R.V.I.S. just opened (label.open / label.next) glows briefly. */
 .label-image-item[data-agent-state='targeted'] {
   border-color: color-mix(in srgb, var(--signal) 60%, transparent);
   animation: label-agent-target 1.6s var(--ease-out) both;
-}
-/* Gemini examining the image (label.view_image until its next step). */
-.label-agent-viewing {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 9px;
-  border: 1px solid color-mix(in srgb, var(--signal) 40%, transparent);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--signal) 10%, transparent);
-  color: var(--signal);
-  font-size: 11.5px;
-  white-space: nowrap;
-  animation: fade-in 240ms var(--ease-out) both;
-}
-.label-agent-viewing svg {
-  width: 13px;
-  height: 13px;
-  animation: breathe 1.6s var(--ease-in-out) infinite;
-}
-.label-agent-scan {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--signal) 7%, transparent),
-    transparent 35%,
-    transparent 65%,
-    color-mix(in srgb, var(--signal) 7%, transparent)
-  );
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--signal) 45%, transparent);
-  animation: fade-in 240ms var(--ease-out) both;
-}
-.label-agent-scan::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: 16%;
-  background: linear-gradient(
-    180deg,
-    transparent,
-    color-mix(in srgb, var(--signal) 22%, transparent) 75%,
-    color-mix(in srgb, var(--signal) 75%, #fff)
-  );
-  animation: scan-vertical 1.8s var(--ease-in-out) infinite;
-}
-@keyframes label-suggest-in {
-  from {
-    opacity: 0;
-    transform: scale(1.08);
-  }
-  60% {
-    opacity: 1;
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-@keyframes label-suggest-glow {
-  0%,
-  100% {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 10%, transparent);
-  }
-  50% {
-    box-shadow:
-      0 0 0 6px color-mix(in srgb, var(--signal) 16%, transparent),
-      0 0 22px -6px color-mix(in srgb, var(--signal) 70%, transparent);
-  }
 }
 @keyframes label-agent-target {
   0% {
@@ -1039,17 +891,7 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .label-outline.suggested,
-  .label-outline.suggested rect,
-  .label-workbench [data-agent-suggested='true'],
-  .label-image-item[data-agent-state='targeted'],
-  .label-agent-viewing svg {
+  .label-image-item[data-agent-state='targeted'] {
     animation: none;
-  }
-  .label-agent-scan::after {
-    display: none;
-  }
-  .label-workbench [data-agent-suggested='true'] {
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--signal) 14%, transparent);
   }
 }

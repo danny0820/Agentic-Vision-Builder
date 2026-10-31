@@ -2,10 +2,12 @@
 // bus (lib/agent-bridge).
 //
 // The Agent drives the same page state as the buttons. Commands change only
-// the unsaved draft or the view: they never call persist, save,
-// switchWorkspace, loadPreset, runInference, runUntil or upload, which all PUT
-// the project. Persistent steps are handed off: a preparer reveals the real
-// button, and the page reports the user's completed action.
+// the unsaved draft or the view: they never call persist, save, loadPreset,
+// runInference, runUntil or upload, which all PUT the project. The one
+// exception is switchMode, which opens the other saved workflow (訓練／檢測)
+// and refuses an unsaved draft, so it never saves your changes for you.
+// Persistent steps are handed off: a preparer reveals the real button, and
+// the page reports the user's completed action.
 
 import type { Dispatch, SetStateAction } from 'react';
 import {
@@ -23,6 +25,7 @@ import {
   type AgentCommandContext,
   type AgentCommandHandler,
   type AgentCommandResult,
+  type AgentWork,
 } from '@/lib/agent-bridge';
 import type { AgentPage, HandoffTarget, RunView } from '@/lib/agent-run';
 import { useAgentUi } from '@/lib/agent-ui-store';
@@ -62,8 +65,6 @@ import {
 
 type NodeParamKey = Exclude<keyof InspectNode['data'], 'kind' | 'label'>;
 type NodeParams = Partial<Pick<InspectNode['data'], NodeParamKey>>;
-type RuleKey = 'threshold' | 'pixel_threshold' | 'min_area' | 'confidence';
-type RulesPatch = Partial<Record<RuleKey, number>>;
 type TrainingKey =
   | 'epochs'
   | 'batch'
@@ -78,6 +79,7 @@ type TrainingPatch = Partial<Pick<TrainingConfig, TrainingKey>>;
 type ImageSplit = keyof ImageSets;
 type HandoffPreparer = (
   prefill: Record<string, string>,
+  live: () => boolean,
 ) => Promise<string | null>;
 // Buttons of the training panel stages that handoffs point at.
 type StageAnchor =
@@ -94,7 +96,6 @@ export type AgentTrainingHandle = TrainingPanelHandle & {
     ok: boolean;
     error?: string;
   };
-  setRules?: (patch: RulesPatch) => { ok: boolean; error?: string };
   setVersionName?: (name: string) => void;
   getState?: () => unknown;
 };
@@ -118,11 +119,14 @@ export type AgentPageState = {
   inferenceSources: ImageSource[];
   resultsOpen: boolean;
   operationDialog: string | null;
-  // True while the open node dialog is one an Agent handoff opened; a dialog
-  // you opened yourself holds unapplied edits and is never closed for you.
-  operationByAgent: boolean;
+  // The handoff step that opened the node dialog. Only while that handoff
+  // waits and you have not acted in the dialog may the Agent close it; any
+  // other dialog holds your unapplied edits and is never closed for you.
+  operationOpener: string | null;
   flowView: ReactFlowInstance<InspectNode, Edge>;
   openProject: (pid: string) => Promise<void>;
+  // Opens the other workflow of the saved draft; rejects an unsaved one.
+  switchMode: (mode: WorkspaceMode) => Promise<void>;
 };
 
 export type AgentPageEnv = {
@@ -152,7 +156,7 @@ export type AgentPageEnv = {
     setCreateOpen: Setter<boolean>;
     setNewName: Setter<string>;
     setOperationDialog: Setter<string | null>;
-    setOperationByAgent: Setter<boolean>;
+    setOperationOpener: Setter<string | null>;
     setMessage: Setter<string>;
     setError: Setter<string>;
   };
@@ -316,12 +320,6 @@ const IGNORED_TRAINING: Record<Method, TrainingKey[]> = {
   patchcore: ['epochs', 'learning_rate', 'patience', 'train_ratio'],
   classifier: ['coreset_ratio', 'max_vectors'],
   detector: ['coreset_ratio', 'max_vectors'],
-};
-const RULE_NAMES: Record<RuleKey, string> = {
-  threshold: '整圖門檻',
-  pixel_threshold: '區域門檻',
-  min_area: '最小面積',
-  confidence: '信心',
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -527,22 +525,6 @@ function sizeIssue(kind: Kind, params: NodeParams) {
     : null;
 }
 
-function regionOf(raw: Record<string, unknown>): Rect | null {
-  const [x, y, w, h] = [raw.x, raw.y, raw.w, raw.h].map(finite);
-  if (x === null || y === null || w === null || h === null) return null;
-  const left = Math.min(Math.max(x, 0), 0.99);
-  const top = Math.min(Math.max(y, 0), 0.99);
-  const width = Math.min(w, 1 - left);
-  const height = Math.min(h, 1 - top);
-  if (width <= 0 || height <= 0) return null;
-  return {
-    x: round(left, 4),
-    y: round(top, 4),
-    w: round(width, 4),
-    h: round(height, 4),
-  };
-}
-
 // The editable workspace snapshot of a project; app/page.tsx saves it too.
 export function workspaceOf(p: Project, workflow = p.workflow): Workspace {
   return {
@@ -740,49 +722,12 @@ function trainingChanges(
   );
 }
 
-function rulesPatch(raw: Record<string, unknown>) {
-  const patch: RulesPatch = {};
-  for (const key of Object.keys(RULE_NAMES) as RuleKey[]) {
-    const value = finite(raw[key]);
-    if (value !== null) patch[key] = value;
-  }
-  return patch;
-}
-
-// Current rules from the panel state when it reports them, else the project.
-function rulesFrom(state: unknown, project: Project): Record<RuleKey, number> {
-  const source =
-    isRecord(state) && isRecord(state.rules)
-      ? state.rules
-      : isRecord(state)
-        ? state
-        : {};
-  return {
-    threshold: finite(source.threshold) ?? project.threshold,
-    pixel_threshold:
-      finite(source.pixel_threshold) ??
-      project.pixel_threshold ??
-      project.threshold,
-    min_area: finite(source.min_area) ?? project.min_area,
-    confidence:
-      finite(source.confidence) ??
-      project.calibration?.rules?.confidence ??
-      0.25,
-  };
-}
-
-function ruleChanges(
-  before: Record<RuleKey, number>,
-  patch: RulesPatch,
-  keys: RuleKey[],
-) {
-  return keys.flatMap((key) => {
-    const next = patch[key];
-    return next === undefined || round(before[key], 6) === round(next, 6)
-      ? []
-      : [`${RULE_NAMES[key]} ${round(before[key], 4)}→${round(next, 4)}`];
-  });
-}
+// The workflow a job belongs to: 檢測 runs, else 訓練 (training, calibration
+// and node previews of the training flow).
+const jobMode = (job: Job): WorkspaceMode =>
+  job.kind === 'inference' && job.snapshot?.mode !== 'train'
+    ? 'inference'
+    : 'train';
 
 const projectFacts = (project: Project) => ({
   name: project.name,
@@ -886,24 +831,70 @@ export function createPageAgent(env: AgentPageEnv) {
     return true;
   }
 
-  // A node dialog you opened keeps your unapplied edits in its own state, and
-  // it unmounts when the selection changes; only one an Agent handoff opened
-  // may be closed for you.
+  // The handoff step waiting for you, if any (step ids repeat across runs).
+  const pendingHandoff = () => {
+    const run = useAgentUi.getState().activeRun;
+    return run?.pending?.kind === 'handoff'
+      ? `${run.id}:${run.pending.step_id}`
+      : null;
+  };
+  // A node dialog keeps your unapplied edits in its own state, and it
+  // unmounts when the selection changes. Only one an Agent handoff opened may
+  // be closed for you, until you act in it or that handoff ends.
+  const agentDialog = (state: AgentPageState) =>
+    !!state.operationDialog &&
+    !!state.operationOpener &&
+    state.operationOpener === pendingHandoff();
   const userDialog = (state: AgentPageState) =>
-    !!state.operationDialog && !state.operationByAgent;
+    !!state.operationDialog && !agentDialog(state);
 
-  // While you edit a node, a handoff points at your dialog (its save button)
-  // instead of changing the selection under your edits.
+  // While you edit a node, a handoff points at a control inside your dialog,
+  // or at the button that closes it (套用並保存, 完成), instead of changing
+  // the selection under your edits; once you close it, the handoff points on.
   function holdForDialog(anchor: string) {
-    if (anchorVisible(anchor)) return anchor;
-    return anchorVisible('node-dialog.save') ? 'node-dialog.save' : anchor;
+    const element = resolveAgentAnchor(anchor);
+    if (
+      element?.closest('[role="dialog"]') &&
+      element.getClientRects().length > 0
+    )
+      return anchor;
+    return dialogExit() ?? anchor;
+  }
+
+  function dialogExit() {
+    return (
+      ['node-dialog.save', 'node-dialog.done'].find((anchor) =>
+        anchorVisible(anchor),
+      ) ?? null
+    );
+  }
+
+  // Your dialog is the one of the node that takes this split's images.
+  // Calibration images are uploaded in the training panel, never a dialog.
+  function splitDialog(state: AgentPageState, split: ImageSplit) {
+    if (split === 'calibration') return false;
+    const node = findKind(state.flow, SPLIT_NODES[split]);
+    return (
+      !!node && state.operationDialog === `${state.workspaceKey}:${node.id}`
+    );
+  }
+
+  // Your open 開啟節點操作 dialog in the application editor (its view facts
+  // name the node it edits). The editor stays mounted on other pages, so the
+  // dialog would stay over whatever page the Agent showed.
+  function applicationDialog() {
+    const pipeline = collectAgentView().pipeline;
+    return isRecord(pipeline) && typeof pipeline.editing_node === 'string';
   }
 
   // Unsaved application work that a project switch would discard: the
-  // pipeline draft and the custom-node editor live only in component state.
+  // pipeline draft, the custom-node editor and your open node dialog live
+  // only in component state.
   function unsavedApplication() {
     const pipeline = collectAgentView().pipeline;
     if (!isRecord(pipeline)) return null;
+    if (typeof pipeline.editing_node === 'string')
+      return { anchor: 'pipeline.node-dialog.apply', error: EDITING_DIALOG };
     if (
       isRecord(pipeline.custom_editor) &&
       pipeline.custom_editor.unsaved === true
@@ -922,13 +913,31 @@ export function createPageAgent(env: AgentPageEnv) {
     return null;
   }
 
+  // The training panel keeps rules you moved and a version name you typed in
+  // its own state, outside the draft; switching the workflow or the project
+  // remounts it without them.
+  function unsavedPanel(action: string) {
+    const unsaved = env.training()?.getState?.().unsaved;
+    if (unsaved === 'rules')
+      return `校準規則尚未保存（門檻或信心已調整），${action}會遺失；請交棒「保存校準設定」（calibration.save），或請對方先保存。`;
+    if (unsaved === 'version')
+      return `版本名稱尚未發布，${action}會遺失；請交棒「發布檢測版本」（version.publish），或請對方先發布。`;
+    return null;
+  }
+
   // Modal dialogs would hide the canvas the Agent is about to change.
   function closeOverlays() {
     const state = read();
     if (state.resultsOpen) set.setResultsOpen(false);
-    if (state.operationDialog && state.operationByAgent)
-      set.setOperationDialog(null);
+    if (agentDialog(state)) set.setOperationDialog(null);
   }
+
+  // How Gemini reaches the other workflow: a saved draft is switched with
+  // ui.navigate; switching saves unsaved changes, so that is handed off.
+  const modeHint = (state: AgentPageState, mode: WorkspaceMode) =>
+    state.dirty
+      ? `請先交棒切換到${MODE_NAMES[mode]}流程（flow.mode_${mode}）`
+      : `請先用 ui.navigate（page=flow、mode=${mode}）切換到${MODE_NAMES[mode]}流程`;
 
   function editableProject(state: AgentPageState, needsTrain = true) {
     const project = state.project;
@@ -937,7 +946,7 @@ export function createPageAgent(env: AgentPageEnv) {
     if (state.busy) return '工作站正在處理其他操作，請稍候再試。';
     if (userDialog(state)) return EDITING_DIALOG;
     if (needsTrain && project.mode !== 'train')
-      return '目前在檢測流程，節點已鎖定為保存的版本；需要修改請先交棒切換到訓練流程（flow.mode_train）。';
+      return `目前在檢測流程，節點已鎖定為保存的版本；需要修改${modeHint(state, 'train')}。`;
     return project;
   }
 
@@ -1001,6 +1010,36 @@ export function createPageAgent(env: AgentPageEnv) {
     );
   }
 
+  // An insertion shifts the chain after it: keep the whole flow on screen
+  // (zooming out only as far as needed) so no node ends past the canvas edge.
+  async function keepFlowInView() {
+    const state = read();
+    const box = surfaceBox();
+    if (!box?.width || !box.height) return;
+    const { x, y, zoom } = state.flowView.getViewport();
+    const margin = 16;
+    const outside = state.flow.nodes.some((item) => {
+      const node = state.flowView.getNode(item.id);
+      if (!node) return false;
+      const left = node.position.x * zoom + x;
+      const top = node.position.y * zoom + y;
+      const width = (node.measured?.width ?? AGENT_NODE_SIZE.width) * zoom;
+      const height = (node.measured?.height ?? AGENT_NODE_SIZE.height) * zoom;
+      return (
+        left < margin ||
+        top < margin ||
+        left + width > box.width - margin ||
+        top + height > box.height - margin
+      );
+    });
+    if (outside)
+      await state.flowView.fitView({
+        padding: 0.2,
+        maxZoom: zoom,
+        duration: animated() ? 320 : 0,
+      });
+  }
+
   async function focusNode(
     ctx: AgentCommandContext,
     id: string,
@@ -1044,12 +1083,17 @@ export function createPageAgent(env: AgentPageEnv) {
     return { ok: true };
   }
 
+  // Returns why the page stays: your own node dialog is a modal that would
+  // stay open over the other page, so it waits until you apply or close it.
   async function navigate(page: AgentPage) {
-    if (page === 'any') return;
+    if (page === 'any') return undefined;
     const state = read();
-    const canvasWasHidden = !canvasVisible();
-    if (state.operationDialog && state.operationByAgent)
-      set.setOperationDialog(null);
+    if (
+      (page !== 'flow.application' && applicationDialog()) ||
+      (page !== 'flow.models' && userDialog(state))
+    )
+      return EDITING_DIALOG;
+    if (agentDialog(state)) set.setOperationDialog(null);
     if (state.resultsOpen && page !== 'flow.models') set.setResultsOpen(false);
     switch (page) {
       case 'agent':
@@ -1079,13 +1123,49 @@ export function createPageAgent(env: AgentPageEnv) {
     const tab = page.startsWith('flow.') ? 'flow' : page;
     await settled(() => read().tab === tab, 600);
     await frames(2);
-    // A canvas mounted while hidden was fitted to a zero-size box, which
-    // leaves the nodes unreadably small; refit once it is laid out.
-    if (page === 'flow.models' && canvasWasHidden && canvasVisible()) {
-      const flowView = read().flowView;
-      if (flowView.getNodes().length && flowView.getViewport().zoom < 0.35)
-        await flowView.fitView({ padding: 0.2, maxZoom: 1, duration: 0 });
+  }
+
+  // Shows the 訓練 or 檢測 workflow of the models page. Switching stores the
+  // mode, so Gemini may do it only on a saved draft and a free page; returns
+  // why it cannot, or null once the workflow is on screen. A followed job
+  // gives `following`, which turns false once the run pauses or stops.
+  async function showMode(
+    mode: WorkspaceMode,
+    ctx: AgentCommandContext | null,
+    following: () => boolean = () => true,
+  ): Promise<string | null> {
+    const state = read();
+    const project = state.project;
+    if (!project) return NO_PROJECT;
+    if (applicationDialog()) return EDITING_DIALOG;
+    if (project.mode === mode) {
+      await navigate('flow.models');
+      return null;
     }
+    if (userDialog(state)) return EDITING_DIALOG;
+    if (state.dirty)
+      return `目前有未儲存的變更；切換流程會先儲存，請交棒「切換到${MODE_NAMES[mode]}流程」（flow.mode_${mode}）或先「儲存草稿」（project.save）。`;
+    const panel = unsavedPanel('切換流程');
+    if (panel) return panel;
+    if (state.busy || state.running)
+      return '目前有工作或操作進行中，完成後才能切換流程。';
+    closeOverlays();
+    await navigate('flow.models');
+    const anchor = `flow.mode.${mode}`;
+    if (ctx && anchorVisible(anchor))
+      await ctx.focus(anchor, `切換到${MODE_NAMES[mode]}流程`);
+    if (ctx?.signal.aborted || !following()) return '這一步已中止。';
+    await env.withLock(() => read().switchMode(mode));
+    await settled(() => read().project?.mode === mode);
+    if (canvasVisible()) {
+      await frames(2);
+      await read().flowView.fitView({
+        padding: 0.2,
+        maxZoom: 1,
+        duration: animated() ? 360 : 0,
+      });
+    }
+    return null;
   }
 
   function view(): Partial<RunView> {
@@ -1205,6 +1285,9 @@ export function createPageAgent(env: AgentPageEnv) {
       return failed(
         `目前「${methodName(project.method)}・${MODE_NAMES[project.mode]}」有未儲存的變更，套用配方會切換工作區；請先交棒「儲存草稿」（project.save）。`,
       );
+    // Another method remounts the training panel without its unsaved rules.
+    const panel = method !== project.method && unsavedPanel('套用配方');
+    if (panel) return failed(panel);
     const targetKey = `${project.id}:${method}:train`;
     const sameCanvas = targetKey === start.workspaceKey;
     const motion = animated();
@@ -1328,7 +1411,9 @@ export function createPageAgent(env: AgentPageEnv) {
         duration: motion ? 360 : 0,
       });
     }
-    set.setMessage('J.A.R.V.I.S. 已在畫布建立流程草稿；確認後請按「儲存草稿」。');
+    set.setMessage(
+      'J.A.R.V.I.S. 已在畫布建立流程草稿；確認後請按「儲存草稿」。',
+    );
     return {
       ok: true,
       summary,
@@ -1338,7 +1423,28 @@ export function createPageAgent(env: AgentPageEnv) {
   }
 
   const commands: Record<string, AgentCommandHandler> = {
-    'ui.navigate': async (args) => {
+    'ui.navigate': async (args, ctx) => {
+      const mode =
+        args.mode === 'train' || args.mode === 'inference' ? args.mode : null;
+      if (mode) {
+        // The switch is stored on the open project, so it must be the one
+        // this step was issued for; plain page changes work on any project.
+        const pending = useAgentUi.getState().activeRun?.pending;
+        const runProject =
+          pending?.kind === 'client' ? pending.project_id : null;
+        if (runProject && runProject !== read().project?.id)
+          return failed(
+            '目前開啟的是其他專案，沒有切換流程；請先切回這次任務的專案（project.open）。',
+          );
+        const refusal = await showMode(mode, ctx);
+        if (refusal) return failed(refusal);
+        return {
+          ok: true,
+          summary: `已切換到「進階流程・${MODE_NAMES[mode]}流程」`,
+          data: { page: 'flow.models', mode },
+          anchor: `flow.mode.${mode}`,
+        };
+      }
       const page = text(args.page);
       const editor = text(args.editor) || read().flowEditor;
       const target: Exclude<AgentPage, 'any'> | null =
@@ -1353,7 +1459,8 @@ export function createPageAgent(env: AgentPageEnv) {
         return failed('只能切換到 J.A.R.V.I.S.、標註、影片或進階流程頁面。');
       if (target === 'flow.application' && !read().project)
         return failed('應用流程需要先開啟專案。');
-      await navigate(target);
+      const refusal = await navigate(target);
+      if (refusal) return failed(refusal);
       return {
         ok: true,
         summary: `已切換到「${PAGE_NAMES[target]}」`,
@@ -1371,7 +1478,8 @@ export function createPageAgent(env: AgentPageEnv) {
     'ui.open_results': async (args, ctx) => {
       const state = read();
       if (!state.project) return failed(NO_PROJECT);
-      if (userDialog(state)) return failed(EDITING_DIALOG);
+      if (userDialog(state) || applicationDialog())
+        return failed(EDITING_DIALOG);
       const jobId = text(args.job_id) || text(args.job);
       if (!jobId) return failed('缺少工作參照。');
       const job = await api<Job>(
@@ -1389,11 +1497,40 @@ export function createPageAgent(env: AgentPageEnv) {
         return failed(
           '目前有工作正在執行，完成前無法切換到其他工作的結果；可先用結果分析（results.analyze）或工作狀態（jobs.status）查看。',
         );
+      // Results are read beside their own workflow (檢測 results on the
+      // 檢測流程); a free page with a saved draft switches there first.
+      const mode = jobMode(job);
+      if (
+        live.project?.mode !== mode &&
+        !live.dirty &&
+        !live.busy &&
+        !live.running &&
+        !userDialog(live)
+      ) {
+        try {
+          await showMode(mode, ctx);
+        } catch (error) {
+          if (ctx.signal.aborted) throw error;
+          // The results still open in the current workflow.
+        }
+        if (ctx.signal.aborted) return failed('這一步已中止。');
+      }
       const filter = RESULT_FILTERS[text(args.filter)] ?? 'all';
       const imageId = text(args.image_id);
       const viewName = text(args.view);
-      if (live.operationDialog && live.operationByAgent)
-        set.setOperationDialog(null);
+      const current = read();
+      if (!current.project || current.project.id !== job.project_id)
+        return failed('這個工作屬於其他專案。');
+      // Tracking a running job locks the page until it ends: only on the
+      // job's own workflow, never over your unsaved draft.
+      if (
+        (job.status === 'queued' || job.status === 'running') &&
+        (current.dirty || current.project.mode !== mode)
+      )
+        return failed(
+          '這個工作還在執行；目前不在它的流程或有未儲存的變更，現在開啟會鎖定畫面到工作結束。請先用 jobs.wait 等它完成再開啟結果。',
+        );
+      if (agentDialog(current)) set.setOperationDialog(null);
       env.rememberJob(job);
       set.setResultFilter(filter);
       set.setResultImage(imageId);
@@ -1448,6 +1585,8 @@ export function createPageAgent(env: AgentPageEnv) {
       return {
         ok: true,
         summary: '已在影片檢測畫面載入這個影片工作',
+        // What the page shows, so replies never promise a player it lacks.
+        data: { shown: '最新一格畫面、節點指標與近期事件', playback: false },
         anchor: 'nav.realtime',
       };
     },
@@ -1470,6 +1609,8 @@ export function createPageAgent(env: AgentPageEnv) {
         return failed(
           '目前專案有未儲存的變更，切換專案會自動儲存；請先交棒「儲存草稿」（project.save）。',
         );
+      const panel = unsavedPanel('切換專案');
+      if (panel) return failed(panel);
       const unsaved = unsavedApplication();
       if (unsaved) return failed(unsaved.error);
       closeOverlays();
@@ -1537,6 +1678,10 @@ export function createPageAgent(env: AgentPageEnv) {
           next,
           next.edges.find((edge) => edge.source === id)?.target,
         );
+        if (canvasVisible()) {
+          await frames(2);
+          await keepFlowInView();
+        }
         await focusNode(ctx, id, `新增「${labels[kind]}」`);
         return {
           ok: true,
@@ -1660,54 +1805,6 @@ export function createPageAgent(env: AgentPageEnv) {
             ...(ignored.length ? { ignored } : {}),
           },
           anchor: `node:${node.id}`,
-        };
-      }),
-
-    'flow.set_region': (args, ctx) =>
-      editing(async () => {
-        const state = read();
-        const project = editableProject(state);
-        if (typeof project === 'string') return failed(project);
-        const target =
-          args.target === 'roi' || args.target === 'template_roi'
-            ? args.target
-            : null;
-        if (!target)
-          return failed(
-            '區域只能是 roi（檢查 ROI）或 template_roi（定位模板）。',
-          );
-        const rect = regionOf(isRecord(args.rect) ? args.rect : args);
-        if (!rect) return failed('區域需為 0–1 的比例座標，且寬高大於 0。');
-        const kind: Kind = target === 'roi' ? 'crop' : 'align';
-        const node = findKind(state.flow, kind);
-        const name = target === 'roi' ? '檢查 ROI' : '定位模板';
-        const label = `${target === 'roi' ? 'ROI' : '模板'} ${percent(rect.w)}×${percent(rect.h)}`;
-        closeOverlays();
-        if (node) {
-          await select(node.id);
-          await focusNode(ctx, node.id, label);
-        }
-        set.setProject((current) =>
-          current
-            ? target === 'roi'
-              ? { ...current, roi: rect }
-              : { ...current, template_roi: rect }
-            : current,
-        );
-        set.setDirty(true);
-        await settled(() => read().project?.[target] === rect);
-        if (node)
-          ctx.markChange({
-            scope: 'flow',
-            id: node.id,
-            kind: 'changed',
-            label,
-          });
-        return {
-          ok: true,
-          summary: `${name}設為 x ${percent(rect.x)}、y ${percent(rect.y)}、寬 ${percent(rect.w)}、高 ${percent(rect.h)}${node ? '' : `；流程沒有「${labels[kind]}」節點，加入後才會生效`}`,
-          data: { target, rect, ...(node ? {} : { node_missing: kind }) },
-          anchor: node ? `node:${node.id}` : null,
         };
       }),
 
@@ -1981,11 +2078,11 @@ export function createPageAgent(env: AgentPageEnv) {
         // Each workspace keeps its own image sets; test belongs to inference.
         if (split === 'test' && project.mode !== 'inference')
           return failed(
-            '檢測圖片屬於檢測流程；請先交棒切換到檢測流程（flow.mode_inference）。',
+            `檢測圖片屬於檢測流程；${modeHint(state, 'inference')}。`,
           );
         if (split !== 'test' && project.mode !== 'train')
           return failed(
-            '訓練與校準圖片屬於訓練流程；請先交棒切換到訓練流程（flow.mode_train）。',
+            `訓練與校準圖片屬於訓練流程；${modeHint(state, 'train')}。`,
           );
         const requested = textList(args.image_ids ?? args.images);
         const available = new Set(project.images.map((image) => image.id));
@@ -2165,57 +2262,83 @@ export function createPageAgent(env: AgentPageEnv) {
               : null,
         };
       }),
-
-    'calibration.set_rules': (args, ctx) =>
-      editing(async () => {
-        const state = read();
-        const project = editableProject(state);
-        if (typeof project === 'string') return failed(project);
-        const patch = rulesPatch(isRecord(args.patch) ? args.patch : args);
-        const keys = Object.keys(patch) as RuleKey[];
-        if (!keys.length) return failed('沒有可套用的判定規則。');
-        const node = findKind(state.flow, 'validation');
-        if (!node) return failed('流程沒有「驗證與校準」節點。');
-        closeOverlays();
-        await select(node.id);
-        await frames(1);
-        env.training()?.reveal?.('calibrate');
-        await frames(2);
-        const panel = env.training();
-        if (!panel?.setRules) return failed('校準面板尚未就緒，請稍候再試。');
-        const before = rulesFrom(panel.getState?.(), project);
-        const changes = ruleChanges(before, patch, keys);
-        const anchor = keys.every((key) => key === 'confidence')
-          ? 'calibration.confidence'
-          : 'calibration.threshold';
-        const label =
-          changes[0] ?? `${RULE_NAMES[keys[0]]} ${String(patch[keys[0]])}`;
-        if (canvasVisible() && anchorVisible(anchor))
-          await ctx.focus(anchor, label);
-        else await focusNode(ctx, node.id, label);
-        const outcome: unknown = env.training()?.setRules?.(patch);
-        if (isRecord(outcome) && outcome.ok === false)
-          return failed(text(outcome.error) || '目前無法調整判定規則。');
-        ctx.markChange({
-          scope: 'flow',
-          id: node.id,
-          kind: 'changed',
-          label: changes.join(' · ') || label,
-        });
-        return {
-          ok: true,
-          summary: changes.length
-            ? `判定規則：${changes.join('、')}`
-            : '判定規則已是指定值',
-          data: { rules: patch },
-          anchor: anchorVisible(anchor) ? anchor : `node:${node.id}`,
-        };
-      }),
   };
 
+  // A job Gemini started on the server (inference.run); not a command, the
+  // run hook hands it over. With 跟隨 on the page shows the job's workflow
+  // and tracks the job there like one you started; a 檢測 job also opens the
+  // results with live progress, as your own 開始檢測 does. Tracking locks the
+  // page until the job ends, so with 跟隨 off, an unsaved draft or a refused
+  // switch the job stays in the timeline (ui.open_results shows it later).
+  // A pause or stop on the way leaves the page as it is at that moment.
+  // A video test Gemini started: the video page shows it as if you had
+  // started it, unless your own node dialog is open.
+  async function followSession(sessionId: string, following: () => boolean) {
+    const state = read();
+    if (
+      !following() ||
+      !state.project ||
+      userDialog(state) ||
+      applicationDialog()
+    )
+      return;
+    set.setPipelineSelection(null);
+    set.setRealtimeTaskSelection({
+      projectId: state.project.id,
+      sessionId,
+      requestId: crypto.randomUUID(),
+    });
+    await navigate('realtime');
+  }
+
+  async function followJob(work: AgentWork, following: () => boolean) {
+    try {
+      if (!useAgentUi.getState().follow) return;
+      if (work.kind === 'session') {
+        await followSession(work.id, following);
+        return;
+      }
+      const job = await api<Job>(`/jobs/${encodeURIComponent(work.id)}`);
+      const state = read();
+      if (!following() || !state.project || job.project_id !== state.project.id)
+        return;
+      // Same lock as 歷史工作: never drop the running job the page polls.
+      if (state.running && state.job?.id !== job.id) return;
+      if (state.dirty) return;
+      const mode = jobMode(job);
+      if (await showMode(mode, null, following)) return;
+      const live = read();
+      if (
+        !following() ||
+        live.project?.id !== job.project_id ||
+        live.project.mode !== mode ||
+        live.dirty ||
+        (live.running && live.job?.id !== job.id)
+      )
+        return;
+      env.rememberJob(job);
+      // Like 開始檢測: the J.A.R.V.I.S. page shows the job in its own panel.
+      if (
+        mode !== 'inference' ||
+        live.tab === 'agent' ||
+        live.resultsOpen ||
+        userDialog(live)
+      )
+        return;
+      // Opened for you to watch: non-modal, so you can keep working.
+      if (!state.resultsOpen) set.setResultsByAgent(true);
+      set.setResultFilter('all');
+      set.setResultImage('');
+      set.setResultsOpen(true);
+    } catch {
+      // The run goes on; the job stays reachable from 工作與結果.
+    }
+  }
+
   // Handoff preparers reveal the real control for a persistent action and
-  // return the anchor to spotlight; the user's own click completes it.
-  async function revealStage(requested: StageAnchor) {
+  // return the anchor to spotlight; the user's own click completes it. Once
+  // `live` turns false (paused or stopped) they stop changing the page.
+  async function revealStage(requested: StageAnchor, live: () => boolean) {
     if (userDialog(read())) return holdForDialog(requested);
     closeOverlays();
     const project = read().project;
@@ -2223,7 +2346,7 @@ export function createPageAgent(env: AgentPageEnv) {
     if (project.mode !== 'train') return 'flow.mode.train';
     const panel = env.training()?.getState?.();
     const anchor = panel ? readyStage(requested, panel, project) : requested;
-    if (anchor === 'data') return uploadHandoff('train');
+    if (anchor === 'data') return uploadHandoff('train', live);
     const action = STAGE_ACTIONS[anchor];
     const node =
       (await selectWhere((kind) =>
@@ -2232,6 +2355,7 @@ export function createPageAgent(env: AgentPageEnv) {
           : trainingNodeAction(kind) === action,
       )) ?? (await selectWhere((kind) => trainingNodeAction(kind) === action));
     await frames(1);
+    if (!live()) return null;
     env.training()?.reveal?.(action);
     if (node)
       useAgentUi
@@ -2241,7 +2365,35 @@ export function createPageAgent(env: AgentPageEnv) {
     return anchor;
   }
 
-  function modeHandoff(mode: WorkspaceMode) {
+  // The save button that keeps the training panel's unsaved rules or version
+  // name, if they can be saved now. Another workflow or project remounts the
+  // panel without them, so a handoff that leads there points at it first (as
+  // calibration.save / version.publish would) and moves on once you saved;
+  // edits that cannot be saved yet are left to your own switch, which asks.
+  function panelSave(): StageAnchor | null {
+    const panel = env.training()?.getState?.();
+    if (panel?.unsaved === 'rules' && panel.calibrationCompleted)
+      return 'calibration.save';
+    if (
+      panel?.unsaved === 'version' &&
+      panel.canPublish &&
+      !panel.versionNameTaken
+    )
+      return 'publish.save';
+    return null;
+  }
+
+  // The other mode tab a handoff points at on the way to its button, after
+  // the panel's save button while it holds savable edits.
+  function modeStep(
+    mode: WorkspaceMode,
+    live: () => boolean,
+  ): Promise<string | null> | string {
+    const save = panelSave();
+    return save ? revealStage(save, live) : `flow.mode.${mode}`;
+  }
+
+  async function modeHandoff(mode: WorkspaceMode, live: () => boolean) {
     closeOverlays();
     const project = read().project;
     if (project?.mode === mode) {
@@ -2253,14 +2405,17 @@ export function createPageAgent(env: AgentPageEnv) {
         () => notifyAgentHandoff(target, { project_id: project.id }),
         900,
       );
+      return `flow.mode.${mode}`;
     }
-    return `flow.mode.${mode}`;
+    return modeStep(mode, live);
   }
 
-  async function uploadHandoff(requested: string | undefined) {
-    if (userDialog(read())) return holdForDialog('images.upload');
-    closeOverlays();
-    const project = read().project;
+  async function uploadHandoff(
+    requested: string | undefined,
+    live: () => boolean,
+  ) {
+    const state = read();
+    const project = state.project;
     if (!project) return null;
     const split: ImageSplit =
       requested === 'train' ||
@@ -2270,23 +2425,31 @@ export function createPageAgent(env: AgentPageEnv) {
         : project.mode === 'train'
           ? 'train'
           : 'test';
+    // Another node's dialog of yours would take the images into its own set:
+    // it is closed first (its 完成 or 套用並保存), then the handoff points on.
+    if (userDialog(state))
+      return splitDialog(state, split)
+        ? holdForDialog('images.upload')
+        : (dialogExit() ?? 'node-dialog.done');
+    closeOverlays();
     if (split === 'test' && project.mode !== 'inference')
-      return 'flow.mode.inference';
+      return modeStep('inference', live);
     if (split !== 'test' && project.mode !== 'train') return 'flow.mode.train';
     if (split === 'calibration') {
       const node = await selectWhere((kind) => kind === 'validation');
       await frames(1);
+      if (!live()) return null;
       env.training()?.reveal?.('calibrate');
       if (await waitForAnchor('calibration.upload', 700))
         return 'calibration.upload';
       return node ? `node:${node.id}` : null;
     }
     const node = await selectWhere((kind) => kind === SPLIT_NODES[split]);
-    if (!node) return null;
+    if (!node || !live()) return null;
     // Supervised datasets are imported in the training panel instead.
     if (split === 'train' && project.method !== 'patchcore')
       return 'flow.inspector';
-    set.setOperationByAgent(true);
+    set.setOperationOpener(pendingHandoff());
     set.setOperationDialog(`${read().workspaceKey}:${node.id}`);
     return (await waitForAnchor('images.upload', 1500))
       ? 'images.upload'
@@ -2303,15 +2466,22 @@ export function createPageAgent(env: AgentPageEnv) {
     ],
     [
       'project.create',
-      async (prefill) => {
+      async (prefill, live) => {
         // The create dialog would stack on yours and close it on a click.
         const state = read();
         if (userDialog(state)) return holdForDialog('project.create');
+        // Your application node dialog sits over every page: it comes first.
+        if (applicationDialog()) return 'pipeline.node-dialog.apply';
         // A new project opens at once and drops this project's unsaved
         // drafts, so their save button comes first.
         if (state.project && state.dirty) {
           await navigate('flow.models');
           return 'project.save';
+        }
+        const save = panelSave();
+        if (save) {
+          await navigate('flow.models');
+          return revealStage(save, live);
         }
         const unsaved = unsavedApplication();
         if (unsaved) {
@@ -2327,35 +2497,77 @@ export function createPageAgent(env: AgentPageEnv) {
         return anchor;
       },
     ],
-    ['flow.mode_train', async () => modeHandoff('train')],
-    ['flow.mode_inference', async () => modeHandoff('inference')],
-    ['training.start', () => revealStage('training.start')],
-    ['calibration.run', () => revealStage('calibration.run')],
-    ['calibration.save', () => revealStage('calibration.save')],
+    ['flow.mode_train', (_prefill, live) => modeHandoff('train', live)],
+    ['flow.mode_inference', (_prefill, live) => modeHandoff('inference', live)],
+    ['training.start', (_prefill, live) => revealStage('training.start', live)],
+    [
+      'calibration.run',
+      (_prefill, live) => revealStage('calibration.run', live),
+    ],
+    [
+      'calibration.save',
+      (_prefill, live) => revealStage('calibration.save', live),
+    ],
+    [
+      'calibration.adjust',
+      async (_prefill, live) => {
+        const anchor = await revealStage('calibration.save', live);
+        if (anchor !== 'calibration.save') return anchor;
+        // You set the rule yourself: PatchCore's threshold, otherwise the
+        // minimum confidence; saving the calibration completes it.
+        const rule =
+          read().project?.method === 'patchcore'
+            ? 'calibration.threshold'
+            : 'calibration.confidence';
+        return (await waitForAnchor(rule, 800)) ? rule : anchor;
+      },
+    ],
     [
       'version.publish',
-      async (prefill) => {
-        const anchor = await revealStage('publish.save');
-        if (anchor !== 'publish.save') return anchor;
+      async (prefill, live) => {
+        const anchor = await revealStage('publish.save', live);
+        if (anchor !== 'publish.save' || !live()) return anchor;
         const panel = env.training();
         const name = (prefill.name ?? '').trim().slice(0, 100);
         if (name) panel?.setVersionName?.(name);
-        // Saving needs a version name; without one, start at the field.
-        return name || panel?.getState?.().versionName.trim()
+        // Saving needs a version name no other version has; without one,
+        // start at the field.
+        const state = panel?.getState?.();
+        if (state?.versionNameTaken) return 'publish.version-name';
+        return name || state?.versionName.trim()
           ? anchor
           : 'publish.version-name';
       },
     ],
     [
       'version.activate',
-      async () => {
+      async (_prefill, live) => {
         closeOverlays();
-        if (read().project?.mode !== 'inference') return 'flow.mode.inference';
+        if (read().project?.mode !== 'inference')
+          return modeStep('inference', live);
         await waitForAnchor('flow.version-select');
         return 'flow.version-select';
       },
     ],
-    ['images.upload', (prefill) => uploadHandoff(prefill.split)],
+    ['images.upload', (prefill, live) => uploadHandoff(prefill.split, live)],
+    [
+      'flow.region',
+      async (prefill, live) => {
+        // You frame the region yourself in the node's dialog and save it
+        // with 套用並保存.
+        const state = read();
+        if (userDialog(state)) return holdForDialog('node-dialog.save');
+        closeOverlays();
+        const kind: Kind = prefill.region === 'template_roi' ? 'align' : 'crop';
+        const node = await selectWhere((item) => item === kind);
+        if (!node || !live()) return null;
+        set.setOperationOpener(pendingHandoff());
+        set.setOperationDialog(`${read().workspaceKey}:${node.id}`);
+        return (await waitForAnchor('node-dialog.save', 1500))
+          ? 'node-dialog.save'
+          : `node:${node.id}`;
+      },
+    ],
   ];
 
   return {
@@ -2368,5 +2580,6 @@ export function createPageAgent(env: AgentPageEnv) {
     navigate,
     view,
     preparers,
+    follow: followJob,
   };
 }
